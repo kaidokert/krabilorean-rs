@@ -188,18 +188,19 @@ c0nst::c0nst! {
 
     /// Returns the inclusive sample bounds of linear bin `bin`, at any width.
     ///
-    /// Bin `k` holds the offsets `ceil(k * span / BINS) ..= ceil((k + 1) * span / BINS) - 1`.
+    /// Bin `k` holds the offsets `ceil(k * span / bins) ..= ceil((k + 1) * span / bins) - 1`.
     /// Returns `None` for an empty bin (more bins than distinct values in `bounds`) or an index
     /// past the last bin.
-    pub(crate) c0nst fn linear_bin_bounds<const BINS: usize, S: [c0nst] HistogramWord>(
+    pub(crate) c0nst fn linear_bin_bounds<S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
+        bins: usize,
         bin: usize,
     ) -> Option<HistogramBounds<S>> {
-        if bin >= BINS {
+        if bin >= bins {
             return None;
         }
         let width = bounds.span().get();
-        let bins_u64 = BINS as u64;
+        let bins_u64 = bins as u64;
         let bin_u64 = bin as u64;
         let first_offset = (bin_u64 * width).div_ceil(bins_u64);
         let after_offset = ((bin_u64 + 1) * width).div_ceil(bins_u64);
@@ -223,9 +224,9 @@ c0nst::c0nst! {
     /// Returns one complete-domain bucket from a linear histogram snapshot: the below-range
     /// bucket `S::MIN..=lower - 1`, the in-range bins, then the above-range bucket
     /// `upper + 1..=S::MAX`. An edge bucket is `None` when the bounds reach that end of the word.
-    pub(crate) c0nst fn linear_bucket<const BINS: usize, C: Copy, S: [c0nst] HistogramWord>(
+    pub(crate) c0nst fn linear_bucket<C: Copy, S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
-        counts: &[C; BINS],
+        counts: &[C],
         below: C,
         above: C,
         index: usize,
@@ -244,7 +245,8 @@ c0nst::c0nst! {
                 count: below,
             });
         }
-        if index == BINS + 1 {
+        let bins = counts.len();
+        if index == bins + 1 {
             if !S::MAX.above(bounds.upper) {
                 return None;
             }
@@ -259,7 +261,7 @@ c0nst::c0nst! {
             });
         }
         let bin = index - 1;
-        let bin_bounds = match linear_bin_bounds::<BINS, S>(bounds, bin) {
+        let bin_bounds = match linear_bin_bounds::<S>(bounds, bins, bin) {
             Some(bin_bounds) => bin_bounds,
             None => return None,
         };
@@ -324,60 +326,60 @@ mod tests {
     fn linear_bin_bounds_partition_the_range_and_handle_empty_bins() {
         let bounds = HistogramBounds::<i16>::new(-4, 3).expect("valid bounds");
         assert_eq!(
-            linear_bin_bounds::<4, _>(bounds, 0),
+            linear_bin_bounds(bounds, 4, 0),
             HistogramBounds::new(-4, -3).ok()
         );
         assert_eq!(
-            linear_bin_bounds::<4, _>(bounds, 1),
+            linear_bin_bounds(bounds, 4, 1),
             HistogramBounds::new(-2, -1).ok()
         );
         assert_eq!(
-            linear_bin_bounds::<4, _>(bounds, 2),
+            linear_bin_bounds(bounds, 4, 2),
             HistogramBounds::new(0, 1).ok()
         );
         assert_eq!(
-            linear_bin_bounds::<4, _>(bounds, 3),
+            linear_bin_bounds(bounds, 4, 3),
             HistogramBounds::new(2, 3).ok()
         );
-        assert_eq!(linear_bin_bounds::<4, _>(bounds, 4), None);
+        assert_eq!(linear_bin_bounds(bounds, 4, 4), None);
 
         // More bins (4) than distinct values in the range (2): two bins are empty (`None`).
         let narrow = HistogramBounds::<i8>::new(10, 11).expect("valid bounds");
         assert_eq!(
-            linear_bin_bounds::<4, _>(narrow, 0),
+            linear_bin_bounds(narrow, 4, 0),
             HistogramBounds::new(10, 10).ok()
         );
-        assert_eq!(linear_bin_bounds::<4, _>(narrow, 1), None);
+        assert_eq!(linear_bin_bounds(narrow, 4, 1), None);
         assert_eq!(
-            linear_bin_bounds::<4, _>(narrow, 2),
+            linear_bin_bounds(narrow, 4, 2),
             HistogramBounds::new(11, 11).ok()
         );
-        assert_eq!(linear_bin_bounds::<4, _>(narrow, 3), None);
+        assert_eq!(linear_bin_bounds(narrow, 4, 3), None);
 
         let counts = [3_u32, 0, 5, 0];
         assert_eq!(
-            linear_bucket::<4, u32, i8>(narrow, &counts, 2, 7, 0).map(|b| (b.values, b.count)),
+            linear_bucket::<u32, i8>(narrow, &counts, 2, 7, 0).map(|b| (b.values, b.count)),
             Some((ValueBounds::new(i8::MIN, 9).expect("valid"), 2))
         );
         assert_eq!(
-            linear_bucket::<4, u32, i8>(narrow, &counts, 2, 7, 1).map(|b| (b.values, b.count)),
+            linear_bucket::<u32, i8>(narrow, &counts, 2, 7, 1).map(|b| (b.values, b.count)),
             Some((ValueBounds::new(10, 10).expect("valid"), 3))
         );
-        assert_eq!(linear_bucket::<4, u32, i8>(narrow, &counts, 2, 7, 2), None);
+        assert_eq!(linear_bucket::<u32, i8>(narrow, &counts, 2, 7, 2), None);
         assert_eq!(
-            linear_bucket::<4, u32, i8>(narrow, &counts, 2, 7, 3).map(|b| (b.values, b.count)),
+            linear_bucket::<u32, i8>(narrow, &counts, 2, 7, 3).map(|b| (b.values, b.count)),
             Some((ValueBounds::new(11, 11).expect("valid"), 5))
         );
-        assert_eq!(linear_bucket::<4, u32, i8>(narrow, &counts, 2, 7, 4), None);
+        assert_eq!(linear_bucket::<u32, i8>(narrow, &counts, 2, 7, 4), None);
         assert_eq!(
-            linear_bucket::<4, u32, i8>(narrow, &counts, 2, 7, 5).map(|b| (b.values, b.count)),
+            linear_bucket::<u32, i8>(narrow, &counts, 2, 7, 5).map(|b| (b.values, b.count)),
             Some((ValueBounds::new(12, i8::MAX).expect("valid"), 7))
         );
-        assert_eq!(linear_bucket::<4, u32, i8>(narrow, &counts, 2, 7, 6), None);
+        assert_eq!(linear_bucket::<u32, i8>(narrow, &counts, 2, 7, 6), None);
 
         let full = HistogramBounds::<i8>::new(i8::MIN, i8::MAX).expect("valid");
-        assert_eq!(linear_bucket::<4, u32, i8>(full, &counts, 0, 0, 0), None);
-        assert_eq!(linear_bucket::<4, u32, i8>(full, &counts, 0, 0, 5), None);
+        assert_eq!(linear_bucket::<u32, i8>(full, &counts, 0, 0, 0), None);
+        assert_eq!(linear_bucket::<u32, i8>(full, &counts, 0, 0, 5), None);
     }
 
     /// Every `(word_bits, bins)` pair that selects a 16- or 32-bit division holds the full-range
@@ -542,7 +544,7 @@ mod tests {
         const SPAN: NonZeroU64 = BOUNDS.span();
         const SAME: bool = BOUNDS.eq_bounds(BOUNDS);
         const BIN: HistogramClass = classify::<4, i16>(BOUNDS, 0);
-        const BIN_BOUNDS: Option<HistogramBounds<i16>> = linear_bin_bounds::<4, i16>(BOUNDS, 2);
+        const BIN_BOUNDS: Option<HistogramBounds<i16>> = linear_bin_bounds::<i16>(BOUNDS, 4, 2);
         assert_eq!((SPAN.get(), SAME), (16, true));
         assert_eq!(BIN, HistogramClass::Bin(2));
         assert_eq!(BIN_BOUNDS, HistogramBounds::new(0, 3).ok());

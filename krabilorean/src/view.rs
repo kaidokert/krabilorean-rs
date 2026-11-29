@@ -4,42 +4,52 @@ use core::marker::PhantomData;
 
 use crate::Error;
 
-/// A stable indexed view of samples of type `S`.
-///
-/// Implementations must return `Some` for every index smaller than [`Self::len`]. A consumer
-/// reports [`Error::ViewContractViolation`] if an implementation breaks that contract.
-///
-/// Slices, arrays, [`SubView`] and [`FunctionView`] are views of any `Copy` sample type.
-pub trait SampleView<S> {
-    /// Number of samples visible through the view.
-    fn len(&self) -> usize;
+c0nst::c0nst! {
+    /// A stable indexed view of samples of type `S`.
+    ///
+    /// Implementations must return `Some` for every index smaller than [`Self::len`]. A consumer
+    /// reports [`Error::ViewContractViolation`] if an implementation breaks that contract.
+    ///
+    /// Slices, arrays, [`SubView`] and [`FunctionView`] are views of any `Copy` sample type.
+    pub c0nst trait SampleView<S> {
+        /// Number of samples visible through the view.
+        fn len(&self) -> usize;
 
-    /// Loads one sample, or `None` when the index is outside the view.
-    fn sample(&self, index: usize) -> Option<S>;
+        /// Loads one sample, or `None` when the index is outside the view.
+        fn sample(&self, index: usize) -> Option<S>;
 
-    /// Returns whether the view contains no samples.
-    fn is_empty(&self) -> bool {
-        self.len() == 0
-    }
-}
-
-impl<S: Copy> SampleView<S> for [S] {
-    fn len(&self) -> usize {
-        <[S]>::len(self)
+        /// Returns whether the view contains no samples.
+        fn is_empty(&self) -> bool {
+            self.len() == 0
+        }
     }
 
-    fn sample(&self, index: usize) -> Option<S> {
-        self.get(index).copied()
-    }
-}
+    c0nst impl<S: Copy> SampleView<S> for [S] {
+        fn len(&self) -> usize {
+            <[S]>::len(self)
+        }
 
-impl<S: Copy, const N: usize> SampleView<S> for [S; N] {
-    fn len(&self) -> usize {
-        N
+        fn sample(&self, index: usize) -> Option<S> {
+            if index < <[S]>::len(self) {
+                Some(self[index])
+            } else {
+                None
+            }
+        }
     }
 
-    fn sample(&self, index: usize) -> Option<S> {
-        self.get(index).copied()
+    c0nst impl<S: Copy, const N: usize> SampleView<S> for [S; N] {
+        fn len(&self) -> usize {
+            N
+        }
+
+        fn sample(&self, index: usize) -> Option<S> {
+            if index < N {
+                Some(self[index])
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -59,34 +69,42 @@ impl<V: SampleView<S> + ?Sized, S> Clone for SubView<'_, V, S> {
 }
 impl<V: SampleView<S> + ?Sized, S> Copy for SubView<'_, V, S> {}
 
-impl<'a, V: SampleView<S> + ?Sized, S> SubView<'a, V, S> {
-    /// Creates a subview after validating the requested range.
-    pub fn new(source: &'a V, start: usize, len: usize) -> Result<Self, Error> {
-        let end = start.checked_add(len).ok_or(Error::InvalidConfiguration)?;
-        if end > source.len() {
-            return Err(Error::InvalidConfiguration);
+c0nst::c0nst! {
+    impl<'a, V: SampleView<S> + ?Sized, S> SubView<'a, V, S> {
+        /// Creates a subview after validating the requested range.
+        pub c0nst fn new(source: &'a V, start: usize, len: usize) -> Result<Self, Error>
+        where
+            V: [c0nst] SampleView<S>,
+        {
+            let Some(end) = start.checked_add(len) else {
+                return Err(Error::InvalidConfiguration);
+            };
+            if end > source.len() {
+                return Err(Error::InvalidConfiguration);
+            }
+            Ok(Self {
+                source,
+                start,
+                len,
+                sample: PhantomData,
+            })
         }
-        Ok(Self {
-            source,
-            start,
-            len,
-            sample: PhantomData,
-        })
-    }
-}
-
-impl<V: SampleView<S> + ?Sized, S> SampleView<S> for SubView<'_, V, S> {
-    fn len(&self) -> usize {
-        self.len
     }
 
-    fn sample(&self, index: usize) -> Option<S> {
-        if index >= self.len {
-            return None;
+    c0nst impl<V: [c0nst] SampleView<S> + ?Sized, S> SampleView<S> for SubView<'_, V, S> {
+        fn len(&self) -> usize {
+            self.len
         }
-        self.start
-            .checked_add(index)
-            .and_then(|source_index| self.source.sample(source_index))
+
+        fn sample(&self, index: usize) -> Option<S> {
+            if index >= self.len {
+                return None;
+            }
+            match self.start.checked_add(index) {
+                Some(source_index) => self.source.sample(source_index),
+                None => None,
+            }
+        }
     }
 }
 

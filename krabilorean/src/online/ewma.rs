@@ -3,7 +3,8 @@
 use core::marker::PhantomData;
 
 use super::Slot;
-use crate::arithmetic::RoundingPolicy;
+use crate::BitIndex;
+use crate::arithmetic::{RoundingPolicy, accepted_shift_i64};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
@@ -89,25 +90,39 @@ const _: () = assert!(ew_mean_max_fractional_bits(32) == 31);
 const _: () = assert!(ew_mean_max_fractional_bits(32) == <i32 as SampleWord>::I64_Q_HEADROOM_BITS);
 const _: () = assert!(ew_mean_max_fractional_bits(33) < FAMILY_MAX_FRACTIONAL_BITS);
 
+/// Validator shared by the constructor and its compile-time shift proof.
+const fn validate_ew_mean(alpha_shift: u32, fractional_bits: u32, bits: u32) -> Result<(), Error> {
+    if alpha_shift <= EW_MEAN_MAX_ALPHA_SHIFT
+        && fractional_bits <= ew_mean_max_fractional_bits(bits)
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidConfiguration)
+    }
+}
+
 impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S: SampleWord>
     EwMean<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, C, S>
 {
+    /// `ALPHA_SHIFT` as the update's shift; see [`accepted_shift_i64`].
+    const ALPHA: BitIndex<i64> = accepted_shift_i64(
+        validate_ew_mean(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS),
+        ALPHA_SHIFT,
+    );
+
     /// Creates an empty EWMA after validating its shift and Q-format headroom.
     ///
     /// `ALPHA_SHIFT` must be at most [`EW_MEAN_MAX_ALPHA_SHIFT`], and `FRACTIONAL_BITS` at most
     /// [`ew_mean_max_fractional_bits`] of `S::BITS` (31 at every implemented word).
     pub const fn new() -> Result<Self, Error> {
-        if ALPHA_SHIFT <= EW_MEAN_MAX_ALPHA_SHIFT
-            && FRACTIONAL_BITS <= ew_mean_max_fractional_bits(S::BITS)
-        {
-            Ok(Self {
+        match validate_ew_mean(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS) {
+            Ok(()) => Ok(Self {
                 samples: C::ZERO,
                 mean_q: 0,
                 quality: Quality::Approximate,
                 policies: PhantomData,
-            })
-        } else {
-            Err(Error::InvalidConfiguration)
+            }),
+            Err(error) => Err(error),
         }
     }
 
@@ -192,11 +207,7 @@ c0nst::c0nst! {
                 sample_q
             } else {
                 let delta = sample_q - self.mean_q;
-                let adjustment = R::divide_power_of_two_checked_shift(
-                    delta,
-                    ALPHA_SHIFT,
-                    crate::sealed::Internal::new(),
-                );
+                let adjustment = R::divide_power_of_two(delta, Self::ALPHA);
                 self.mean_q + adjustment
             };
             Ok(EwMeanDelta {

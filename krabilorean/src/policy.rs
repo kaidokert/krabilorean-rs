@@ -98,6 +98,7 @@ c0nst::c0nst! {
         + [c0nst] crate::sealed::CounterWord
         + Ord
         + core::fmt::Debug
+        + 'static
     {
         /// The word's identifier in semantic metadata (`"u8"`, `"u16"`, `"u32"`, or `"u64"`).
         const NAME: &'static str;
@@ -122,6 +123,8 @@ c0nst::c0nst! {
         /// Saturating addition for derived count bounds (sample accumulation always goes through
         /// [`OverflowPolicy`]).
         fn saturating_add(self, other: Self) -> Self;
+        /// Checked addition for counts that are always checked regardless of [`OverflowPolicy`].
+        fn checked_add(self, other: Self) -> Option<Self>;
         /// Checked subtraction returning `None` when `other > self`.
         fn checked_sub(self, other: Self) -> Option<Self>;
         /// Exact widening conversion to `u64`.
@@ -163,6 +166,11 @@ macro_rules! counter_word {
                 #[inline(always)]
                 fn saturating_add(self, other: Self) -> Self {
                     $type::saturating_add(self, other)
+                }
+
+                #[inline(always)]
+                fn checked_add(self, other: Self) -> Option<Self> {
+                    $type::checked_add(self, other)
                 }
 
                 #[inline(always)]
@@ -582,6 +590,11 @@ mod tests {
         assert_eq!(CounterWord::saturating_add(65_530_u16, 9), u16::MAX);
         assert_eq!(CounterWord::saturating_add(u32::MAX - 2, 9), u32::MAX);
         assert_eq!(CounterWord::saturating_add(u64::MAX - 2, 9), u64::MAX);
+        assert_eq!(CounterWord::checked_add(250_u8, 5), Some(255));
+        assert_eq!(CounterWord::checked_add(250_u8, 6), None);
+        assert_eq!(CounterWord::checked_add(65_530_u16, 5), Some(65_535));
+        assert_eq!(CounterWord::checked_add(u32::MAX - 1, 1), Some(u32::MAX));
+        assert_eq!(CounterWord::checked_add(u64::MAX - 1, 1), Some(u64::MAX));
         assert_eq!(CounterWord::checked_sub(4_u8, 3), Some(1));
         assert_eq!(CounterWord::checked_sub(3_u16, 4), None);
         assert_eq!(CounterWord::checked_sub(4_u32, 3), Some(1));

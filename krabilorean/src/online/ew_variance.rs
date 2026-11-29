@@ -3,7 +3,8 @@
 use core::marker::PhantomData;
 
 use super::Slot;
-use crate::arithmetic::RoundingPolicy;
+use crate::BitIndex;
+use crate::arithmetic::{RoundingPolicy, accepted_shift_i64, accepted_shift_i128};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
@@ -116,22 +117,41 @@ const _: () = assert!(ew_variance_max_fractional_bits(16) == 31);
 const _: () =
     assert!(ew_variance_max_fractional_bits(16) <= <i16 as SampleWord>::I64_Q_HEADROOM_BITS);
 
+/// Validator shared by the constructor and its compile-time shift proofs.
+const fn validate_ew_variance(
+    alpha_shift: u32,
+    fractional_bits: u32,
+    bits: u32,
+) -> Result<(), Error> {
+    if alpha_shift <= EW_VARIANCE_MAX_ALPHA_SHIFT
+        && fractional_bits <= ew_variance_max_fractional_bits(bits)
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidConfiguration)
+    }
+}
+
 impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord> EwVariance<A, F, R, O, C, S> {
+    /// `A` as the mean update's shift; see [`accepted_shift_i64`].
+    const ALPHA: BitIndex<i64> = accepted_shift_i64(validate_ew_variance(A, F, S::BITS), A);
+    /// `A` as the variance update's shift.
+    const WIDE_ALPHA: BitIndex<i128> = accepted_shift_i128(validate_ew_variance(A, F, S::BITS), A);
+
     /// Creates an empty weighted state after proving its shifts and products fit.
     ///
     /// `ALPHA_SHIFT` must be at most [`EW_VARIANCE_MAX_ALPHA_SHIFT`], and `FRACTIONAL_BITS` at
     /// most [`ew_variance_max_fractional_bits`] of `S::BITS` (31 at every implemented word).
     pub const fn new() -> Result<Self, Error> {
-        if A <= EW_VARIANCE_MAX_ALPHA_SHIFT && F <= ew_variance_max_fractional_bits(S::BITS) {
-            Ok(Self {
+        match validate_ew_variance(A, F, S::BITS) {
+            Ok(()) => Ok(Self {
                 samples: C::ZERO,
                 mean_q: 0,
                 variance_q: 0,
                 quality: Quality::Approximate,
                 policies: PhantomData,
-            })
-        } else {
-            Err(Error::InvalidConfiguration)
+            }),
+            Err(error) => Err(error),
         }
     }
 
@@ -212,16 +232,14 @@ c0nst::c0nst! {
             let (mean_q, variance_q) = if self.samples.non_zero().is_none() {
                 (sample_q, 0_u128)
             } else {
-                let internal = crate::sealed::Internal::new();
                 let mean_delta = sample_q - self.mean_q;
-                let mean_adjustment =
-                    R::divide_power_of_two_checked_shift(mean_delta, A, internal);
+                let mean_adjustment = R::divide_power_of_two(mean_delta, Self::ALPHA);
                 let mean_q = self.mean_q + mean_adjustment;
                 let residual_after = sample_q - mean_q;
                 let innovation = (mean_delta as i128) * (residual_after as i128);
                 let variance_delta = innovation - (self.variance_q as i128);
                 let variance_adjustment =
-                    R::divide_power_of_two_i128_checked_shift(variance_delta, A, internal);
+                    R::divide_power_of_two_i128(variance_delta, Self::WIDE_ALPHA);
                 let variance_q = ((self.variance_q as i128) + variance_adjustment) as u128;
                 (mean_q, variance_q)
             };
