@@ -45,7 +45,7 @@ c0nst::c0nst! {
         where
             S: [c0nst] HistogramWord,
         {
-            linear_bin_bounds::<BINS, S>(self.bounds, bin)
+            linear_bin_bounds::<S>(self.bounds, BINS, bin)
         }
     }
 
@@ -57,7 +57,7 @@ c0nst::c0nst! {
         }
 
         fn bucket(&self, index: usize) -> Option<Bucket<C, S>> {
-            linear_bucket::<BINS, C, S>(self.bounds, self.counts, self.below, self.above, index)
+            linear_bucket::<C, S>(self.bounds, self.counts, self.below, self.above, index)
         }
 
         fn samples(&self) -> C {

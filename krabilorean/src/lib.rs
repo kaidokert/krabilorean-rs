@@ -31,7 +31,11 @@ pub mod policy;
 pub mod quality;
 pub mod sample;
 pub mod view;
+pub mod windowed;
 
+/// A shift amount proved below the bit width of `T`, as taken by the rounding APIs so they need
+/// no runtime range check.
+pub use const_num_traits::BitIndex;
 pub use error::Error;
 pub use quality::Quality;
 
@@ -58,22 +62,8 @@ mod sealed {
     c0nst::c0nst! {
         pub c0nst trait OverflowPolicy {}
 
-        /// Seal of `arithmetic::RoundingPolicy`, with the shift-validated power-of-two division
-        /// kernels. Callers must hold `shift < 63` for `i64` and `shift < 127` for `i128`.
-        pub c0nst trait RoundingPolicy {
-            /// `round(value / 2^shift)` for `shift < 63`.
-            fn divide_power_of_two_checked_shift(
-                value: i64,
-                shift: u32,
-                internal: Internal,
-            ) -> i64;
-            /// `round(value / 2^shift)` for `shift < 127`.
-            fn divide_power_of_two_i128_checked_shift(
-                value: i128,
-                shift: u32,
-                internal: Internal,
-            ) -> i128;
-        }
+        /// Seal of `arithmetic::RoundingPolicy`.
+        pub c0nst trait RoundingPolicy {}
 
         /// Seal of `policy::Accumulator`.
         pub c0nst trait Accumulator {}
@@ -133,14 +123,79 @@ mod sealed {
             fn magnitude(self) -> u128;
             /// The exact mean `self / samples`.
             fn mean(self, samples: core::num::NonZeroU32) -> Mean;
+            /// A window's exact `i64` sum in this type, or `None` if it doesn't fit. A window sum
+            /// of an unsigned word is never negative, so it always fits.
+            fn from_window_sum(sum: i64) -> Option<Self>;
         }
 
         /// Exact operations on a moment square-sum type (`u64` or `u128`).
         pub c0nst trait SquareSumOps: Copy {
+            /// Exact widening to `u128`.
+            fn to_u128(self) -> u128;
             /// `samples * self`, or `None` when it doesn't fit `u128`. A `u64` square sum times a
             /// `u32` count is below `2^96`, so it always fits; a `u128` one is checked, because a
             /// hand-built snapshot can hold any value.
             fn scaled(self, samples: core::num::NonZeroU32) -> Option<u128>;
+        }
+
+        /// Seal of the public `WindowWord`.
+        pub c0nst trait WindowWord: [c0nst] MomentWord {}
+
+        /// Exact windowed-profile arithmetic on a centered-sample type: `i32` for words of at most
+        /// 16 bits, `i64` for 32-bit words. `Wide` holds every centered product sum and `Unsigned`
+        /// every square sum, energy, and variance numerator of a window of at most
+        /// `windowed::MAX_PROVEN_BASIC_SAMPLES` samples; `sample::window_wide_bits` states the
+        /// bound and each word's invocation checks it at compile time.
+        pub c0nst trait WindowLane: Copy + Eq + core::fmt::Debug {
+            /// Signed product-sum type: `i64` or `i128`.
+            type Wide: Copy + Eq + core::fmt::Debug + IntegerName;
+            /// Unsigned square-sum type: `u64` or `u128`.
+            type Unsigned: Copy + Eq + core::fmt::Debug;
+            /// Zero centered sample, for workspace initialization.
+            const ZERO: Self;
+            /// Zero product sum.
+            const ZERO_WIDE: Self::Wide;
+            /// Zero square sum.
+            const ZERO_UNSIGNED: Self::Unsigned;
+            /// Bits of `Self`, `Wide`, and `Unsigned`, for the compile-time width checks.
+            const BITS: u32;
+            /// Bits of `Wide`.
+            const WIDE_BITS: u32;
+            /// Bits of `Unsigned`.
+            const UNSIGNED_BITS: u32;
+            /// `value` narrowed to the centered type, or `None` outside it.
+            fn from_i64(value: i64) -> Option<Self>;
+            /// `sample^2` for a sample of a word that uses this lane, widened to `i64`: exact for
+            /// `|sample| <= 2^16` in the `i32` lane and `|sample| < 2^32` in the `i64` lane.
+            fn sample_square(sample: i64) -> Self::Unsigned;
+            /// Exact `self^2`.
+            fn square(self) -> Self::Unsigned;
+            /// Exact `self * other`.
+            fn product(self, other: Self) -> Self::Wide;
+            /// Checked `left + right`.
+            fn add_wide(left: Self::Wide, right: Self::Wide) -> Option<Self::Wide>;
+            /// Checked `left + right`.
+            fn add_unsigned(left: Self::Unsigned, right: Self::Unsigned) -> Option<Self::Unsigned>;
+            /// Checked `count * squares - sum^2`, the population variance numerator over `count^2`.
+            fn variance_numerator(
+                count: u32,
+                squares: Self::Unsigned,
+                sum: i64,
+            ) -> Option<Self::Unsigned>;
+            /// Direct biased autocorrelation at `lag` of the first `len` centered samples,
+            /// normalized by `energy` to signed Q30.
+            fn correlation(
+                centered: &[Self],
+                len: usize,
+                lag: usize,
+                energy: Self::Unsigned,
+            ) -> Result<i32, crate::Error>;
+            /// `numerator / denominator` in signed Q30, truncated toward zero. The ratio must lie
+            /// in `[-1, 1]` and the denominator must be nonzero.
+            fn ratio_to_q30(
+                numerator: Self::Wide,
+                denominator: Self::Unsigned,
+            ) -> Result<i32, crate::Error>;
         }
     }
 }

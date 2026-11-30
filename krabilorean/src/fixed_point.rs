@@ -83,26 +83,6 @@ mod sealed {
                 (false, self.numerator, self.denominator)
             }
         }
-
-        /// Unsigned variance numerator widened to `u128`.
-        pub c0nst trait VarianceNumerator: Copy {
-            /// Exact widening to `u128`.
-            fn to_u128(self) -> u128;
-        }
-
-        c0nst impl VarianceNumerator for u64 {
-            #[inline]
-            fn to_u128(self) -> u128 {
-                self as u128
-            }
-        }
-
-        c0nst impl VarianceNumerator for u128 {
-            #[inline]
-            fn to_u128(self) -> u128 {
-                self
-            }
-        }
     }
 }
 
@@ -241,7 +221,10 @@ c0nst::c0nst! {
     ///
     /// Returns [`Error::Overflow`] for a hand-built ratio whose root does not fit the magnitude
     /// type.
-    pub c0nst fn standard_deviation_floor<S: [c0nst] FixedPointWord, N: [c0nst] sealed::VarianceNumerator>(
+    pub c0nst fn standard_deviation_floor<
+        S: [c0nst] FixedPointWord,
+        N: [c0nst] crate::sealed::SquareSumOps,
+    >(
         variance: UnsignedRatio<N>,
     ) -> Result<S::Magnitude, Error> {
         let whole = variance.numerator.to_u128() / (variance.denominator.get() as u128);

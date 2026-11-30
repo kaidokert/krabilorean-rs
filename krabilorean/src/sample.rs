@@ -14,6 +14,9 @@
 //!   bits can count.
 //! - [`HistogramWord`] adds the histogram kernels: the canonical power-of-two partition and the
 //!   linear-bin offset and span.
+//! - [`WindowWord`] adds the centered-sample lane and width proofs for bounded retained-window
+//!   profiles ([`BasicProfile`](crate::windowed::BasicProfile) and
+//!   [`CompactProfile`](crate::windowed::CompactProfile)).
 //!
 //! All traits are sealed: the signed words `i8`, `i16`, `i32`, the unsigned words `u8`, `u16`,
 //! `u32`, and the fixed-point words [`FixedI8<Frac>`](const_fixed::FixedI8),
@@ -215,7 +218,228 @@ c0nst::c0nst! {
         /// Inclusive bounds of a canonical power-of-two cell, or `None` past the last cell.
         fn power_of_two_cell_bounds(cell: usize) -> Option<crate::histogram::HistogramBounds<Self>>;
     }
+
+    /// A sample word the windowed profiles ([`BasicProfile`](crate::windowed::BasicProfile) and
+    /// [`CompactProfile`](crate::windowed::CompactProfile)) can evaluate.
+    ///
+    /// The trait is sealed: every integer and fixed-point word implements it, and a fixed-point
+    /// word uses the types of its raw bits. A window holds at most
+    /// [`MAX_PROVEN_BASIC_SAMPLES`](crate::windowed::MAX_PROVEN_BASIC_SAMPLES) `= 2^L` samples,
+    /// and the widths are proven for that length rather than for `u32::MAX` samples, so the 8- and
+    /// 16-bit centered workspace stays `i32`:
+    ///
+    /// | Window quantity | Bits needed | 8- and 16-bit words | 32-bit words |
+    /// |---|---|---|---|
+    /// | centered sample `N * x - sum(x)` ([`Self::Centered`]) | [`window_centered_bits`]: `BITS + L + 1`, signed | `i32` | `i64` |
+    /// | sum of squares, energy, variance numerator ([`MomentWord::SquareSum`]) | [`window_wide_bits`] `- 1`, unsigned | `u64` | `u128` |
+    /// | centered product sum | [`window_wide_bits`]: `2 * BITS + 3 * L + 1`, signed | `i64` | `i128` |
+    /// | sum `sum(x)`, accumulated in `i64` | `BITS + L + 1`, signed | `i64` | `i64` |
+    /// | absolute successive difference sum | `BITS + L`, unsigned | `u64` | `u64` |
+    ///
+    /// Each word's implementation checks its types against these formulas at compile time.
+    pub c0nst trait WindowWord:
+        [c0nst] MomentWord + [c0nst] HistogramWord + [c0nst] crate::sealed::WindowWord
+    {
+        /// Signed type holding every centered sample `N * x - sum(x)` of a window, with the
+        /// arithmetic on its products and squares. Its unsigned square-sum type is the word's
+        /// [`MomentWord::SquareSum`], so a window's sum of squares has the same type as
+        /// [`RunningMoments`](crate::online::RunningMoments)'.
+        type Centered: [c0nst] crate::sealed::WindowLane<Unsigned = Self::SquareSum>;
+    }
 }
+
+/// `log2` of [`MAX_PROVEN_BASIC_SAMPLES`](crate::windowed::MAX_PROVEN_BASIC_SAMPLES), the `L` of
+/// the windowed width formulas.
+const WINDOW_LOG2: u32 = crate::windowed::MAX_PROVEN_BASIC_SAMPLES.ilog2();
+const _: () = assert!(crate::windowed::MAX_PROVEN_BASIC_SAMPLES == 1 << WINDOW_LOG2);
+
+/// Signed bits that hold every centered sample `N * x - sum(x)` of a window of at most
+/// `2^L = MAX_PROVEN_BASIC_SAMPLES` words of `bits` bits.
+///
+/// `N * x - sum(x)` is the sum of `x - y` over the window's `N` samples `y`, each below `2^bits`
+/// in magnitude, so it is below `2^(bits + L)` in magnitude, which `bits + L + 1` signed bits hold.
+pub const fn window_centered_bits(bits: u32) -> u32 {
+    bits.saturating_add(WINDOW_LOG2).saturating_add(1)
+}
+
+/// Signed bits that hold every centered product sum of a window of at most
+/// `2^L = MAX_PROVEN_BASIC_SAMPLES` words of `bits` bits.
+///
+/// At most `2^L` products of two centered samples, each below `2^(bits + L)` in magnitude, sum to
+/// below `2^(2 * bits + 3 * L)`. One bit fewer, unsigned, holds the centered energy, the sum of
+/// squares `< 2^(2 * bits + L)`, and the variance operands `N * sum(x^2)` and `sum(x)^2`, each
+/// below `2^(2 * bits + 2 * L)`.
+pub const fn window_wide_bits(bits: u32) -> u32 {
+    bits.saturating_mul(2)
+        .saturating_add(WINDOW_LOG2.saturating_mul(3))
+        .saturating_add(1)
+}
+
+macro_rules! window_word {
+    ($centered:ty: $($word:ty),*) => {$(
+        const _: () = assert!(
+            <$centered as crate::sealed::WindowLane>::BITS
+                >= window_centered_bits(<$word as SampleWord>::BITS)
+        );
+        const _: () = assert!(
+            <$centered as crate::sealed::WindowLane>::WIDE_BITS
+                >= window_wide_bits(<$word as SampleWord>::BITS)
+        );
+        const _: () = assert!(
+            <$centered as crate::sealed::WindowLane>::UNSIGNED_BITS
+                >= window_wide_bits(<$word as SampleWord>::BITS) - 1
+        );
+        c0nst::c0nst! {
+            c0nst impl crate::sealed::WindowWord for $word {}
+            c0nst impl WindowWord for $word {
+                type Centered = $centered;
+            }
+        }
+    )*};
+}
+
+window_word!(i32: i8, i16, u8, u16);
+window_word!(i64: i32, u32);
+
+macro_rules! fixed_window_word {
+    ($($fixed:ident: $bits:ty, $leq:ident);*) => {$(
+        c0nst::c0nst! {
+            c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::WindowWord
+                for const_fixed::$fixed<Frac>
+            {
+            }
+            c0nst impl<Frac: const_fixed::types::extra::$leq> WindowWord
+                for const_fixed::$fixed<Frac>
+            {
+                type Centered = <$bits as WindowWord>::Centered;
+            }
+        }
+    )*};
+}
+
+fixed_window_word!(
+    FixedI8: i8, LeEqU8;
+    FixedI16: i16, LeEqU16;
+    FixedI32: i32, LeEqU32;
+    FixedU8: u8, LeEqU8;
+    FixedU16: u16, LeEqU16;
+    FixedU32: u32, LeEqU32
+);
+
+macro_rules! window_lane {
+    (
+        $(#[$correlation_attribute:meta])*
+        $centered:ty,
+        $wide:ty,
+        $unsigned:ty,
+        $ratio:path,
+        |$sample:ident| $sample_square:expr
+    ) => {
+        c0nst::c0nst! {
+            c0nst impl crate::sealed::WindowLane for $centered {
+                type Wide = $wide;
+                type Unsigned = $unsigned;
+                const ZERO: Self = 0;
+                const ZERO_WIDE: $wide = 0;
+                const ZERO_UNSIGNED: $unsigned = 0;
+                const BITS: u32 = <$centered>::BITS;
+                const WIDE_BITS: u32 = <$wide>::BITS;
+                const UNSIGNED_BITS: u32 = <$unsigned>::BITS;
+
+                #[inline(always)]
+                fn from_i64(value: i64) -> Option<Self> {
+                    if value >= (<$centered>::MIN as i64) && value <= (<$centered>::MAX as i64) {
+                        Some(value as Self)
+                    } else {
+                        None
+                    }
+                }
+
+                #[inline(always)]
+                fn sample_square($sample: i64) -> $unsigned {
+                    $sample_square
+                }
+
+                #[inline(always)]
+                fn square(self) -> $unsigned {
+                    let wide = self as $wide;
+                    (wide * wide) as $unsigned
+                }
+
+                #[inline(always)]
+                fn product(self, other: Self) -> $wide {
+                    (self as $wide) * (other as $wide)
+                }
+
+                #[inline(always)]
+                fn add_wide(left: $wide, right: $wide) -> Option<$wide> {
+                    left.checked_add(right)
+                }
+
+                #[inline(always)]
+                fn add_unsigned(left: $unsigned, right: $unsigned) -> Option<$unsigned> {
+                    left.checked_add(right)
+                }
+
+                #[inline(always)]
+                #[allow(clippy::question_mark)]
+                fn variance_numerator(
+                    count: u32,
+                    squares: $unsigned,
+                    sum: i64,
+                ) -> Option<$unsigned> {
+                    let magnitude = sum.unsigned_abs() as $unsigned;
+                    let Some(scaled_squares) = (count as $unsigned).checked_mul(squares) else {
+                        return None;
+                    };
+                    let Some(sum_squared) = magnitude.checked_mul(magnitude) else {
+                        return None;
+                    };
+                    scaled_squares.checked_sub(sum_squared)
+                }
+
+                $(#[$correlation_attribute])*
+                fn correlation(
+                    centered: &[Self],
+                    len: usize,
+                    lag: usize,
+                    energy: $unsigned,
+                ) -> Result<i32, crate::Error> {
+                    crate::windowed::centered_correlation(centered, len, lag, energy)
+                }
+
+                #[inline(always)]
+                fn ratio_to_q30(
+                    numerator: $wide,
+                    denominator: $unsigned,
+                ) -> Result<i32, crate::Error> {
+                    $ratio(numerator, denominator)
+                }
+            }
+        }
+    };
+}
+
+// Words of at most 16 bits: `|sample| <= 2^16`, so its square fits `i64`.
+window_lane!(
+    #[inline(never)]
+    i32,
+    i64,
+    u64,
+    crate::arithmetic::ratio_to_q30,
+    |sample| (sample * sample) as u64
+);
+// 32-bit words: `|sample| < 2^32`, so the square of its magnitude fits `u64`.
+window_lane!(
+    i64,
+    i128,
+    u128,
+    crate::arithmetic::ratio_to_q30_wide,
+    |sample| {
+        let magnitude = sample.unsigned_abs();
+        (magnitude * magnitude) as u128
+    }
+);
 
 /// Signed bits that hold the sum of `2^counter_bits - 1` words of `bits` bits.
 ///
@@ -303,6 +527,11 @@ macro_rules! sum_ops {
                 fn mean(self, samples: NonZeroU32) -> $mean {
                     sum_mean!($mean, self, samples)
                 }
+
+                #[inline(always)]
+                fn from_window_sum(sum: i64) -> Option<Self> {
+                    from_window_sum!($mean, sum)
+                }
             }
         }
     )*)*};
@@ -334,10 +563,25 @@ macro_rules! sum_mean {
     };
 }
 
+/// A window's exact `i64` sum in the moment sum type.
+macro_rules! from_window_sum {
+    (SignedRatio, $sum:expr) => {
+        Some($sum)
+    };
+    (UnsignedRatio, $sum:expr) => {
+        if $sum >= 0 { Some($sum as u64) } else { None }
+    };
+}
+
 sum_ops!(i64 => SignedRatio: u64, u128; u64 => UnsignedRatio: u64, u128);
 
 c0nst::c0nst! {
     c0nst impl crate::sealed::SquareSumOps for u64 {
+        #[inline(always)]
+        fn to_u128(self) -> u128 {
+            self as u128
+        }
+
         #[inline(always)]
         fn scaled(self, samples: NonZeroU32) -> Option<u128> {
             // Below `2^96`, so the product is exact.
@@ -346,6 +590,11 @@ c0nst::c0nst! {
     }
 
     c0nst impl crate::sealed::SquareSumOps for u128 {
+        #[inline(always)]
+        fn to_u128(self) -> u128 {
+            self
+        }
+
         #[inline(always)]
         fn scaled(self, samples: NonZeroU32) -> Option<u128> {
             (samples.get() as u128).checked_mul(self)
@@ -1118,5 +1367,46 @@ mod tests {
         assert_eq!(DIFF, 22);
         assert_eq!(SUM, -12);
         assert_eq!(BOUNDS, crate::histogram::HistogramBounds::new(-15, -8).ok());
+    }
+
+    #[test]
+    fn window_bits_and_lanes_hold_at_the_extremes() {
+        use crate::arithmetic::{SignedRatio, UnsignedRatio};
+        use crate::sealed::{SquareSumOps, SumOps, WindowLane};
+
+        assert_eq!(super::window_centered_bits(8), 17);
+        assert_eq!(super::window_centered_bits(16), 25);
+        assert_eq!(super::window_centered_bits(32), 41);
+        assert_eq!(super::window_wide_bits(8), 41);
+        assert_eq!(super::window_wide_bits(16), 57);
+        assert_eq!(super::window_wide_bits(32), 89);
+
+        assert_eq!(
+            <i32 as WindowLane>::from_i64(i64::from(i32::MIN)),
+            Some(i32::MIN)
+        );
+        assert_eq!(
+            <i32 as WindowLane>::from_i64(i64::from(i32::MAX)),
+            Some(i32::MAX)
+        );
+        assert_eq!(<i32 as WindowLane>::from_i64(i64::from(i32::MIN) - 1), None);
+        assert_eq!(<i32 as WindowLane>::from_i64(i64::from(i32::MAX) + 1), None);
+        assert_eq!(<i64 as WindowLane>::from_i64(i64::MIN), Some(i64::MIN));
+        assert_eq!(<i64 as WindowLane>::from_i64(i64::MAX), Some(i64::MAX));
+
+        assert_eq!(
+            <i64 as SumOps<u64, SignedRatio>>::from_window_sum(-7),
+            Some(-7)
+        );
+        assert_eq!(
+            <u64 as SumOps<u64, UnsignedRatio>>::from_window_sum(7),
+            Some(7)
+        );
+        assert_eq!(
+            <u64 as SumOps<u64, UnsignedRatio>>::from_window_sum(-1),
+            None
+        );
+        assert_eq!(SquareSumOps::to_u128(42_u64), 42_u128);
+        assert_eq!(SquareSumOps::to_u128(42_u128), 42_u128);
     }
 }

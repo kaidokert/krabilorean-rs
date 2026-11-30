@@ -1,0 +1,1492 @@
+//! Bounded analysis of complete stable sample windows.
+
+mod compact;
+
+pub use compact::{CompactProfile, CompactResult, CompactWorkspace, SelectedAutocorrelation};
+
+use core::marker::PhantomData;
+use core::mem::size_of;
+use core::num::{NonZeroU8, NonZeroU32};
+
+use crate::arithmetic::{UnsignedRatio, widen_count};
+use crate::distribution::{Bucket, BucketView, ExactBucketView};
+use crate::histogram::{
+    HistogramBounds, HistogramClass, HistogramMode, bins_are_valid, classify, linear_bin_bounds,
+    linear_bucket, lowest_mode,
+};
+use crate::policy::CounterWord;
+use crate::sample::{HistogramWord, WindowWord};
+use crate::sealed::{SquareSumOps, WindowLane};
+use crate::view::SampleView;
+use crate::{Error, Quality};
+
+/// Maximum window length of [`BasicProfile`] and [`CompactProfile`], at every word.
+///
+/// The windowed arithmetic widths of [`WindowWord`] are proven for this length; see its table.
+pub const MAX_PROVEN_BASIC_SAMPLES: usize = 256;
+
+/// Returns whether the counter word `C` holds every count up to `count`.
+pub(crate) const fn counter_holds<C: CounterWord>(count: usize) -> bool {
+    (count as u128) < (1_u128 << C::BITS)
+}
+
+/// Returns whether the windowed arithmetic proof covers these capacities, at every word, and
+/// whether the histogram counter word `C` holds `MAX_LEN`, the count one bin can receive.
+pub const fn basic_capacities_are_valid<
+    const MAX_LEN: usize,
+    const BINS: usize,
+    const LAGS: usize,
+    C: CounterWord,
+>() -> bool {
+    MAX_LEN > 0
+        && MAX_LEN <= MAX_PROVEN_BASIC_SAMPLES
+        && bins_are_valid::<BINS>()
+        && LAGS > 0
+        && LAGS <= MAX_LEN
+        && counter_holds::<C>(MAX_LEN)
+}
+
+/// Caller-owned workspace for the basic direct windowed profile over `S` samples.
+///
+/// Centered samples are [`WindowWord::Centered`]: `i32` for words of at most 16 bits and `i64` for
+/// 32-bit words. Histogram counts are in the counter word `C`, which must hold `MAX_LEN`: `u8` for
+/// windows of up to 255 samples, `u16` for 256.
+///
+/// ```
+/// use krabilorean::windowed::Workspace;
+/// let workspace = Workspace::<255, 8, 8, u8, i16>::new();
+/// ```
+///
+/// One bin can receive all 256 samples of a 256-sample window, which `u8` cannot count:
+/// ```compile_fail,E0080
+/// use krabilorean::windowed::Workspace;
+/// let workspace = Workspace::<256, 8, 8, u8, i16>::new();
+/// ```
+pub struct Workspace<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C, S: WindowWord> {
+    centered: [S::Centered; MAX_LEN],
+    histogram: [C; BINS],
+    autocorrelation_q30: [i32; LAGS],
+}
+
+impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
+    Workspace<MAX_LEN, BINS, LAGS, C, S>
+{
+    /// Creates zeroed reusable workspace, rejecting during compilation the capacities that
+    /// [`BasicProfile::new`] rejects.
+    ///
+    /// The check uses [`basic_capacities_are_valid`] in an inline `const`, so it cannot panic at
+    /// runtime. It is evaluated when this instantiation is monomorphized.
+    pub const fn new() -> Self {
+        const {
+            assert!(
+                basic_capacities_are_valid::<MAX_LEN, BINS, LAGS, C>(),
+                "basic window capacities are unproven, or C cannot count MAX_LEN samples"
+            );
+        }
+        Self {
+            centered: [<S::Centered as WindowLane>::ZERO; MAX_LEN],
+            histogram: [C::ZERO; BINS],
+            autocorrelation_q30: [0; LAGS],
+        }
+    }
+}
+
+impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
+    Default for Workspace<MAX_LEN, BINS, LAGS, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Predicted bounded costs for one evaluation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Requirements {
+    /// Number of samples in the selected window.
+    pub samples: usize,
+    /// Number of supported autocorrelation values (lag zero only if selected by the profile).
+    pub evaluated_lags: usize,
+    /// Exact calls to [`SampleView::sample`] made by the evaluator.
+    pub sample_reads: usize,
+    /// Maximum centered pair products; zero-energy windows can skip the product loops.
+    pub autocorrelation_products: usize,
+    /// Concrete workspace size for the selected capacities.
+    pub workspace_bytes: usize,
+    /// Size of the borrowed result object, excluding caller workspace.
+    pub result_bytes: usize,
+}
+
+/// Exact scalar characterization of one retained window of `S` samples.
+///
+/// The sum, sum of squares, and mean are in the word's [`MomentWord`](crate::sample::MomentWord)
+/// types, as in [`RawMomentsSnapshot`](crate::online::RawMomentsSnapshot), so the
+/// [`fixed_point`](crate::fixed_point) conversions apply to both. A fixed-point word's sums, mean,
+/// and variance are computed on its raw bits, in `2^-Frac` sample units (squared units for
+/// squares and variance); its minimum and maximum are words.
+///
+/// The two counts are in the profile's counter word `C`, which the profile's validator requires to
+/// hold `MAX_LEN`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowSummary<C, S: WindowWord> {
+    /// Window sample count.
+    pub samples: C,
+    /// Smallest sample.
+    pub minimum: S,
+    /// Largest sample.
+    pub maximum: S,
+    /// Exact sample sum, in the word's [`MomentWord::Sum`](crate::sample::MomentWord::Sum): `i64`
+    /// for a signed word and `u64` for an unsigned one.
+    pub sum: S::Sum,
+    /// Exact sum of squared samples, in the word's
+    /// [`MomentWord::SquareSum`](crate::sample::MomentWord::SquareSum).
+    pub sum_of_squares: S::SquareSum,
+    /// Exact arithmetic mean `sum / N`, in the word's
+    /// [`MomentWord::Mean`](crate::sample::MomentWord::Mean): a
+    /// [`SignedRatio`](crate::arithmetic::SignedRatio) for a signed word and an
+    /// [`UnsignedRatio`] for an unsigned one.
+    pub mean: S::Mean,
+    /// Exact population variance `(N * sum(x^2) - sum(x)^2) / N^2`, its numerator in the word's
+    /// [`MomentWord::SquareSum`](crate::sample::MomentWord::SquareSum).
+    pub population_variance: UnsignedRatio<S::SquareSum>,
+    /// Number of defined successive differences.
+    pub differences: C,
+    /// Sum of absolute successive differences.
+    pub absolute_difference_sum: u64,
+    /// Exact mean absolute successive difference, when defined.
+    pub mean_absolute_difference: Option<UnsignedRatio>,
+    /// Scalar arithmetic quality.
+    pub quality: Quality,
+}
+
+/// Borrowed fixed-range histogram for one window, with every count in the workspace's counter word
+/// `C`.
+///
+/// It implements [`BucketView`] like the online linear histogram: the below-range bucket, the
+/// in-range bins, then the above-range bucket. Window counts are exact, so its quality is always
+/// [`Quality::Complete`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowHistogram<'a, C: CounterWord, S> {
+    /// Inclusive configured bounds.
+    pub bounds: HistogramBounds<S>,
+    /// Per-bin window counts, borrowed from the workspace.
+    pub counts: &'a [C],
+    /// Samples smaller than the lower bound.
+    pub below: C,
+    /// Samples greater than the upper bound.
+    pub above: C,
+    /// Window samples, the total of every bucket.
+    pub samples: C,
+    /// Lowest-index mode, or `None` when no sample is in range.
+    pub mode: Option<HistogramMode<C>>,
+}
+
+c0nst::c0nst! {
+    impl<C: CounterWord, S: HistogramWord> WindowHistogram<'_, C, S> {
+        /// Returns the inclusive sample bounds of in-range bin `bin`, at any width.
+        ///
+        /// Returns `None` past the last bin, or for a bin that holds no integer value because the
+        /// histogram has more bins than distinct values in its range.
+        pub c0nst fn bin_bounds(&self, bin: usize) -> Option<HistogramBounds<S>>
+        where
+            S: [c0nst] HistogramWord,
+        {
+            linear_bin_bounds::<S>(self.bounds, self.counts.len(), bin)
+        }
+    }
+
+    c0nst impl<C: [c0nst] CounterWord, S: [c0nst] HistogramWord> BucketView<C, S>
+        for WindowHistogram<'_, C, S>
+    {
+        fn bucket_slots(&self) -> usize {
+            self.counts.len() + 2
+        }
+
+        fn bucket(&self, index: usize) -> Option<Bucket<C, S>> {
+            linear_bucket::<C, S>(self.bounds, self.counts, self.below, self.above, index)
+        }
+
+        fn samples(&self) -> C {
+            self.samples
+        }
+
+        fn quality(&self) -> Quality {
+            Quality::Complete
+        }
+    }
+
+    c0nst impl<C: [c0nst] CounterWord, S: [c0nst] HistogramWord> crate::sealed::ExactBucketView
+        for WindowHistogram<'_, C, S>
+    {
+    }
+
+    c0nst impl<C: [c0nst] CounterWord, S: [c0nst] HistogramWord> ExactBucketView<C, S>
+        for WindowHistogram<'_, C, S>
+    {
+    }
+}
+
+/// Why an autocorrelation artifact has no defined normalized values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum AutocorrelationUndefined {
+    /// Every sample has the same value, so lag-zero energy is zero.
+    ZeroVariance,
+}
+
+/// Borrowed direct normalized autocorrelation artifact.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AutocorrelationSnapshot<'a> {
+    /// Consecutive lag values starting at lag zero, represented as signed Q30.
+    pub values_q30: &'a [i32],
+    /// Lowest evaluated positive lag whose value is at most zero.
+    pub first_non_positive: Option<NonZeroU8>,
+    /// Lowest strict interior local minimum.
+    pub first_local_minimum: Option<NonZeroU8>,
+    /// Quantization quality.
+    pub quality: Quality,
+}
+
+/// Defined or explicitly undefined autocorrelation output.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Autocorrelation<'a> {
+    /// A defined normalized Q30 curve and its scalar markers.
+    Defined(AutocorrelationSnapshot<'a>),
+    /// Normalization is undefined for the supplied window.
+    Undefined(AutocorrelationUndefined),
+}
+
+/// Borrowed output of the initial complete window profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct WindowResult<'a, C: CounterWord, S: WindowWord> {
+    /// Exact scalar summary.
+    pub summary: WindowSummary<C, S>,
+    /// Fixed-range histogram.
+    pub histogram: WindowHistogram<'a, C, S>,
+    /// Direct normalized autocorrelation artifact.
+    pub autocorrelation: Autocorrelation<'a>,
+}
+
+/// Exact-scalar, fixed-histogram, direct-autocorrelation profile over a retained window.
+///
+/// `S` is the sample word: any [`WindowWord`], integer or fixed-point. Every scalar is exact at
+/// every word for windows of at most [`MAX_PROVEN_BASIC_SAMPLES`] samples; the widths are in
+/// [`WindowWord`]'s table. The histogram is the same exact linear partition as
+/// [`LinearHistogram`](crate::online::LinearHistogram)'s at the same word. Its [`Workspace`]
+/// counts bins in the counter word `C`, which must hold `MAX_LEN`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BasicProfile<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C, S> {
+    histogram_bounds: HistogramBounds<S>,
+    counter: PhantomData<C>,
+}
+
+impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
+    BasicProfile<MAX_LEN, BINS, LAGS, C, S>
+{
+    /// Creates a profile after validating all compile-time capacities, including that `C` holds
+    /// `MAX_LEN`.
+    pub const fn new(histogram_bounds: HistogramBounds<S>) -> Result<Self, Error> {
+        if !basic_capacities_are_valid::<MAX_LEN, BINS, LAGS, C>() {
+            return Err(Error::InvalidConfiguration);
+        }
+        Ok(Self {
+            histogram_bounds,
+            counter: PhantomData,
+        })
+    }
+
+    /// Returns the inclusive fixed histogram bounds.
+    pub const fn histogram_bounds(&self) -> HistogramBounds<S> {
+        self.histogram_bounds
+    }
+
+    /// Calculates exact work and storage requirements for a selected window length.
+    pub const fn requirements(&self, samples: usize) -> Result<Requirements, Error> {
+        if samples == 0 {
+            return Err(Error::EmptyInput);
+        }
+        if samples > MAX_LEN {
+            return Err(Error::CapacityExceeded);
+        }
+        let evaluated_lags = if LAGS < samples { LAGS } else { samples };
+        // `1 <= evaluated_lags <= samples <= MAX_PROVEN_BASIC_SAMPLES (256)`, so the triangular
+        // product sum is at most `256 * 257 / 2 = 32_896`, which fits even a 16-bit `usize`,
+        // while `256 * 256 = 65_536` needs `u32` during the intermediate multiply on 16-bit AVR.
+        let lags_u32 = evaluated_lags as u32;
+        let products = lags_u32 * (samples as u32) - lags_u32 * (lags_u32 - 1) / 2;
+        Ok(Requirements {
+            samples,
+            evaluated_lags,
+            sample_reads: 2 * samples,
+            autocorrelation_products: products as usize,
+            workspace_bytes: size_of::<Workspace<MAX_LEN, BINS, LAGS, C, S>>(),
+            result_bytes: size_of::<WindowResult<'static, C, S>>(),
+        })
+    }
+}
+
+c0nst::c0nst! {
+    impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
+        BasicProfile<MAX_LEN, BINS, LAGS, C, S>
+    {
+        /// Evaluates a complete stable sample view using only caller-owned workspace.
+        #[allow(clippy::question_mark)]
+        pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
+            &self,
+            samples: &V,
+            workspace: &'a mut Workspace<MAX_LEN, BINS, LAGS, C, S>,
+        ) -> Result<WindowResult<'a, C, S>, Error>
+        where
+            C: [c0nst] CounterWord,
+            S: [c0nst] WindowWord,
+            S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
+            S::Sum: [c0nst] crate::sealed::SumOps<S::SquareSum, S::Mean>,
+            S::SquareSum: [c0nst] SquareSumOps,
+        {
+            let len = samples.len();
+            let requirements = match self.requirements(len) {
+                Ok(requirements) => requirements,
+                Err(error) => return Err(error),
+            };
+            workspace.histogram = [C::ZERO; BINS];
+            workspace.centered = [<S::Centered as WindowLane>::ZERO; MAX_LEN];
+            workspace.autocorrelation_q30 = [0; LAGS];
+            let mut below = C::ZERO;
+            let mut above = C::ZERO;
+            let (summary, energy) = match basic_scalar::<BINS, C, S, V>(
+                samples,
+                &mut workspace.centered,
+                self.histogram_bounds,
+                &mut workspace.histogram,
+                &mut below,
+                &mut above,
+            ) {
+                Ok(result) => result,
+                Err(error) => return Err(error),
+            };
+
+            let autocorrelation = if energy.to_u128() == 0 {
+                Autocorrelation::Undefined(AutocorrelationUndefined::ZeroVariance)
+            } else {
+                let mut lag = 0_usize;
+                while lag < requirements.evaluated_lags {
+                    let value =
+                        match S::Centered::correlation(&workspace.centered, len, lag, energy) {
+                            Ok(value) => value,
+                            Err(error) => return Err(error),
+                        };
+                    workspace.autocorrelation_q30[lag] = value;
+                    lag += 1;
+                }
+
+                let values = workspace
+                    .autocorrelation_q30
+                    .split_at(requirements.evaluated_lags)
+                    .0;
+                let first_non_positive = first_non_positive(values);
+                let first_local_minimum = first_local_minimum(values);
+                Autocorrelation::Defined(AutocorrelationSnapshot {
+                    values_q30: values,
+                    first_non_positive,
+                    first_local_minimum,
+                    quality: Quality::Approximate,
+                })
+            };
+
+            let histogram = WindowHistogram {
+                bounds: self.histogram_bounds,
+                counts: &workspace.histogram,
+                below,
+                above,
+                samples: summary.samples,
+                mode: lowest_mode(&workspace.histogram),
+            };
+
+            Ok(WindowResult {
+                summary,
+                histogram,
+                autocorrelation,
+            })
+        }
+    }
+
+    #[cfg_attr(target_arch = "avr", inline(never))]
+    #[cfg_attr(not(target_arch = "avr"), inline(always))]
+    c0nst fn basic_scalar<
+        const BINS: usize,
+        C: [c0nst] CounterWord,
+        S: [c0nst] WindowWord,
+        V: [c0nst] SampleView<S> + ?Sized,
+    >(
+        samples: &V,
+        centered: &mut [S::Centered],
+        bounds: HistogramBounds<S>,
+        histogram: &mut [C],
+        below: &mut C,
+        above: &mut C,
+    ) -> Result<(WindowSummary<C, S>, S::SquareSum), Error>
+    where
+        S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
+        S::Sum: [c0nst] crate::sealed::SumOps<S::SquareSum, S::Mean>,
+    {
+        scalar_centered::<BINS, C, S, V>(samples, centered, Some(bounds), histogram, below, above)
+    }
+
+    #[inline(always)]
+    #[allow(clippy::question_mark)]
+    pub(crate) c0nst fn scalar_centered<
+        const BINS: usize,
+        C: [c0nst] CounterWord,
+        S: [c0nst] WindowWord,
+        V: [c0nst] SampleView<S> + ?Sized,
+    >(
+        samples: &V,
+        centered: &mut [S::Centered],
+        bounds: Option<HistogramBounds<S>>,
+        histogram: &mut [C],
+        below: &mut C,
+        above: &mut C,
+    ) -> Result<(WindowSummary<C, S>, S::SquareSum), Error>
+    where
+        S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
+        S::Sum: [c0nst] crate::sealed::SumOps<S::SquareSum, S::Mean>,
+    {
+        let len = samples.len();
+        if len > centered.len() || len > (u32::MAX as usize) {
+            return Err(Error::CapacityExceeded);
+        }
+        let count = len as u32;
+        let Some(nonzero_count) = NonZeroU32::new(count) else {
+            return Err(Error::EmptyInput);
+        };
+        let Some(first) = samples.sample(0) else {
+            return Err(Error::ViewContractViolation);
+        };
+        if let Some(bounds) = bounds {
+            match visit_histogram::<BINS, C, S>(bounds, first, histogram, below, above) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut minimum = first;
+        let mut maximum = first;
+        let mut sum = first.to_i64();
+        let mut squares = <S::Centered as WindowLane>::sample_square(sum);
+        let mut previous = first;
+        let mut absolute_difference_sum = 0_u64;
+        let mut index = 1_usize;
+        while index < len {
+            let Some(sample) = samples.sample(index) else {
+                return Err(Error::ViewContractViolation);
+            };
+            if crate::sealed::SampleValue::above(minimum, sample) {
+                minimum = sample;
+            }
+            if crate::sealed::SampleValue::above(sample, maximum) {
+                maximum = sample;
+            }
+            let wide = sample.to_i64();
+            let Some(next_sum) = sum.checked_add(wide) else {
+                return Err(Error::Overflow);
+            };
+            sum = next_sum;
+            let Some(next_squares) = <S::Centered as WindowLane>::add_unsigned(
+                squares,
+                <S::Centered as WindowLane>::sample_square(wide),
+            ) else {
+                return Err(Error::Overflow);
+            };
+            squares = next_squares;
+            let difference = crate::sealed::SampleWord::absolute_difference(sample, previous);
+            let Some(next_diff_sum) = absolute_difference_sum.checked_add(difference) else {
+                return Err(Error::Overflow);
+            };
+            absolute_difference_sum = next_diff_sum;
+            previous = sample;
+            if let Some(bounds) = bounds {
+                match visit_histogram::<BINS, C, S>(bounds, sample, histogram, below, above) {
+                    Ok(()) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            index += 1;
+        }
+        let mut energy = <S::Centered as WindowLane>::ZERO_UNSIGNED;
+        let mut index = 0_usize;
+        while index < len {
+            let Some(sample) = samples.sample(index) else {
+                return Err(Error::ViewContractViolation);
+            };
+            let Some(scaled) = (count as i64).checked_mul(sample.to_i64()) else {
+                return Err(Error::Overflow);
+            };
+            let Some(centered_i64) = scaled.checked_sub(sum) else {
+                return Err(Error::Overflow);
+            };
+            let Some(value) = <S::Centered as WindowLane>::from_i64(centered_i64) else {
+                return Err(Error::Overflow);
+            };
+            centered[index] = value;
+            let Some(next_energy) =
+                <S::Centered as WindowLane>::add_unsigned(energy, value.square())
+            else {
+                return Err(Error::Overflow);
+            };
+            energy = next_energy;
+            index += 1;
+        }
+        // `count <= MAX_PROVEN_BASIC_SAMPLES <= 256`, so `count^2 <= 2^16` never saturates `u32`.
+        let variance_denominator = widen_count(nonzero_count.saturating_mul(nonzero_count));
+        let Some(variance_numerator) =
+            <S::Centered as WindowLane>::variance_numerator(count, squares, sum)
+        else {
+            return Err(Error::Overflow);
+        };
+        let Some(window_sum) =
+            <S::Sum as crate::sealed::SumOps<S::SquareSum, S::Mean>>::from_window_sum(sum)
+        else {
+            return Err(Error::Overflow);
+        };
+        let differences = nonzero_count.get() - 1;
+        // The profiles' validators require `C` to hold `MAX_LEN`, so neither conversion fails.
+        let Some(samples_c) = C::from_u64(count as u64) else {
+            return Err(Error::Overflow);
+        };
+        let Some(differences_c) = C::from_u64(differences as u64) else {
+            return Err(Error::Overflow);
+        };
+        let mean_absolute_difference = match NonZeroU32::new(differences) {
+            Some(diff_count) => Some(UnsignedRatio {
+                numerator: absolute_difference_sum,
+                denominator: widen_count(diff_count),
+            }),
+            None => None,
+        };
+        Ok((
+            WindowSummary {
+                samples: samples_c,
+                minimum,
+                maximum,
+                sum: window_sum,
+                sum_of_squares: squares,
+                mean: crate::sealed::SumOps::mean(window_sum, nonzero_count),
+                population_variance: UnsignedRatio {
+                    numerator: variance_numerator,
+                    denominator: variance_denominator,
+                },
+                differences: differences_c,
+                absolute_difference_sum,
+                mean_absolute_difference,
+                quality: Quality::Complete,
+            },
+            energy,
+        ))
+    }
+
+    #[inline(always)]
+    c0nst fn visit_histogram<const BINS: usize, C: [c0nst] CounterWord, S: [c0nst] WindowWord>(
+        bounds: HistogramBounds<S>,
+        sample: S,
+        histogram: &mut [C],
+        below: &mut C,
+        above: &mut C,
+    ) -> Result<(), Error> {
+        match classify::<BINS, S>(bounds, sample) {
+            HistogramClass::Below => {
+                let Some(next) = below.checked_add(C::ONE) else {
+                    return Err(Error::Overflow);
+                };
+                *below = next;
+            }
+            HistogramClass::Above => {
+                let Some(next) = above.checked_add(C::ONE) else {
+                    return Err(Error::Overflow);
+                };
+                *above = next;
+            }
+            HistogramClass::Bin(bin) => {
+                if bin >= histogram.len() {
+                    return Err(Error::InvalidConfiguration);
+                }
+                let Some(next) = histogram[bin].checked_add(C::ONE) else {
+                    return Err(Error::Overflow);
+                };
+                histogram[bin] = next;
+            }
+        }
+        Ok(())
+    }
+
+    /// The correlation at one lag. Profiles call it through [`WindowLane::correlation`], so each
+    /// concrete lane has one copy, in that method, rather than one in every caller.
+    #[inline(always)]
+    pub(crate) c0nst fn centered_correlation<C: [c0nst] WindowLane>(
+        centered: &[C],
+        len: usize,
+        lag: usize,
+        energy: C::Unsigned,
+    ) -> Result<i32, Error> {
+        if lag > len {
+            return Err(Error::InvalidConfiguration);
+        }
+        if len > centered.len() {
+            return Err(Error::CapacityExceeded);
+        }
+        let window = centered.split_at(len).0;
+        let pairs = len - lag;
+        let mut numerator = C::ZERO_WIDE;
+        let mut index = 0_usize;
+        while index < pairs {
+            let product = window[index].product(window[index + lag]);
+            let Some(next) = C::add_wide(numerator, product) else {
+                return Err(Error::Overflow);
+            };
+            numerator = next;
+            index += 1;
+        }
+        C::ratio_to_q30(numerator, energy)
+    }
+}
+
+// Lags run from zero to `LAGS - 1 < MAX_LEN <= 256`.
+const _: () = assert!(MAX_PROVEN_BASIC_SAMPLES <= 1 << u8::BITS);
+
+const fn first_non_positive(values: &[i32]) -> Option<NonZeroU8> {
+    let mut lag = 1_usize;
+    while lag < values.len() {
+        if values[lag] <= 0 {
+            return NonZeroU8::new(lag as u8);
+        }
+        lag += 1;
+    }
+    None
+}
+
+const fn first_local_minimum(values: &[i32]) -> Option<NonZeroU8> {
+    let last = values.len().saturating_sub(1);
+    let mut lag = 1_usize;
+    while lag < last {
+        let previous = values[lag - 1];
+        let value = values[lag];
+        let next = values[lag + 1];
+        if value < previous && value < next {
+            return NonZeroU8::new(lag as u8);
+        }
+        lag += 1;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::arithmetic::ratio_to_q30;
+    use crate::fixed_point::{
+        FixedPointWord, magnitude_nearest, mean_nearest, standard_deviation_floor,
+    };
+    use crate::online::{RunningMoments, SuccessiveDifference};
+    use crate::policy::Checked;
+    use crate::sample::SampleWord;
+    use crate::view::{FunctionView, SubView};
+    use const_fixed::types::extra::{U8, U16, U24};
+    use const_fixed::{FixedI16, FixedI32, FixedU16, FixedU32};
+
+    const MAX: usize = MAX_PROVEN_BASIC_SAMPLES;
+    const BINS: usize = 7;
+    const LAGS: usize = 9;
+
+    fn positive_u8(lag: usize) -> NonZeroU8 {
+        NonZeroU8::new(u8::try_from(lag).expect("fits u8")).expect("positive")
+    }
+
+    fn value<S: SampleWord>(raw: i128) -> S {
+        S::try_from_i64(i64::try_from(raw).expect("i64")).expect("in the word")
+    }
+
+    fn raw<S: SampleWord>(sample: S) -> i128 {
+        i128::from(sample.to_i64())
+    }
+
+    fn wide_numerator(centered: &[i32], lag: usize) -> i64 {
+        let mut total = 0_i128;
+        let mut index = lag;
+        while index < centered.len() {
+            total += i128::from(centered[index - lag]) * i128::from(centered[index]);
+            index += 1;
+        }
+        i64::try_from(total).expect("fits i64")
+    }
+
+    #[test]
+    fn correlation_matches_wide_arithmetic_at_every_lag() {
+        let centered = [
+            7,
+            -11,
+            13,
+            0,
+            -17,
+            19,
+            i32::from(i16::MAX),
+            i32::from(i16::MIN),
+            1,
+        ];
+        let energy = u64::try_from(wide_numerator(&centered, 0)).expect("non-negative");
+        for lag in 0..=centered.len() {
+            assert_eq!(
+                centered_correlation(&centered, centered.len(), lag, energy),
+                ratio_to_q30(wide_numerator(&centered, lag), energy),
+                "lag {lag}"
+            );
+        }
+    }
+
+    #[test]
+    fn correlation_reads_only_the_selected_length() {
+        let centered = [3, -5, 8, -13, i32::MAX, i32::MIN];
+        let selected = &centered[..4];
+        let energy = u64::try_from(wide_numerator(selected, 0)).expect("non-negative");
+        for lag in 0..=selected.len() {
+            assert_eq!(
+                centered_correlation(&centered, selected.len(), lag, energy),
+                centered_correlation(selected, selected.len(), lag, energy),
+                "lag {lag}"
+            );
+        }
+    }
+
+    #[test]
+    fn correlation_reports_each_error() {
+        let centered = [1_i32, 2, 3];
+        assert_eq!(
+            centered_correlation(&centered, 3, 4, 14),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            centered_correlation(&centered, 4, 1, 14),
+            Err(Error::CapacityExceeded)
+        );
+        assert_eq!(
+            centered_correlation(&centered, 4, 4, 14),
+            Err(Error::CapacityExceeded)
+        );
+        assert_eq!(
+            centered_correlation(&centered, 4, 5, 14),
+            Err(Error::InvalidConfiguration)
+        );
+    }
+
+    #[test]
+    fn correlation_reports_accumulator_overflow_but_not_a_large_product() {
+        let extreme = [i32::MIN; 3];
+        assert_eq!(
+            centered_correlation(&extreme, 3, 0, u64::MAX),
+            Err(Error::Overflow)
+        );
+        assert!(centered_correlation(&extreme, 2, 1, u64::MAX).is_ok());
+    }
+
+    struct Model {
+        minimum: i128,
+        maximum: i128,
+        sum: i128,
+        squares: i128,
+        variance_numerator: i128,
+        absolute_differences: i128,
+        counts: [u32; BINS],
+        below: u32,
+        above: u32,
+        mode: Option<usize>,
+        correlations: Option<std::vec::Vec<i32>>,
+    }
+
+    fn q30(numerator: i128, denominator: i128) -> i32 {
+        let magnitude = (numerator.unsigned_abs() << 30) / denominator.unsigned_abs();
+        let magnitude = i64::try_from(magnitude).expect("at most 2^30");
+        i32::try_from(if numerator < 0 { -magnitude } else { magnitude }).expect("i32")
+    }
+
+    fn model(samples: &[i128], lower: i128, upper: i128, lags: &[usize]) -> Model {
+        let n = samples.len() as i128;
+        let sum: i128 = samples.iter().sum();
+        let squares: i128 = samples.iter().map(|x| x * x).sum();
+        let mut counts = [0_u32; BINS];
+        let (mut below, mut above) = (0, 0);
+        for &x in samples {
+            if x < lower {
+                below += 1;
+            } else if x > upper {
+                above += 1;
+            } else {
+                counts[((x - lower) * BINS as i128 / (upper - lower + 1)) as usize] += 1;
+            }
+        }
+        let mut mode = None;
+        let mut best = 0;
+        for (index, &count) in counts.iter().enumerate() {
+            if count > best {
+                best = count;
+                mode = Some(index);
+            }
+        }
+        let centered: std::vec::Vec<i128> = samples.iter().map(|x| n * x - sum).collect();
+        let energy: i128 = centered.iter().map(|c| c * c).sum();
+        let correlations = (energy != 0).then(|| {
+            lags.iter()
+                .map(|&lag| {
+                    let numerator: i128 = (0..samples.len() - lag)
+                        .map(|i| centered[i] * centered[i + lag])
+                        .sum();
+                    q30(numerator, energy)
+                })
+                .collect()
+        });
+        Model {
+            minimum: *samples.iter().min().expect("non-empty"),
+            maximum: *samples.iter().max().expect("non-empty"),
+            sum,
+            squares,
+            variance_numerator: n * squares - sum * sum,
+            absolute_differences: samples.windows(2).map(|w| (w[1] - w[0]).abs()).sum(),
+            counts,
+            below,
+            above,
+            mode,
+            correlations,
+        }
+    }
+
+    fn expected_first_non_positive(values: &[i32]) -> Option<usize> {
+        (1..values.len()).find(|&lag| values[lag] <= 0)
+    }
+
+    fn expected_first_local_minimum(values: &[i32]) -> Option<usize> {
+        (1..values.len().saturating_sub(1))
+            .find(|&lag| values[lag] < values[lag - 1] && values[lag] < values[lag + 1])
+    }
+
+    fn wide<T: Into<u128>>(value: T) -> i128 {
+        i128::try_from(value.into()).expect("i128")
+    }
+
+    fn check_summary<C: CounterWord, S: WindowWord>(
+        summary: &WindowSummary<C, S>,
+        m: &Model,
+        words: &[S],
+    ) where
+        S::SquareSum: Into<u128>,
+    {
+        let n = words.len() as i128;
+        assert_eq!(i128::from(summary.samples.to_u64()), n);
+        assert_eq!(
+            (raw(summary.minimum), raw(summary.maximum)),
+            (m.minimum, m.maximum)
+        );
+        let sum: i128 = summary.sum.into();
+        assert_eq!(sum, m.sum);
+        assert_eq!(wide(summary.sum_of_squares), m.squares);
+        let mut moments = RunningMoments::<Checked, u32, S>::new();
+        for &word in words {
+            moments.update(word).expect("update");
+        }
+        assert_eq!(
+            Some(summary.mean),
+            moments.snapshot().expect("samples").mean()
+        );
+        assert_eq!(
+            wide(summary.population_variance.numerator),
+            m.variance_numerator
+        );
+        assert_eq!(
+            i128::from(summary.population_variance.denominator.get()),
+            n * n
+        );
+        assert_eq!(i128::from(summary.differences.to_u64()), n - 1);
+        assert_eq!(
+            i128::from(summary.absolute_difference_sum),
+            m.absolute_differences
+        );
+        match summary.mean_absolute_difference {
+            None => assert_eq!(n, 1),
+            Some(ratio) => assert_eq!(
+                (
+                    i128::from(ratio.numerator),
+                    i128::from(ratio.denominator.get())
+                ),
+                (m.absolute_differences, n - 1)
+            ),
+        }
+    }
+
+    fn basic_against_model<S: WindowWord>(samples: &[i128], lower: i128, upper: i128)
+    where
+        S::SquareSum: Into<u128>,
+    {
+        let bounds = HistogramBounds::new(value::<S>(lower), value::<S>(upper)).expect("bounds");
+        let profile = BasicProfile::<MAX, BINS, LAGS, u32, S>::new(bounds).expect("valid");
+        assert_eq!(profile.histogram_bounds(), bounds);
+        let words: std::vec::Vec<S> = samples.iter().map(|&x| value(x)).collect();
+        let mut workspace = Workspace::<MAX, BINS, LAGS, u32, S>::default();
+        let lags: std::vec::Vec<usize> = (0..LAGS.min(samples.len())).collect();
+        let m = model(samples, lower, upper, &lags);
+        let result = profile
+            .evaluate(&words[..], &mut workspace)
+            .expect("evaluates");
+        check_summary(&result.summary, &m, &words);
+        assert_eq!(result.histogram.counts, &m.counts);
+        assert_eq!(
+            (result.histogram.below, result.histogram.above),
+            (m.below, m.above)
+        );
+        assert_eq!(
+            result
+                .histogram
+                .mode
+                .map(|mode| (usize::try_from(mode.bin).expect("usize"), mode.count.get())),
+            m.mode.map(|bin| (bin, m.counts[bin]))
+        );
+        match result.autocorrelation {
+            Autocorrelation::Undefined(AutocorrelationUndefined::ZeroVariance) => {
+                assert_eq!(m.correlations, None);
+            }
+            Autocorrelation::Defined(snapshot) => {
+                let expected = m.correlations.as_deref().expect("defined correlations");
+                assert_eq!(snapshot.values_q30, expected);
+                assert_eq!(
+                    snapshot.first_non_positive,
+                    expected_first_non_positive(expected).map(positive_u8)
+                );
+                assert_eq!(
+                    snapshot.first_local_minimum,
+                    expected_first_local_minimum(expected).map(positive_u8)
+                );
+            }
+        }
+    }
+
+    fn compact_against_model<S: WindowWord>(samples: &[i128])
+    where
+        S::SquareSum: Into<u128>,
+    {
+        const SELECTED: [u8; 4] = [0, 1, 5, 200];
+        let profile = CompactProfile::<MAX, 4, u32, S>::new(SELECTED).expect("valid");
+        assert_eq!(profile.selected_lags(), &SELECTED);
+        let words: std::vec::Vec<S> = samples.iter().map(|&x| value(x)).collect();
+        let mut workspace = CompactWorkspace::<MAX, 4, S>::default();
+        let lags: std::vec::Vec<u8> = SELECTED
+            .into_iter()
+            .filter(|&lag| usize::from(lag) < samples.len())
+            .collect();
+        let model_lags: std::vec::Vec<usize> = lags.iter().copied().map(usize::from).collect();
+        let m = model(samples, 0, 0, &model_lags);
+        let result = profile
+            .evaluate(&words[..], &mut workspace)
+            .expect("evaluates");
+        check_summary(&result.summary, &m, &words);
+        assert_eq!(result.autocorrelation.lags, &lags[..]);
+        assert_eq!(
+            result.autocorrelation.values_q30,
+            m.correlations
+                .as_deref()
+                .ok_or(AutocorrelationUndefined::ZeroVariance)
+        );
+    }
+
+    fn stream(lo: i128, hi: i128, length: usize, seed: u64) -> std::vec::Vec<i128> {
+        let mut state = seed;
+        let span = (hi - lo) as u128 + 1;
+        (0..length)
+            .map(|index| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                match index % 13 {
+                    0 => lo,
+                    1 => hi,
+                    2..=4 => lo + ((u128::from(state >> 11) % span) as i128) / 64,
+                    _ => lo + (u128::from(state >> 11) % span) as i128,
+                }
+            })
+            .collect()
+    }
+
+    fn every_case<S: WindowWord>()
+    where
+        S::SquareSum: Into<u128>,
+    {
+        let (lo, hi) = (raw(S::MIN), raw(S::MAX));
+        let quarter = (hi - lo) / 4;
+        let (lower, upper) = (lo + quarter, hi - quarter);
+        let mut cases: std::vec::Vec<std::vec::Vec<i128>> = std::vec![
+            std::vec![lo],
+            std::vec![hi],
+            std::vec![lo, hi],
+            std::vec![hi; MAX],
+            std::vec![lo; MAX],
+            (0..MAX).map(|i| if i % 2 == 0 { lo } else { hi }).collect(),
+            (0..MAX).map(|i| if i == 0 { lo } else { hi }).collect(),
+            (0..MAX)
+                .map(|i| if i < MAX / 2 { lo } else { hi })
+                .collect(),
+            (0..MAX as i128)
+                .map(|i| lo + (hi - lo) * i / (MAX as i128 - 1))
+                .collect(),
+            (0..37).map(|i| if i == 18 { hi } else { lower }).collect(),
+        ];
+        for (seed, length) in [(3, MAX), (5, 1), (7, 2), (11, 3), (13, 100), (17, 255)] {
+            cases.push(stream(lo, hi, length, seed));
+        }
+        for samples in &cases {
+            basic_against_model::<S>(samples, lower, upper);
+            basic_against_model::<S>(samples, lo, hi);
+            compact_against_model::<S>(samples);
+        }
+    }
+
+    #[test]
+    fn integer_and_fixed_point_words_match_exact_model() {
+        every_case::<i32>();
+        every_case::<u32>();
+        every_case::<i16>();
+        every_case::<u16>();
+        every_case::<i8>();
+        every_case::<u8>();
+        every_case::<FixedI32<U16>>();
+        every_case::<FixedU32<U24>>();
+        every_case::<FixedI16<U8>>();
+    }
+
+    #[test]
+    fn fixed_point_is_raw_bit_identical() {
+        let bits: std::vec::Vec<i32> = stream(i128::from(i32::MIN), i128::from(i32::MAX), 200, 23)
+            .into_iter()
+            .map(|x| i32::try_from(x).expect("i32"))
+            .collect();
+        let fixed: std::vec::Vec<FixedI32<U16>> =
+            bits.iter().map(|&b| FixedI32::from_bits(b)).collect();
+        let integer = BasicProfile::<MAX, BINS, LAGS, u32, i32>::new(
+            HistogramBounds::new(-1_000_000, 1_000_000).expect("bounds"),
+        )
+        .expect("valid");
+        let fixed_profile = BasicProfile::<MAX, BINS, LAGS, u32, FixedI32<U16>>::new(
+            HistogramBounds::new(
+                FixedI32::from_bits(-1_000_000),
+                FixedI32::from_bits(1_000_000),
+            )
+            .expect("bounds"),
+        )
+        .expect("valid");
+        let mut a = Workspace::<MAX, BINS, LAGS, u32, i32>::new();
+        let mut b = Workspace::<MAX, BINS, LAGS, u32, FixedI32<U16>>::new();
+        let left = integer.evaluate(&bits[..], &mut a).expect("evaluates");
+        let right = fixed_profile
+            .evaluate(&fixed[..], &mut b)
+            .expect("evaluates");
+        assert_eq!(left.summary.sum, right.summary.sum);
+        assert_eq!(left.summary.sum_of_squares, right.summary.sum_of_squares);
+        assert_eq!(
+            left.summary.population_variance,
+            right.summary.population_variance
+        );
+        assert_eq!(left.histogram.counts, right.histogram.counts);
+        assert_eq!(left.autocorrelation, right.autocorrelation);
+    }
+
+    #[test]
+    fn errors_capacities_and_transactional_workspace() {
+        let bounds = HistogramBounds::new(0_i32, 9).expect("bounds");
+        assert_eq!(
+            BasicProfile::<0, BINS, 1, u32, i32>::new(bounds),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BasicProfile::<257, BINS, 1, u32, i32>::new(bounds),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BasicProfile::<4, 0, 1, u32, i32>::new(bounds),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BasicProfile::<4, BINS, 0, u32, i32>::new(bounds),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BasicProfile::<4, BINS, LAGS, u32, i32>::new(bounds),
+            Err(Error::InvalidConfiguration)
+        );
+
+        assert_eq!(
+            CompactProfile::<0, 1, u32, i32>::new([0]),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            CompactProfile::<257, 1, u32, i32>::new([0]),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            CompactProfile::<256, 1, u8, i32>::new([0]),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            CompactProfile::<8, 0, u32, i32>::new([]),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            CompactProfile::<8, 1, u32, i32>::new([8]),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            CompactProfile::<8, 2, u32, i32>::new([2, 2]),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            CompactProfile::<8, 2, u32, i32>::new([3, 2]),
+            Err(Error::InvalidConfiguration)
+        );
+
+        let profile = BasicProfile::<16, BINS, 4, u32, i32>::new(bounds).expect("valid");
+        assert_eq!(profile.requirements(0), Err(Error::EmptyInput));
+        assert_eq!(profile.requirements(17), Err(Error::CapacityExceeded));
+        let req = profile.requirements(6).expect("valid");
+        assert_eq!(req.samples, 6);
+        assert_eq!(req.evaluated_lags, 4);
+        assert_eq!(req.sample_reads, 12);
+        assert_eq!(req.autocorrelation_products, 6 + 5 + 4 + 3);
+
+        let mut workspace = Workspace::<16, BINS, 4, u32, i32>::new();
+        assert_eq!(
+            profile
+                .evaluate(&[0_i32; 0][..], &mut workspace)
+                .map(|_| ()),
+            Err(Error::EmptyInput)
+        );
+        assert_eq!(
+            profile
+                .evaluate(&[0_i32; 17][..], &mut workspace)
+                .map(|_| ()),
+            Err(Error::CapacityExceeded)
+        );
+        let broken_first = FunctionView::new(4, |_index: usize| None);
+        assert_eq!(
+            profile.evaluate(&broken_first, &mut workspace).map(|_| ()),
+            Err(Error::ViewContractViolation)
+        );
+        let broken_later = FunctionView::new(4, |index: usize| (index < 3).then_some(i32::MAX));
+        assert_eq!(
+            profile.evaluate(&broken_later, &mut workspace).map(|_| ()),
+            Err(Error::ViewContractViolation)
+        );
+
+        let compact = CompactProfile::<16, 2, u32, u32>::new([0, 1]).expect("valid");
+        #[allow(clippy::clone_on_copy)]
+        let compact_copy = compact.clone();
+        assert_eq!(compact_copy, compact);
+        assert_eq!(compact.requirements(0), Err(Error::EmptyInput));
+        assert_eq!(compact.requirements(17), Err(Error::CapacityExceeded));
+        let mut workspace = CompactWorkspace::<16, 2, u32>::new();
+        compact
+            .evaluate(&[u32::MAX, 0, 7][..], &mut workspace)
+            .expect("evaluates");
+        let before = workspace.clone();
+        let broken = FunctionView::new(5, |index: usize| (index < 4).then_some(u32::MAX));
+        assert_eq!(
+            compact.evaluate(&broken, &mut workspace).map(|_| ()),
+            Err(Error::ViewContractViolation)
+        );
+        assert_eq!(workspace, before);
+    }
+
+    #[test]
+    fn views_and_workspace_widths_follow_the_word() {
+        let samples = [i32::MIN, -1, 0, 1, i32::MAX];
+        let sub = SubView::new(&samples, 1, 3).expect("in range");
+        let profile = CompactProfile::<8, 1, u8, i32>::new([1]).expect("valid");
+        let mut workspace = CompactWorkspace::<8, 1, i32>::new();
+        let result = profile.evaluate(&sub, &mut workspace).expect("evaluates");
+        assert_eq!(result.summary.sum, 0);
+
+        let i16_profile = CompactProfile::<MAX, 1, u16, i16>::new([1]).expect("valid");
+        let i32_profile = CompactProfile::<MAX, 1, u16, i32>::new([1]).expect("valid");
+        let u8_profile = CompactProfile::<MAX, 1, u16, u8>::new([1]).expect("valid");
+        assert_eq!(
+            i16_profile.requirements(1).expect("valid").workspace_bytes,
+            MAX * 4 + 4
+        );
+        assert_eq!(
+            u8_profile.requirements(1).expect("valid").workspace_bytes,
+            MAX * 4 + 4
+        );
+        assert_eq!(
+            i32_profile.requirements(1).expect("valid").workspace_bytes,
+            MAX * 8 + core::mem::align_of::<i64>()
+        );
+        let max_lag_profile = BasicProfile::<MAX, BINS, MAX, u16, i16>::new(
+            HistogramBounds::new(-8, 7).expect("bounds"),
+        )
+        .expect("valid");
+        assert_eq!(
+            max_lag_profile
+                .requirements(MAX)
+                .expect("valid")
+                .autocorrelation_products,
+            32_896
+        );
+    }
+
+    fn conversions_agree<S: WindowWord + FixedPointWord>()
+    where
+        S::Magnitude: core::fmt::Debug + PartialEq,
+    {
+        let (lo, hi) = (raw(S::MIN), raw(S::MAX));
+        let samples: std::vec::Vec<S> = stream(lo, hi, 200, 29).into_iter().map(value).collect();
+        let profile = CompactProfile::<MAX, 1, u16, S>::new([1]).expect("valid");
+        let mut workspace = CompactWorkspace::<MAX, 1, S>::new();
+        let summary = profile
+            .evaluate(&samples[..], &mut workspace)
+            .expect("evaluates")
+            .summary;
+        let mut moments = RunningMoments::<Checked, u32, S>::new();
+        let mut diffs = SuccessiveDifference::<Checked, u32, S>::new();
+        for &sample in &samples {
+            moments.update(sample).expect("update");
+            diffs.update(sample).expect("update");
+        }
+        let snapshot = moments.snapshot().expect("samples");
+        let diff_snapshot = diffs.snapshot().expect("samples");
+        assert_eq!(
+            mean_nearest::<S>(summary.mean),
+            mean_nearest::<S>(snapshot.mean().expect("complete"))
+        );
+        assert_eq!(
+            standard_deviation_floor::<S, _>(summary.population_variance),
+            standard_deviation_floor::<S, _>(snapshot.population_variance().expect("complete"))
+        );
+        assert_eq!(
+            magnitude_nearest::<S>(summary.mean_absolute_difference.expect("defined")),
+            magnitude_nearest::<S>(diff_snapshot.mean_absolute().expect("defined"))
+        );
+    }
+
+    #[test]
+    fn fixed_point_conversions_take_window_summaries() {
+        conversions_agree::<FixedU32<U24>>();
+        conversions_agree::<FixedI32<U16>>();
+        conversions_agree::<FixedI16<U8>>();
+        conversions_agree::<FixedU16<U8>>();
+    }
+
+    #[cfg(feature = "nightly")]
+    #[test]
+    fn c0nst_windowed_profiles_are_const_evaluable_on_nightly() {
+        const BASIC_SUM: i64 = {
+            let bounds = match HistogramBounds::<i16>::new(-20, 20) {
+                Ok(bounds) => bounds,
+                Err(_) => panic!("valid bounds"),
+            };
+            let profile = match BasicProfile::<8, 4, 3, u8, i16>::new(bounds) {
+                Ok(profile) => profile,
+                Err(_) => panic!("valid profile"),
+            };
+            let mut workspace = Workspace::<8, 4, 3, u8, i16>::new();
+            let samples = [-10_i16, 4, 12, -2, 8];
+            let result = match profile.evaluate(&samples, &mut workspace) {
+                Ok(result) => result,
+                Err(_) => panic!("valid evaluation"),
+            };
+            result.summary.sum
+        };
+        const COMPACT_SUM: i64 = {
+            let profile = match CompactProfile::<8, 2, u8, i16>::new([0, 2]) {
+                Ok(profile) => profile,
+                Err(_) => panic!("valid profile"),
+            };
+            let mut workspace = CompactWorkspace::<8, 2, i16>::new();
+            let samples = [-10_i16, 4, 12, -2, 8];
+            let sub = match SubView::new(&samples, 1, 4) {
+                Ok(sub) => sub,
+                Err(_) => panic!("valid subview"),
+            };
+            let result = match profile.evaluate(&sub, &mut workspace) {
+                Ok(result) => result,
+                Err(_) => panic!("valid evaluation"),
+            };
+            result.summary.sum
+        };
+        assert_eq!(BASIC_SUM, 12);
+        assert_eq!(COMPACT_SUM, 22);
+    }
+}
+
+#[cfg(test)]
+mod counter_word_tests {
+    use super::{BasicProfile, WindowResult, Workspace};
+    use crate::distribution::{BucketView, ExactDistributionQueries, Quantile, ValueBounds};
+    use crate::histogram::HistogramBounds;
+    use crate::policy::CounterWord;
+    use crate::{Error, Quality};
+
+    fn bounds() -> HistogramBounds<i16> {
+        HistogramBounds::new(-8, 7).expect("valid")
+    }
+
+    #[test]
+    fn u8_bins_hold_a_255_sample_window_in_one_bin() {
+        let profile = BasicProfile::<255, 8, 8, u8, i16>::new(bounds()).expect("valid");
+        let mut workspace = Workspace::new();
+        let result = profile
+            .evaluate(&[0_i16; 255][..], &mut workspace)
+            .expect("evaluates");
+        let bin = usize::try_from(result.histogram.mode.expect("mode").bin).expect("usize");
+        assert_eq!(result.histogram.counts[bin], u8::MAX);
+        assert_eq!(result.histogram.mode.expect("mode").count.get(), u8::MAX);
+        assert_eq!(result.histogram.samples, u8::MAX);
+        assert_eq!(result.summary.samples, u8::MAX);
+        assert_eq!(result.summary.differences, 254);
+        assert_eq!((result.histogram.below, result.histogram.above), (0, 0));
+    }
+
+    #[test]
+    fn u8_tails_hold_a_255_sample_window() {
+        let profile = BasicProfile::<255, 8, 8, u8, i16>::new(bounds()).expect("valid");
+        let mut workspace = Workspace::new();
+        let below = profile
+            .evaluate(&[-9_i16; 255][..], &mut workspace)
+            .expect("evaluates");
+        assert_eq!((below.histogram.below, below.histogram.above), (u8::MAX, 0));
+        assert_eq!(below.histogram.mode, None);
+        let above = profile
+            .evaluate(&[8_i16; 255][..], &mut workspace)
+            .expect("evaluates");
+        assert_eq!((above.histogram.below, above.histogram.above), (0, u8::MAX));
+        assert_eq!(above.histogram.mode, None);
+    }
+
+    #[test]
+    fn u16_bins_hold_a_256_sample_window_in_one_bin() {
+        let profile = BasicProfile::<256, 8, 8, u16, i16>::new(bounds()).expect("valid");
+        let mut workspace = Workspace::new();
+        let result = profile
+            .evaluate(&[0_i16; 256][..], &mut workspace)
+            .expect("evaluates");
+        let bin = usize::try_from(result.histogram.mode.expect("mode").bin).expect("usize");
+        assert_eq!(result.histogram.counts[bin], 256);
+        assert_eq!(result.histogram.mode.expect("mode").count.get(), 256);
+    }
+
+    #[test]
+    fn the_counter_word_must_hold_max_len() {
+        assert!(BasicProfile::<255, 8, 8, u8, i16>::new(bounds()).is_ok());
+        assert_eq!(
+            BasicProfile::<256, 8, 8, u8, i16>::new(bounds()),
+            Err(Error::InvalidConfiguration)
+        );
+        assert!(BasicProfile::<256, 8, 8, u16, i16>::new(bounds()).is_ok());
+    }
+
+    #[test]
+    fn every_counter_word_gives_the_same_window() {
+        let samples: [i16; 200] =
+            core::array::from_fn(|index| ((index * 7_919 + 13) % 21) as i16 - 10);
+        let narrow = BasicProfile::<200, 8, 8, u8, i16>::new(bounds()).expect("valid");
+        let wide = BasicProfile::<200, 8, 8, u32, i16>::new(bounds()).expect("valid");
+        let (mut narrow_space, mut wide_space) = (Workspace::new(), Workspace::new());
+        let left = narrow
+            .evaluate(&samples[..], &mut narrow_space)
+            .expect("evaluates");
+        let right = wide
+            .evaluate(&samples[..], &mut wide_space)
+            .expect("evaluates");
+        assert_eq!(widened(&left), widened(&right));
+        assert_eq!(left.autocorrelation, right.autocorrelation);
+        assert!(
+            left.histogram
+                .counts
+                .iter()
+                .map(|&count| u32::from(count))
+                .eq(right.histogram.counts.iter().copied())
+        );
+    }
+
+    /// Every count of a result widened to `u64`, with the summary's other scalars.
+    fn widened<C: CounterWord>(result: &WindowResult<'_, C, i16>) -> [i128; 13] {
+        let summary = result.summary;
+        let histogram = result.histogram;
+        let mode = histogram.mode.map_or((-1, 0), |mode| {
+            (i128::from(mode.bin), C::get(mode.count).to_u64())
+        });
+        [
+            i128::from(summary.samples.to_u64()),
+            i128::from(summary.differences.to_u64()),
+            i128::from(summary.minimum),
+            i128::from(summary.maximum),
+            i128::from(summary.sum),
+            i128::from(summary.sum_of_squares),
+            i128::from(summary.absolute_difference_sum),
+            i128::from(histogram.below.to_u64()),
+            i128::from(histogram.above.to_u64()),
+            i128::from(histogram.samples.to_u64()),
+            mode.0,
+            i128::from(mode.1),
+            i128::from(summary.population_variance.numerator),
+        ]
+    }
+
+    #[test]
+    fn window_histogram_implements_bucket_view_and_bin_bounds() {
+        let profile = BasicProfile::<16, 4, 2, u8, i16>::new(bounds()).expect("valid");
+        let mut workspace = Workspace::new();
+        let result = profile
+            .evaluate(&[-10_i16, -8, -5, 0, 7, 12][..], &mut workspace)
+            .expect("evaluates");
+        let hist = result.histogram;
+        assert_eq!(hist.bucket_slots(), 6);
+        assert_eq!(hist.samples(), 6);
+        assert_eq!(hist.quality(), Quality::Complete);
+        assert_eq!(
+            hist.bin_bounds(0),
+            Some(HistogramBounds::new(-8, -5).expect("valid"))
+        );
+        assert_eq!(hist.bin_bounds(4), None);
+        assert_eq!(
+            hist.bucket(0).map(|b| (b.values, b.count)),
+            Some((ValueBounds::new(i16::MIN, -9).expect("valid"), 1))
+        );
+        let median = Quantile::new(1, 2).expect("valid");
+        assert_eq!(
+            hist.quantile_bounds(median)
+                .expect("valid")
+                .map(|q| q.values),
+            Some(ValueBounds::new(-8, -5).expect("valid"))
+        );
+    }
+
+    #[test]
+    fn rejected_windows_leave_the_workspace_bit_identical() {
+        let profile = BasicProfile::<16, 8, 8, u8, i16>::new(bounds()).expect("valid");
+        let mut workspace = Workspace::new();
+        profile
+            .evaluate(&[3_i16, -4, 7, 7, -8, 0, 1][..], &mut workspace)
+            .expect("evaluates");
+        let before = (
+            workspace.centered,
+            workspace.histogram,
+            workspace.autocorrelation_q30,
+        );
+        assert_eq!(
+            profile.evaluate(&[] as &[i16], &mut workspace).map(|_| ()),
+            Err(Error::EmptyInput)
+        );
+        assert_eq!(
+            profile
+                .evaluate(&[0_i16; 17][..], &mut workspace)
+                .map(|_| ()),
+            Err(Error::CapacityExceeded)
+        );
+        assert_eq!(
+            (
+                workspace.centered,
+                workspace.histogram,
+                workspace.autocorrelation_q30
+            ),
+            before
+        );
+    }
+}
