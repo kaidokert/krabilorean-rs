@@ -307,23 +307,16 @@ impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord,
             return Err(Error::CapacityExceeded);
         }
         let evaluated_lags = if LAGS < samples { LAGS } else { samples };
-        let Some(products) = evaluated_lags.checked_mul(samples) else {
-            return Err(Error::Overflow);
-        };
-        let Some(triangular) = evaluated_lags.checked_mul(evaluated_lags.saturating_sub(1)) else {
-            return Err(Error::Overflow);
-        };
-        let Some(autocorrelation_products) = products.checked_sub(triangular / 2) else {
-            return Err(Error::Overflow);
-        };
-        let Some(sample_reads) = samples.checked_mul(2) else {
-            return Err(Error::Overflow);
-        };
+        // `1 <= evaluated_lags <= samples <= MAX_PROVEN_BASIC_SAMPLES (256)`, so the triangular
+        // product sum is at most `256 * 257 / 2 = 32_896`, which fits even a 16-bit `usize`,
+        // while `256 * 256 = 65_536` needs `u32` during the intermediate multiply on 16-bit AVR.
+        let lags_u32 = evaluated_lags as u32;
+        let products = lags_u32 * (samples as u32) - lags_u32 * (lags_u32 - 1) / 2;
         Ok(Requirements {
             samples,
             evaluated_lags,
-            sample_reads,
-            autocorrelation_products,
+            sample_reads: 2 * samples,
+            autocorrelation_products: products as usize,
             workspace_bytes: size_of::<Workspace<MAX_LEN, BINS, LAGS, C, S>>(),
             result_bytes: size_of::<WindowResult<'static, C, S>>(),
         })
@@ -660,11 +653,7 @@ const fn first_non_positive(values: &[i32]) -> Option<NonZeroU8> {
     let mut lag = 1_usize;
     while lag < values.len() {
         if values[lag] <= 0 {
-            if lag <= (u8::MAX as usize) {
-                return NonZeroU8::new(lag as u8);
-            } else {
-                return None;
-            }
+            return NonZeroU8::new(lag as u8);
         }
         lag += 1;
     }
@@ -679,11 +668,7 @@ const fn first_local_minimum(values: &[i32]) -> Option<NonZeroU8> {
         let value = values[lag];
         let next = values[lag + 1];
         if value < previous && value < next {
-            if lag <= (u8::MAX as usize) {
-                return NonZeroU8::new(lag as u8);
-            } else {
-                return None;
-            }
+            return NonZeroU8::new(lag as u8);
         }
         lag += 1;
     }
@@ -957,10 +942,13 @@ mod tests {
                 .map(|mode| (usize::try_from(mode.bin).expect("usize"), mode.count.get())),
             m.mode.map(|bin| (bin, m.counts[bin]))
         );
-        match (result.autocorrelation, &m.correlations) {
-            (Autocorrelation::Undefined(AutocorrelationUndefined::ZeroVariance), None) => {}
-            (Autocorrelation::Defined(snapshot), Some(expected)) => {
-                assert_eq!(snapshot.values_q30, &expected[..]);
+        match result.autocorrelation {
+            Autocorrelation::Undefined(AutocorrelationUndefined::ZeroVariance) => {
+                assert_eq!(m.correlations, None);
+            }
+            Autocorrelation::Defined(snapshot) => {
+                let expected = m.correlations.as_deref().expect("defined correlations");
+                assert_eq!(snapshot.values_q30, expected);
                 assert_eq!(
                     snapshot.first_non_positive,
                     expected_first_non_positive(expected).map(positive_u8)
@@ -970,7 +958,6 @@ mod tests {
                     expected_first_local_minimum(expected).map(positive_u8)
                 );
             }
-            (found, expected) => panic!("{found:?} vs {expected:?}"),
         }
     }
 
@@ -994,11 +981,12 @@ mod tests {
             .expect("evaluates");
         check_summary(&result.summary, &m, &words);
         assert_eq!(result.autocorrelation.lags, &lags[..]);
-        match (result.autocorrelation.values_q30, &m.correlations) {
-            (Err(AutocorrelationUndefined::ZeroVariance), None) => {}
-            (Ok(values), Some(expected)) => assert_eq!(values, &expected[..]),
-            (found, expected) => panic!("{found:?} vs {expected:?}"),
-        }
+        assert_eq!(
+            result.autocorrelation.values_q30,
+            m.correlations
+                .as_deref()
+                .ok_or(AutocorrelationUndefined::ZeroVariance)
+        );
     }
 
     fn stream(lo: i128, hi: i128, length: usize, seed: u64) -> std::vec::Vec<i128> {
@@ -1228,7 +1216,18 @@ mod tests {
         );
         assert_eq!(
             i32_profile.requirements(1).expect("valid").workspace_bytes,
-            MAX * 8 + 8
+            MAX * 8 + core::mem::align_of::<i64>()
+        );
+        let max_lag_profile = BasicProfile::<MAX, BINS, MAX, u16, i16>::new(
+            HistogramBounds::new(-8, 7).expect("bounds"),
+        )
+        .expect("valid");
+        assert_eq!(
+            max_lag_profile
+                .requirements(MAX)
+                .expect("valid")
+                .autocorrelation_products,
+            32_896
         );
     }
 

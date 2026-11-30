@@ -528,9 +528,6 @@ mod tests {
                 let denominator = (next() >> (64 - bits)) | (1 << (bits - 1));
                 let random = u128::from(next()) % (u128::from(denominator) + 1);
                 for magnitude in [0, 1, denominator - 1, denominator, random as u64] {
-                    if magnitude > denominator {
-                        continue;
-                    }
                     let signs = [
                         i64::try_from(magnitude).ok(),
                         0_i64.checked_sub_unsigned(magnitude),

@@ -196,7 +196,7 @@ c0nst::c0nst! {
         bins: usize,
         bin: usize,
     ) -> Option<HistogramBounds<S>> {
-        if bin >= bins {
+        if bins == 0 || bins > (u32::MAX as usize) || bin >= bins {
             return None;
         }
         let width = bounds.span().get();
@@ -231,6 +231,10 @@ c0nst::c0nst! {
         above: C,
         index: usize,
     ) -> Option<Bucket<C, S>> {
+        let bins = counts.len();
+        if bins == 0 || bins > (u32::MAX as usize) {
+            return None;
+        }
         if index == 0 {
             if !bounds.lower.above(S::MIN) {
                 return None;
@@ -245,8 +249,8 @@ c0nst::c0nst! {
                 count: below,
             });
         }
-        let bins = counts.len();
-        if index == bins + 1 {
+        let bin = index - 1;
+        if bin == bins {
             if !S::MAX.above(bounds.upper) {
                 return None;
             }
@@ -260,7 +264,6 @@ c0nst::c0nst! {
                 count: above,
             });
         }
-        let bin = index - 1;
         let bin_bounds = match linear_bin_bounds::<S>(bounds, bins, bin) {
             Some(bin_bounds) => bin_bounds,
             None => return None,
@@ -380,6 +383,8 @@ mod tests {
         let full = HistogramBounds::<i8>::new(i8::MIN, i8::MAX).expect("valid");
         assert_eq!(linear_bucket::<u32, i8>(full, &counts, 0, 0, 0), None);
         assert_eq!(linear_bucket::<u32, i8>(full, &counts, 0, 0, 5), None);
+        assert_eq!(linear_bin_bounds(full, 0, 0), None);
+        assert_eq!(linear_bucket::<u32, i8>(full, &[], 0, 0, 0), None);
     }
 
     /// Every `(word_bits, bins)` pair that selects a 16- or 32-bit division holds the full-range
