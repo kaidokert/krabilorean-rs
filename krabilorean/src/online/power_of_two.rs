@@ -63,13 +63,16 @@ c0nst::c0nst! {
         }
 
         fn bucket(&self, index: usize) -> Option<Bucket<C, S>> {
+            let Some((_, [count, ..])) = self.counts.split_at_checked(index) else {
+                return None;
+            };
             let bounds = match self.bucket_bounds(index) {
                 Some(bounds) => bounds,
                 None => return None,
             };
             Some(Bucket {
                 values: ValueBounds::from_histogram_bounds(bounds),
-                count: self.counts[index],
+                count: *count,
             })
         }
 
@@ -242,13 +245,17 @@ c0nst::c0nst! {
             S: [c0nst] HistogramWord,
         {
             // `new` validated `1 <= N <= S::POWER_OF_TWO_CELLS`, and `power_of_two_cell() < M`,
-            // so `index < N`.
+            // so `index < N`; `split_at_checked` keeps LLVM from linking `panic_bounds_check`
+            // across the division.
             let index = (sample.power_of_two_cell() * N) / S::POWER_OF_TWO_CELLS;
+            let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
+                return Err(Error::InvalidConfiguration);
+            };
             let samples = match C::add::<O>(self.samples, C::ONE) {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            let count = match C::add::<O>(self.counts[index], C::ONE) {
+            let count = match C::add::<O>(*current, C::ONE) {
                 Ok(count) => count,
                 Err(error) => return Err(error),
             };
@@ -264,7 +271,9 @@ c0nst::c0nst! {
         }
 
         pub(crate) const fn commit(&mut self, delta: PowerOfTwoDelta<C>) {
-            self.counts[delta.index] = delta.count;
+            if let Some((_, [count, ..])) = self.counts.split_at_mut_checked(delta.index) {
+                *count = delta.count;
+            }
             self.samples = delta.samples;
             self.quality = delta.quality;
         }

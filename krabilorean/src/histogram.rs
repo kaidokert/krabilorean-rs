@@ -96,20 +96,21 @@ c0nst::c0nst! {
     ) -> Option<HistogramMode<C>> {
         let mut mode: Option<HistogramMode<C>> = None;
         let mut largest = 0_u64;
-        let mut index = 0_usize;
-        while index < counts.len() {
-            let count = counts[index];
+        let mut rest = counts;
+        let mut index = 0_u32;
+        while let [count, tail @ ..] = rest {
             let count_u64 = count.to_u64();
             if count_u64 > largest {
                 if let Some(nonzero) = count.non_zero() {
                     largest = count_u64;
                     mode = Some(HistogramMode {
-                        bin: index as u32,
+                        bin: index,
                         count: nonzero,
                     });
                 }
             }
-            index += 1;
+            rest = tail;
+            index = index.saturating_add(1);
         }
         mode
     }
@@ -174,14 +175,28 @@ c0nst::c0nst! {
         }
 
         let offset = sample.offset_from(bounds.lower, crate::sealed::Internal::new());
-        let span = bounds.span().get();
+        // `span - 1`, built into a nonzero span in each arm's own width: a span narrowed from a
+        // wider nonzero type would lose the proof and bring back a division-by-zero panic.
+        let last = bounds
+            .upper
+            .offset_from(bounds.lower, crate::sealed::Internal::new());
         // Evaluated at compile time for each word and `BINS`, so an optimized build keeps one arm.
         // The narrowing casts are exact: `bin_arithmetic_bits` proves that `offset`, `span >= 1`,
-        // and `offset * BINS` fit the selected width, and `offset < span` implies `index < BINS`.
+        // and `offset * BINS` fit the selected width, so no span saturates, and `offset < span`
+        // implies `index < BINS`.
         let index = match const { bin_arithmetic_bits(S::BITS, BINS as u64) } {
-            16 => ((offset as u16 * BINS as u16) / (span as u16)) as usize,
-            32 => ((offset as u32 * BINS as u32) / (span as u32)) as usize,
-            _ => ((offset * BINS as u64) / span) as usize,
+            16 => {
+                let span = core::num::NonZeroU16::MIN.saturating_add(last as u16);
+                ((offset as u16 * BINS as u16) / span.get()) as usize
+            }
+            32 => {
+                let span = core::num::NonZeroU32::MIN.saturating_add(last as u32);
+                ((offset as u32 * BINS as u32) / span.get()) as usize
+            }
+            _ => {
+                let span = NonZeroU64::MIN.saturating_add(last);
+                ((offset * BINS as u64) / span.get()) as usize
+            }
         };
         HistogramClass::Bin(index)
     }
@@ -199,7 +214,13 @@ c0nst::c0nst! {
         if bins == 0 || bins > (u32::MAX as usize) || bin >= bins {
             return None;
         }
-        let width = bounds.span().get();
+        // `upper - lower + 1`, not `bounds.span()`: the saturating nonzero construction hides that
+        // the width is at most `2^32`, and the products below then compile to full 64-bit
+        // multiplies.
+        let width = bounds
+            .upper
+            .offset_from(bounds.lower, crate::sealed::Internal::new())
+            + 1;
         let bins_u64 = bins as u64;
         let bin_u64 = bin as u64;
         let first_offset = (bin_u64 * width).div_ceil(bins_u64);
@@ -264,13 +285,16 @@ c0nst::c0nst! {
                 count: above,
             });
         }
+        let Some((_, [count, ..])) = counts.split_at_checked(bin) else {
+            return None;
+        };
         let bin_bounds = match linear_bin_bounds::<S>(bounds, bins, bin) {
             Some(bin_bounds) => bin_bounds,
             None => return None,
         };
         Some(Bucket {
             values: ValueBounds::from_histogram_bounds(bin_bounds),
-            count: counts[bin],
+            count: *count,
         })
     }
 }

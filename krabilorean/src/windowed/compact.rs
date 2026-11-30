@@ -178,30 +178,40 @@ c0nst::c0nst! {
                 Ok(result) => result,
                 Err(error) => return Err(error),
             };
-            let lags = self.selected_lags.split_at(requirements.evaluated_lags).0;
+            let Some((lags, _)) = self.selected_lags.split_at_checked(requirements.evaluated_lags)
+            else {
+                return Err(Error::CapacityExceeded);
+            };
             let defined = energy.to_u128() != 0;
             if defined {
-                let mut index = 0_usize;
-                while index < lags.len() {
-                    let lag = lags[index] as usize;
+                let mut lag_rest = lags;
+                let mut corr_rest: &mut [i32] = &mut next.correlations;
+                while let ([lag, lag_tail @ ..], [slot, corr_tail @ ..]) = (lag_rest, corr_rest) {
                     let value = match S::Centered::correlation(
                         &next.centered,
                         requirements.samples,
-                        lag,
+                        *lag as usize,
                         energy,
                     ) {
                         Ok(value) => value,
                         Err(error) => return Err(error),
                     };
-                    next.correlations[index] = value;
-                    index += 1;
+                    *slot = value;
+                    lag_rest = lag_tail;
+                    corr_rest = corr_tail;
                 }
             }
             *workspace = next;
             let values_q30 = if !defined {
                 Err(AutocorrelationUndefined::ZeroVariance)
             } else {
-                Ok(workspace.correlations.split_at(requirements.evaluated_lags).0)
+                let Some((values, _)) = workspace
+                    .correlations
+                    .split_at_checked(requirements.evaluated_lags)
+                else {
+                    return Err(Error::CapacityExceeded);
+                };
+                Ok(values)
             };
             Ok(CompactResult {
                 summary,
