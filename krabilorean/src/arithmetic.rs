@@ -149,7 +149,8 @@ pub(crate) const fn isqrt(value: u128) -> u128 {
     // The largest power of four not above `value`.
     let mut bit = 1_u128 << ((127 - value.leading_zeros()) & !1);
     while bit != 0 {
-        // `root + bit <= 2 * sqrt(value) + 1`, far below `u128::MAX`.
+        // `root <= 1 << 127` and `bit <= 1 << 126` hold on every iteration, so `root + bit` fits
+        // in `u128`.
         if remainder >= root + bit {
             remainder -= root + bit;
             root = (root >> 1) + bit;

@@ -665,13 +665,12 @@ c0nst::c0nst! {
 const _: () = assert!(MAX_PROVEN_BASIC_SAMPLES <= 1 << u8::BITS);
 
 const fn first_non_positive(values: &[i32]) -> Option<NonZeroU8> {
-    let [_, later @ ..] = values else {
-        return None;
-    };
-    let mut rest = later;
+    let mut rest = values;
     let mut lag = 1_usize;
-    while let [value, tail @ ..] = rest {
-        if *value <= 0 {
+    while let [_, tail @ ..] = rest {
+        if let [value, ..] = tail
+            && *value <= 0
+        {
             return NonZeroU8::new(lag as u8);
         }
         rest = tail;
@@ -683,13 +682,13 @@ const fn first_non_positive(values: &[i32]) -> Option<NonZeroU8> {
 const fn first_local_minimum(values: &[i32]) -> Option<NonZeroU8> {
     let mut rest = values;
     let mut lag = 1_usize;
-    while let [previous, value, next, ..] = rest {
-        if *value < *previous && *value < *next {
+    while let [previous, tail @ ..] = rest {
+        if let [value, next, ..] = tail
+            && *value < *previous
+            && *value < *next
+        {
             return NonZeroU8::new(lag as u8);
         }
-        let [_, tail @ ..] = rest else {
-            return None;
-        };
         rest = tail;
         lag += 1;
     }
