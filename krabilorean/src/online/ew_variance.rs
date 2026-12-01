@@ -240,6 +240,10 @@ c0nst::c0nst! {
                 let variance_delta = innovation - (self.variance_q as i128);
                 let variance_adjustment =
                     R::divide_power_of_two_i128(variance_delta, Self::WIDE_ALPHA);
+                // Non-negative, so the cast is exact. The rounding policy returns a quotient
+                // between zero and its dividend, so `residual_after` has the sign of `mean_delta`
+                // or is zero, the innovation is non-negative, and the adjustment is at least
+                // `-variance_q`.
                 let variance_q = ((self.variance_q as i128) + variance_adjustment) as u128;
                 (mean_q, variance_q)
             };
@@ -357,6 +361,56 @@ mod tests {
             saturating.snapshot().expect("defined").quality,
             Quality::ApproximateSaturated
         );
+    }
+
+    /// The variance update casts its result to `u128` unchecked. That is exact only while the
+    /// rounding policy returns a quotient between zero and the dividend at every shift.
+    #[test]
+    fn rounding_stays_between_zero_and_the_dividend() {
+        use const_num_traits::BitIndex;
+
+        use crate::arithmetic::RoundingPolicy;
+
+        let values = [
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            -3,
+            i64::MAX,
+            i64::MIN + 1,
+            i64::MIN,
+            0x1234_5678_9abc_def0,
+            -0x1234_5678_9abc_def1,
+        ];
+        for shift in 0..i64::BITS {
+            let index = BitIndex::<i64>::new(shift).expect("below the width");
+            for value in values {
+                let quotient = NearestTiesAway::divide_power_of_two(value, index);
+                assert!(
+                    (0..=value).contains(&quotient) || (value..=0).contains(&quotient),
+                    "{value} >> {shift} gave {quotient}"
+                );
+            }
+        }
+        for shift in 0..i128::BITS {
+            let index = BitIndex::<i128>::new(shift).expect("below the width");
+            for value in values.map(i128::from).into_iter().chain([
+                i128::MAX,
+                i128::MIN + 1,
+                i128::MIN,
+                (1 << 126) - 1,
+                -(1 << 126),
+            ]) {
+                let quotient = NearestTiesAway::divide_power_of_two_i128(value, index);
+                assert!(
+                    (0..=value).contains(&quotient) || (value..=0).contains(&quotient),
+                    "{value} >> {shift} gave {quotient}"
+                );
+            }
+        }
     }
 
     fn checked_failure_for_counter<C: CounterWord>() {

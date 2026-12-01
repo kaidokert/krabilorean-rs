@@ -366,21 +366,26 @@ c0nst::c0nst! {
             let autocorrelation = if energy.to_u128() == 0 {
                 Autocorrelation::Undefined(AutocorrelationUndefined::ZeroVariance)
             } else {
+                let Some((values, _)) = workspace
+                    .autocorrelation_q30
+                    .split_at_mut_checked(requirements.evaluated_lags)
+                else {
+                    return Err(Error::CapacityExceeded);
+                };
+                let mut rest = &mut *values;
                 let mut lag = 0_usize;
-                while lag < requirements.evaluated_lags {
+                while let [slot, tail @ ..] = rest {
                     let value =
                         match S::Centered::correlation(&workspace.centered, len, lag, energy) {
                             Ok(value) => value,
                             Err(error) => return Err(error),
                         };
-                    workspace.autocorrelation_q30[lag] = value;
+                    *slot = value;
+                    rest = tail;
                     lag += 1;
                 }
 
-                let values = workspace
-                    .autocorrelation_q30
-                    .split_at(requirements.evaluated_lags)
-                    .0;
+                let values: &[i32] = values;
                 let first_non_positive = first_non_positive(values);
                 let first_local_minimum = first_local_minimum(values);
                 Autocorrelation::Defined(AutocorrelationSnapshot {
@@ -510,8 +515,12 @@ c0nst::c0nst! {
             index += 1;
         }
         let mut energy = <S::Centered as WindowLane>::ZERO_UNSIGNED;
+        let Some((centered_window, _)) = centered.split_at_mut_checked(len) else {
+            return Err(Error::CapacityExceeded);
+        };
+        let mut centered_rest = centered_window;
         let mut index = 0_usize;
-        while index < len {
+        while let [slot, tail @ ..] = centered_rest {
             let Some(sample) = samples.sample(index) else {
                 return Err(Error::ViewContractViolation);
             };
@@ -524,13 +533,14 @@ c0nst::c0nst! {
             let Some(value) = <S::Centered as WindowLane>::from_i64(centered_i64) else {
                 return Err(Error::Overflow);
             };
-            centered[index] = value;
+            *slot = value;
             let Some(next_energy) =
                 <S::Centered as WindowLane>::add_unsigned(energy, value.square())
             else {
                 return Err(Error::Overflow);
             };
             energy = next_energy;
+            centered_rest = tail;
             index += 1;
         }
         // `count <= MAX_PROVEN_BASIC_SAMPLES <= 256`, so `count^2 <= 2^16` never saturates `u32`.
@@ -603,13 +613,13 @@ c0nst::c0nst! {
                 *above = next;
             }
             HistogramClass::Bin(bin) => {
-                if bin >= histogram.len() {
+                let Some((_, [slot, ..])) = histogram.split_at_mut_checked(bin) else {
                     return Err(Error::InvalidConfiguration);
-                }
-                let Some(next) = histogram[bin].checked_add(C::ONE) else {
+                };
+                let Some(next) = slot.checked_add(C::ONE) else {
                     return Err(Error::Overflow);
                 };
-                histogram[bin] = next;
+                *slot = next;
             }
         }
         Ok(())
@@ -627,20 +637,25 @@ c0nst::c0nst! {
         if lag > len {
             return Err(Error::InvalidConfiguration);
         }
-        if len > centered.len() {
+        let Some((window, _)) = centered.split_at_checked(len) else {
             return Err(Error::CapacityExceeded);
-        }
-        let window = centered.split_at(len).0;
-        let pairs = len - lag;
+        };
+        let Some((_, later)) = window.split_at_checked(lag) else {
+            return Err(Error::InvalidConfiguration);
+        };
+        // Slice patterns, not indexing: LLVM cannot prove `index + lag < len` and keeps a
+        // bounds-check panic. `later` has length `len - lag`, so lockstep matching runs `len - lag`
+        // times.
+        let mut left = window;
+        let mut right = later;
         let mut numerator = C::ZERO_WIDE;
-        let mut index = 0_usize;
-        while index < pairs {
-            let product = window[index].product(window[index + lag]);
-            let Some(next) = C::add_wide(numerator, product) else {
+        while let ([first, left_rest @ ..], [second, right_rest @ ..]) = (left, right) {
+            let Some(next) = C::add_wide(numerator, first.product(*second)) else {
                 return Err(Error::Overflow);
             };
             numerator = next;
-            index += 1;
+            left = left_rest;
+            right = right_rest;
         }
         C::ratio_to_q30(numerator, energy)
     }
@@ -650,26 +665,32 @@ c0nst::c0nst! {
 const _: () = assert!(MAX_PROVEN_BASIC_SAMPLES <= 1 << u8::BITS);
 
 const fn first_non_positive(values: &[i32]) -> Option<NonZeroU8> {
+    let [_, later @ ..] = values else {
+        return None;
+    };
+    let mut rest = later;
     let mut lag = 1_usize;
-    while lag < values.len() {
-        if values[lag] <= 0 {
+    while let [value, tail @ ..] = rest {
+        if *value <= 0 {
             return NonZeroU8::new(lag as u8);
         }
+        rest = tail;
         lag += 1;
     }
     None
 }
 
 const fn first_local_minimum(values: &[i32]) -> Option<NonZeroU8> {
-    let last = values.len().saturating_sub(1);
+    let mut rest = values;
     let mut lag = 1_usize;
-    while lag < last {
-        let previous = values[lag - 1];
-        let value = values[lag];
-        let next = values[lag + 1];
-        if value < previous && value < next {
+    while let [previous, value, next, ..] = rest {
+        if *value < *previous && *value < *next {
             return NonZeroU8::new(lag as u8);
         }
+        let [_, tail @ ..] = rest else {
+            return None;
+        };
+        rest = tail;
         lag += 1;
     }
     None

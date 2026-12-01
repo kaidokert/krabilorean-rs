@@ -232,7 +232,12 @@ c0nst::c0nst! {
                     (HistogramCounter::Above(next.value), next.saturated)
                 }
                 HistogramClass::Bin(index) => {
-                    let next = match C::add::<O>(self.counts[index], C::ONE) {
+                    // `split_at_checked`: LLVM cannot see `index < BINS` through classify's
+                    // division, and direct indexing would link `panic_bounds_check`.
+                    let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
+                        return Err(Error::InvalidConfiguration);
+                    };
+                    let next = match C::add::<O>(*current, C::ONE) {
                         Ok(next) => next,
                         Err(error) => return Err(error),
                     };
@@ -260,7 +265,9 @@ c0nst::c0nst! {
                 HistogramCounter::Below(value) => self.below = value,
                 HistogramCounter::Above(value) => self.above = value,
                 HistogramCounter::Bin { index, value } => {
-                    self.counts[index] = value;
+                    if let Some((_, [count, ..])) = self.counts.split_at_mut_checked(index) {
+                        *count = value;
+                    }
                 }
             }
             self.samples = delta.samples;

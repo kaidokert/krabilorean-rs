@@ -356,17 +356,19 @@ c0nst::c0nst! {
                         Some(total) => total,
                         None => return Err(Error::ViewContractViolation),
                     };
+                    // Each tail sum is at most `total`, which the checked add above bounds, so
+                    // these plain adds cannot overflow.
                     if threshold.at_or_above(bucket.values.upper()) {
-                        below_min = below_min.saturating_add(count);
-                        below_max = below_max.saturating_add(count);
+                        below_min += count;
+                        below_max += count;
                     } else if threshold.at_or_above(bucket.values.lower()) {
-                        below_max = below_max.saturating_add(count);
+                        below_max += count;
                     }
                     if bucket.values.lower().at_or_above(threshold) {
-                        above_min = above_min.saturating_add(count);
-                        above_max = above_max.saturating_add(count);
+                        above_min += count;
+                        above_max += count;
                     } else if bucket.values.upper().at_or_above(threshold) {
-                        above_max = above_max.saturating_add(count);
+                        above_max += count;
                     }
                 }
                 index += 1;
