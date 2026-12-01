@@ -49,7 +49,7 @@
 use core::num::NonZeroU64;
 
 use crate::Error;
-use crate::arithmetic::UnsignedRatio;
+use crate::arithmetic::{UnsignedRatio, isqrt};
 use crate::online::{EwMeanSnapshot, EwVarianceSnapshot};
 use crate::policy::CounterWord;
 use crate::sample::{MomentWord, SampleWord};
@@ -228,8 +228,8 @@ c0nst::c0nst! {
         variance: UnsignedRatio<N>,
     ) -> Result<S::Magnitude, Error> {
         let whole = variance.numerator.to_u128() / (variance.denominator.get() as u128);
-        // `whole <= u128::MAX`, so `whole.isqrt() <= u64::MAX as u128`.
-        let raw = whole.isqrt() as u64;
+        // `whole <= u128::MAX`, so its root is at most `u64::MAX`.
+        let raw = isqrt(whole) as u64;
         match S::magnitude_from_bits(raw) {
             Some(magnitude) => Ok(magnitude),
             None => Err(Error::Overflow),
@@ -290,7 +290,7 @@ c0nst::c0nst! {
             Err(error) => return Err(error),
         };
         // `variance_q <= u128::MAX`, so its integer square root fits `u64`.
-        let root = snapshot.variance_q.isqrt() as u64;
+        let root = isqrt(snapshot.variance_q) as u64;
         let raw = match root.checked_shr(shift) {
             Some(shifted) => shifted,
             None => 0,

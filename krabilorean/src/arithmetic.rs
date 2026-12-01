@@ -133,6 +133,35 @@ pub(crate) const fn divide_nearest_i128(numerator: i128, denominator: Positive<i
     }
 }
 
+/// The square root of `value`, rounded down.
+///
+/// `core`'s `u128::isqrt` divides at every width it recurses through, which is larger on Cortex-M
+/// and AVR and relies on `u128` division on AVR.
+///
+/// Kept out of line: inlined, its `u128` loop state widens every caller's stack frame.
+#[inline(never)]
+pub(crate) const fn isqrt(value: u128) -> u128 {
+    if value == 0 {
+        return 0;
+    }
+    let mut remainder = value;
+    let mut root = 0_u128;
+    // The largest power of four not above `value`.
+    let mut bit = 1_u128 << ((127 - value.leading_zeros()) & !1);
+    while bit != 0 {
+        // `root <= 1 << 127` and `bit <= 1 << 126` hold on every iteration, so `root + bit` fits
+        // in `u128`.
+        if remainder >= root + bit {
+            remainder -= root + bit;
+            root = (root >> 1) + bit;
+        } else {
+            root >>= 1;
+        }
+        bit >>= 2;
+    }
+    root
+}
+
 /// [`ratio_to_q30`] for a wide numerator and denominator: converts a ratio in `[-1, 1]` to signed
 /// Q30, truncated toward zero.
 ///
@@ -225,7 +254,8 @@ mod tests {
 
     use super::{
         BitIndex, NearestTiesAway, Positive, RoundingPolicy, accepted_shift_i64,
-        accepted_shift_i128, divide_nearest_i128, ratio_to_q30, ratio_to_q30_wide, widen_count,
+        accepted_shift_i128, divide_nearest_i128, isqrt, ratio_to_q30, ratio_to_q30_wide,
+        widen_count,
     };
     use crate::Error;
 
@@ -593,5 +623,45 @@ mod tests {
         assert_eq!(ratio_to_q30_wide(0, 3), Ok(0));
         assert_eq!(ratio_to_q30_wide(1, 0), Err(Error::InvalidConfiguration));
         assert_eq!(ratio_to_q30_wide(4, 3), Err(Error::InvalidConfiguration));
+    }
+
+    #[test]
+    fn isqrt_matches_core_at_squares_and_their_neighbours() {
+        let mut roots = [0_u128; 140];
+        for (index, root) in roots.iter_mut().enumerate().take(128) {
+            *root = (1_u128 << (index / 2)) + index as u128;
+        }
+        roots[128..].copy_from_slice(&[
+            0,
+            1,
+            2,
+            3,
+            4,
+            5,
+            255,
+            256,
+            65_535,
+            65_536,
+            u64::MAX as u128 - 1,
+            u64::MAX as u128,
+        ]);
+        for root in roots {
+            let square = root * root;
+            for value in [
+                square.saturating_sub(1),
+                square,
+                square.saturating_add(1),
+                square + 2 * root,
+            ] {
+                assert_eq!(isqrt(value), value.isqrt(), "{value}");
+            }
+        }
+        for shift in 0..128 {
+            let value = 1_u128 << shift;
+            for value in [value - 1, value, value | (value >> 1)] {
+                assert_eq!(isqrt(value), value.isqrt(), "{value}");
+            }
+        }
+        assert_eq!(isqrt(u128::MAX), u128::MAX.isqrt());
     }
 }
