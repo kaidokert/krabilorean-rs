@@ -205,6 +205,7 @@ c0nst::c0nst! {
             Ok(())
         }
 
+        #[inline(always)]
         #[allow(clippy::question_mark)]
         pub(crate) c0nst fn prepare(&self, sample: S) -> Result<HistogramDelta<C>, Error>
         where
@@ -260,6 +261,7 @@ c0nst::c0nst! {
             })
         }
 
+        #[inline(always)]
         pub(crate) const fn commit(&mut self, delta: HistogramDelta<C>) {
             match delta.counter {
                 HistogramCounter::Below(value) => self.below = value,

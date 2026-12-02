@@ -114,6 +114,7 @@ impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S
     ///
     /// `ALPHA_SHIFT` must be at most [`EW_MEAN_MAX_ALPHA_SHIFT`], and `FRACTIONAL_BITS` at most
     /// [`ew_mean_max_fractional_bits`] of `S::BITS` (31 at every implemented word).
+    #[inline]
     pub const fn new() -> Result<Self, Error> {
         match validate_ew_mean(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS) {
             Ok(()) => Ok(Self {
@@ -188,6 +189,7 @@ c0nst::c0nst! {
             Ok(())
         }
 
+        #[inline(always)]
         #[allow(clippy::question_mark)]
         pub(crate) c0nst fn prepare(&self, sample: S) -> Result<EwMeanDelta<C>, Error>
         where
@@ -217,6 +219,7 @@ c0nst::c0nst! {
             })
         }
 
+        #[inline(always)]
         pub(crate) const fn commit(&mut self, delta: EwMeanDelta<C>) {
             self.samples = delta.samples;
             self.mean_q = delta.mean_q;
