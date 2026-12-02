@@ -19,6 +19,7 @@ pub struct HistogramBounds<S> {
 c0nst::c0nst! {
     impl<S: HistogramWord> HistogramBounds<S> {
         /// Creates inclusive bounds with a non-empty range (`lower <= upper`).
+        #[inline]
         pub c0nst fn new(lower: S, upper: S) -> Result<Self, Error>
         where
             S: [c0nst] HistogramWord,
@@ -66,6 +67,57 @@ impl<S: Copy> HistogramBounds<S> {
     }
 }
 
+macro_rules! const_histogram_bounds {
+    ($($word:ty => $method:ident),+ $(,)?) => {$(
+        impl HistogramBounds<$word> {
+            /// Creates inclusive bounds in constant evaluation on stable Rust.
+            pub const fn $method(lower: $word, upper: $word) -> Result<Self, Error> {
+                if lower > upper {
+                    Err(Error::InvalidConfiguration)
+                } else {
+                    Ok(Self { lower, upper })
+                }
+            }
+        }
+    )+};
+}
+
+const_histogram_bounds!(
+    i8 => from_i8,
+    i16 => from_i16,
+    i32 => from_i32,
+    u8 => from_u8,
+    u16 => from_u16,
+    u32 => from_u32,
+);
+
+macro_rules! const_fixed_histogram_bounds {
+    ($($fixed:ident ($leq:ident) => $method:ident),+ $(,)?) => {$(
+        impl<Frac: const_fixed::types::extra::$leq> HistogramBounds<const_fixed::$fixed<Frac>> {
+            /// Creates inclusive bounds in constant evaluation on stable Rust.
+            pub const fn $method(
+                lower: const_fixed::$fixed<Frac>,
+                upper: const_fixed::$fixed<Frac>,
+            ) -> Result<Self, Error> {
+                if lower.to_bits() > upper.to_bits() {
+                    Err(Error::InvalidConfiguration)
+                } else {
+                    Ok(Self { lower, upper })
+                }
+            }
+        }
+    )+};
+}
+
+const_fixed_histogram_bounds!(
+    FixedI8(LeEqU8) => from_fixed_i8,
+    FixedI16(LeEqU16) => from_fixed_i16,
+    FixedI32(LeEqU32) => from_fixed_i32,
+    FixedU8(LeEqU8) => from_fixed_u8,
+    FixedU16(LeEqU16) => from_fixed_u16,
+    FixedU32(LeEqU32) => from_fixed_u32,
+);
+
 /// The lowest-index bin holding the most samples, with its count.
 ///
 /// A histogram has a mode exactly when it holds at least one in-range sample, so the count is
@@ -91,18 +143,25 @@ const _: () = assert!(
 
 c0nst::c0nst! {
     /// The lowest-index mode of `counts`, or `None` when every count is zero.
+    #[inline]
     pub(crate) c0nst fn lowest_mode<C: [c0nst] CounterWord>(
         counts: &[C],
     ) -> Option<HistogramMode<C>> {
         let mut mode: Option<HistogramMode<C>> = None;
-        let mut largest = 0_u64;
+        let mut largest = C::ZERO;
         let mut rest = counts;
         let mut index = 0_u32;
         while let [count, tail @ ..] = rest {
-            let count_u64 = count.to_u64();
-            if count_u64 > largest {
+            // `count > largest` exactly when `count - largest` neither underflows nor is zero.
+            // Comparing in the counter's own width keeps 8- and 16-bit targets off `u64`
+            // arithmetic.
+            let exceeds = match count.checked_sub(largest) {
+                Some(difference) => difference.non_zero().is_some(),
+                None => false,
+            };
+            if exceeds {
                 if let Some(nonzero) = count.non_zero() {
-                    largest = count_u64;
+                    largest = *count;
                     mode = Some(HistogramMode {
                         bin: index,
                         count: nonzero,
@@ -163,6 +222,7 @@ c0nst::c0nst! {
     /// `floor((sample - lower) * BINS / span)`, computed in the width [`bin_arithmetic_bits`]
     /// selects for the word and `BINS`. In the 64-bit arm `offset < 2^S::BITS <= 2^32` and
     /// `BINS <= u32::MAX`, so the product is below `2^64` and `1 <= span <= 2^32`.
+    #[inline]
     pub(crate) c0nst fn classify<const BINS: usize, S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
         sample: S,
@@ -303,6 +363,9 @@ c0nst::c0nst! {
 mod tests {
     use core::num::{NonZeroU8, NonZeroU32, NonZeroU64};
 
+    use const_fixed::types::extra::{U4, U8, U16};
+    use const_fixed::{FixedI8, FixedI16, FixedI32, FixedU8, FixedU16, FixedU32};
+
     use super::{
         HistogramBounds, HistogramClass, HistogramMode, bin_arithmetic_bits, bins_are_valid,
         classify, linear_bin_bounds, linear_bucket, lowest_mode,
@@ -328,6 +391,128 @@ mod tests {
         assert!(!bins_are_valid::<0>());
         assert!(bins_are_valid::<1>());
         assert!(bins_are_valid::<16>());
+
+        const I8_BOUNDS: Result<HistogramBounds<i8>, Error> = HistogramBounds::from_i8(-4, 3);
+        const I16_BOUNDS: Result<HistogramBounds<i16>, Error> = HistogramBounds::from_i16(-4, 3);
+        const I32_BOUNDS: Result<HistogramBounds<i32>, Error> = HistogramBounds::from_i32(-4, 3);
+        const U8_BOUNDS: Result<HistogramBounds<u8>, Error> = HistogramBounds::from_u8(1, 3);
+        const U16_BOUNDS: Result<HistogramBounds<u16>, Error> = HistogramBounds::from_u16(1, 3);
+        const U32_BOUNDS: Result<HistogramBounds<u32>, Error> = HistogramBounds::from_u32(1, 3);
+        assert_eq!(I8_BOUNDS, HistogramBounds::from_i8(-4, 3));
+        assert_eq!(I16_BOUNDS, HistogramBounds::from_i16(-4, 3));
+        assert_eq!(I32_BOUNDS, HistogramBounds::from_i32(-4, 3));
+        assert_eq!(U8_BOUNDS, HistogramBounds::from_u8(1, 3));
+        assert_eq!(U16_BOUNDS, HistogramBounds::from_u16(1, 3));
+        assert_eq!(U32_BOUNDS, HistogramBounds::from_u32(1, 3));
+        assert_eq!(
+            HistogramBounds::from_i8(3, -4),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_i16(3, -4),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_i32(3, -4),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_u8(4, 3),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_u16(4, 3),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_u32(4, 3),
+            Err(Error::InvalidConfiguration)
+        );
+
+        const FIXED_I8_BOUNDS: Result<HistogramBounds<FixedI8<U4>>, Error> =
+            HistogramBounds::from_fixed_i8(FixedI8::from_bits(-4), FixedI8::from_bits(3));
+        const FIXED_I16_BOUNDS: Result<HistogramBounds<FixedI16<U8>>, Error> =
+            HistogramBounds::from_fixed_i16(FixedI16::from_bits(-4), FixedI16::from_bits(3));
+        const FIXED_I32_BOUNDS: Result<HistogramBounds<FixedI32<U16>>, Error> =
+            HistogramBounds::from_fixed_i32(FixedI32::from_bits(-4), FixedI32::from_bits(3));
+        const FIXED_U8_BOUNDS: Result<HistogramBounds<FixedU8<U4>>, Error> =
+            HistogramBounds::from_fixed_u8(FixedU8::from_bits(1), FixedU8::from_bits(3));
+        const FIXED_U16_BOUNDS: Result<HistogramBounds<FixedU16<U8>>, Error> =
+            HistogramBounds::from_fixed_u16(FixedU16::from_bits(1), FixedU16::from_bits(3));
+        const FIXED_U32_BOUNDS: Result<HistogramBounds<FixedU32<U16>>, Error> =
+            HistogramBounds::from_fixed_u32(FixedU32::from_bits(1), FixedU32::from_bits(3));
+        assert_eq!(
+            FIXED_I8_BOUNDS,
+            HistogramBounds::from_fixed_i8(FixedI8::<U4>::from_bits(-4), FixedI8::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_I8_BOUNDS,
+            HistogramBounds::new(FixedI8::<U4>::from_bits(-4), FixedI8::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_I16_BOUNDS,
+            HistogramBounds::from_fixed_i16(FixedI16::<U8>::from_bits(-4), FixedI16::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_I16_BOUNDS,
+            HistogramBounds::new(FixedI16::<U8>::from_bits(-4), FixedI16::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_I32_BOUNDS,
+            HistogramBounds::from_fixed_i32(FixedI32::<U16>::from_bits(-4), FixedI32::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_I32_BOUNDS,
+            HistogramBounds::new(FixedI32::<U16>::from_bits(-4), FixedI32::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_U8_BOUNDS,
+            HistogramBounds::from_fixed_u8(FixedU8::<U4>::from_bits(1), FixedU8::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_U8_BOUNDS,
+            HistogramBounds::new(FixedU8::<U4>::from_bits(1), FixedU8::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_U16_BOUNDS,
+            HistogramBounds::from_fixed_u16(FixedU16::<U8>::from_bits(1), FixedU16::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_U16_BOUNDS,
+            HistogramBounds::new(FixedU16::<U8>::from_bits(1), FixedU16::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_U32_BOUNDS,
+            HistogramBounds::from_fixed_u32(FixedU32::<U16>::from_bits(1), FixedU32::from_bits(3))
+        );
+        assert_eq!(
+            FIXED_U32_BOUNDS,
+            HistogramBounds::new(FixedU32::<U16>::from_bits(1), FixedU32::from_bits(3))
+        );
+        assert_eq!(
+            HistogramBounds::from_fixed_i8(FixedI8::<U4>::from_bits(3), FixedI8::from_bits(-4)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_fixed_i16(FixedI16::<U8>::from_bits(3), FixedI16::from_bits(-4)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_fixed_i32(FixedI32::<U16>::from_bits(3), FixedI32::from_bits(-4)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_fixed_u8(FixedU8::<U4>::from_bits(4), FixedU8::from_bits(3)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_fixed_u16(FixedU16::<U8>::from_bits(4), FixedU16::from_bits(3)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            HistogramBounds::from_fixed_u32(FixedU32::<U16>::from_bits(4), FixedU32::from_bits(3)),
+            Err(Error::InvalidConfiguration)
+        );
     }
 
     #[test]

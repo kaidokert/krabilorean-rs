@@ -137,6 +137,7 @@ c0nst::c0nst! {
             Ok(())
         }
 
+        #[inline(always)]
         #[allow(clippy::question_mark)]
         c0nst fn prepare_word(&self, sample: S) -> Result<ThresholdRunsDelta<C>, Error>
         where
@@ -190,6 +191,7 @@ c0nst::c0nst! {
             })
         }
 
+        #[inline(always)]
         const fn commit_word(&mut self, delta: ThresholdRunsDelta<C>) {
             self.samples = delta.samples;
             self.prefix_run = delta.prefix_run;

@@ -142,6 +142,7 @@ impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord> EwVariance
     ///
     /// `ALPHA_SHIFT` must be at most [`EW_VARIANCE_MAX_ALPHA_SHIFT`], and `FRACTIONAL_BITS` at
     /// most [`ew_variance_max_fractional_bits`] of `S::BITS` (31 at every implemented word).
+    #[inline]
     pub const fn new() -> Result<Self, Error> {
         match validate_ew_variance(A, F, S::BITS) {
             Ok(()) => Ok(Self {

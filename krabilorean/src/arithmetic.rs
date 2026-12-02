@@ -64,7 +64,7 @@ c0nst::c0nst! {
     }
 }
 
-/// A constructor's accepted alpha shift as a shift of `i64`.
+/// A shift a constructor accepts, as a bit index of `i64`.
 ///
 /// Called only in constants: a format whose validator fails cannot be constructed, and naming its
 /// update stops the build here rather than leaving a runtime check behind.
