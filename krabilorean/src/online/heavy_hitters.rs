@@ -965,9 +965,10 @@ mod tests {
         let amb_mode = ambiguous.snapshot().mode().expect("ok").expect("candidate");
         assert!(!amb_mode.guaranteed);
 
-        // Exercises the strict-inequality tie rule against a lower-key retained competitor.
+        // Lower-key rival `1` stays retained; `9` needs `minimum > other.maximum` to be guaranteed
+        // because lowest key wins ties.
         let mut higher_key_leads = HeavyHitters::<2, Checked, u32, i16>::new().expect("valid");
-        for sample in [1_i16, 9, 9, 9, 9, 2] {
+        for sample in [1_i16, 1, 9, 9, 9, 9, 2] {
             higher_key_leads.update(sample).expect("bounded");
         }
         let hk_mode = higher_key_leads
@@ -977,6 +978,18 @@ mod tests {
             .expect("candidate");
         assert_eq!(hk_mode.candidate.value, 9);
         assert!(hk_mode.guaranteed);
+
+        let mut higher_key_tied = HeavyHitters::<2, Checked, u32, i16>::new().expect("valid");
+        for sample in [1_i16, 1, 9, 9, 9, 2] {
+            higher_key_tied.update(sample).expect("bounded");
+        }
+        let tied_mode = higher_key_tied
+            .snapshot()
+            .mode()
+            .expect("ok")
+            .expect("candidate");
+        assert_eq!(tied_mode.candidate.value, 9);
+        assert!(!tied_mode.guaranteed);
 
         let mut floats = HeavyHitters::<1, Checked, u16, Finite<f32>>::new().expect("valid");
         floats
