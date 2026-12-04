@@ -150,7 +150,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
         {
-            match self.samples.non_zero() {
+            match self.samples.into_nonzero() {
                 Some(samples) => Some(EwMeanSnapshot {
                     samples,
                     mean_q: self.mean_q,
@@ -205,7 +205,7 @@ c0nst::c0nst! {
             // `new` validated `ALPHA_SHIFT <= 62` and `S::BITS + FRACTIONAL_BITS <= 63`, so
             // `sample_q`, `self.mean_q`, their difference, and the updated mean fit `i64`.
             let sample_q = sample.to_i64() << FRACTIONAL_BITS;
-            let mean_q = if self.samples.non_zero().is_none() {
+            let mean_q = if self.samples.into_nonzero().is_none() {
                 sample_q
             } else {
                 let delta = sample_q - self.mean_q;
@@ -340,7 +340,7 @@ mod tests {
         };
         saturating.update(S::MAX).expect("saturating accepts");
         let snapshot = saturating.snapshot().expect("defined");
-        assert_eq!(C::get(snapshot.samples), C::MAX);
+        assert_eq!(C::nonzero_get(snapshot.samples), C::MAX);
         assert_eq!(snapshot.quality, Quality::ApproximateSaturated);
         saturating
             .update(S::MIN)

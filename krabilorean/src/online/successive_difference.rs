@@ -188,7 +188,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
         {
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 None
             } else {
                 Some(SuccessiveDifferenceSnapshot {
@@ -229,7 +229,7 @@ c0nst::c0nst! {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            let is_first = self.samples.non_zero().is_none();
+            let is_first = self.samples.into_nonzero().is_none();
             let (differences, absolute_sum) = if is_first {
                 (
                     Arithmetic {
@@ -287,7 +287,7 @@ c0nst::c0nst! {
             C: [c0nst] CounterWord,
             S: [c0nst] SampleWord,
         {
-            if newer.samples.non_zero().is_none() {
+            if newer.samples.into_nonzero().is_none() {
                 return Ok(SuccessiveDifferenceDelta {
                     samples: self.samples,
                     differences: self.differences,
@@ -297,7 +297,7 @@ c0nst::c0nst! {
                     quality: self.quality,
                 });
             }
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 return Ok(SuccessiveDifferenceDelta {
                     samples: newer.samples,
                     differences: newer.differences,

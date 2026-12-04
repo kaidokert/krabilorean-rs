@@ -4,11 +4,13 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.93"
 license = "Apache-2.0"
+description = "Bounded, allocation-free time-series statistics and feature extraction for no_std Rust"
 readme = "../README.md"
 keywords = ["no-std", "embedded", "time-series", "statistics", "signal"]
-categories = ["embedded", "no-std"]
+categories = ["embedded", "no-std", "science"]
 
 [features]
+default = []
 nightly = ["c0nst/nightly", "const-num-traits/nightly"]
 
 [dependencies]

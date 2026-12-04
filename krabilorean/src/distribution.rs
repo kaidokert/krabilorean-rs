@@ -2,6 +2,7 @@
 
 use core::num::{NonZeroU32, NonZeroU64};
 
+use crate::arithmetic::{divide_u128, widen_divisor};
 use crate::histogram::HistogramBounds;
 use crate::policy::CounterWord;
 use crate::sample::SampleValue;
@@ -133,7 +134,11 @@ impl Quantile {
     /// `u128` and the quotient is at most `samples - 1`.
     pub(crate) const fn rank_u64(self, samples: NonZeroU64) -> u64 {
         let scaled = self.numerator as u128 * (samples.get() - 1) as u128;
-        (scaled / self.denominator().get() as u128) as u64
+        let (rank, _) = divide_u128(
+            scaled,
+            widen_divisor(crate::arithmetic::widen_count(self.denominator())),
+        );
+        rank as u64
     }
 
     /// Returns the numerator.
@@ -272,7 +277,7 @@ c0nst::c0nst! {
                         None => return Err(Error::ViewContractViolation),
                     };
                     if count_u64 > largest {
-                        if let Some(count) = bucket.count.non_zero() {
+                        if let Some(count) = bucket.count.into_nonzero() {
                             largest = count_u64;
                             mode = Some(BucketMode {
                                 index,
@@ -297,7 +302,7 @@ c0nst::c0nst! {
             &self,
             quantile: Quantile,
         ) -> Result<Option<QuantileBounds<C, S>>, Error> {
-            let rank = match self.samples().non_zero() {
+            let rank = match self.samples().into_nonzero() {
                 Some(samples) => Some(C::rank(quantile, samples)),
                 None => None,
             };

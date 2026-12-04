@@ -156,11 +156,11 @@ c0nst::c0nst! {
             // Comparing in the counter's own width keeps 8- and 16-bit targets off `u64`
             // arithmetic.
             let exceeds = match count.checked_sub(largest) {
-                Some(difference) => difference.non_zero().is_some(),
+                Some(difference) => difference.into_nonzero().is_some(),
                 None => false,
             };
             if exceeds {
-                if let Some(nonzero) = count.non_zero() {
+                if let Some(nonzero) = count.into_nonzero() {
                     largest = *count;
                     mode = Some(HistogramMode {
                         bin: index,

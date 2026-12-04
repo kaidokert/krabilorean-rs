@@ -48,8 +48,10 @@
 
 use core::num::NonZeroU64;
 
+use const_num_traits::{BitIndex, BitIndexOps};
+
 use crate::Error;
-use crate::arithmetic::{UnsignedRatio, isqrt};
+use crate::arithmetic::{UnsignedRatio, divide_u128, isqrt, widen_divisor};
 use crate::online::{EwMeanSnapshot, EwVarianceSnapshot};
 use crate::policy::CounterWord;
 use crate::sample::{MomentWord, SampleWord};
@@ -227,7 +229,8 @@ c0nst::c0nst! {
     >(
         variance: UnsignedRatio<N>,
     ) -> Result<S::Magnitude, Error> {
-        let whole = variance.numerator.to_u128() / (variance.denominator.get() as u128);
+        let (whole, _) =
+            divide_u128(variance.numerator.to_u128(), widen_divisor(variance.denominator));
         // `whole <= u128::MAX`, so its root is at most `u64::MAX`.
         let raw = isqrt(whole) as u64;
         match S::magnitude_from_bits(raw) {
@@ -255,11 +258,8 @@ c0nst::c0nst! {
             Err(error) => return Err(error),
         };
         let mean = snapshot.mean_q.unsigned_abs();
-        let magnitude = if shift == 0 {
-            mean
-        } else if shift < u64::BITS {
-            let half = 1_u64 << (shift - 1);
-            (mean >> shift) + (((mean & ((1_u64 << shift) - 1)) >= half) as u64)
+        let magnitude = if let Some(shift) = BitIndex::<u64>::new(shift) {
+            mean.shr_round(shift)
         } else if shift == u64::BITS {
             // `mean < 2^64 = 2^shift`: the quotient is below one, and rounds up only at one half
             // or above, which requires `mean >= 2^63`.
@@ -291,10 +291,7 @@ c0nst::c0nst! {
         };
         // `variance_q <= u128::MAX`, so its integer square root fits `u64`.
         let root = isqrt(snapshot.variance_q) as u64;
-        let raw = match root.checked_shr(shift) {
-            Some(shifted) => shifted,
-            None => 0,
-        };
+        let raw = root.unbounded_shr(shift);
         match S::magnitude_from_bits(raw) {
             Some(magnitude) => Ok(magnitude),
             None => Err(Error::Overflow),
