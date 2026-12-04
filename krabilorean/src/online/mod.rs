@@ -1,21 +1,27 @@
 //! Bounded processors that update once for each arriving sample.
 
+mod categorical;
 mod crossings;
 mod ew_variance;
 mod ewma;
 mod extrema;
+mod heavy_hitters;
 mod histogram;
 mod moments;
 mod power_of_two;
 mod runs;
 mod successive_difference;
 
+pub use categorical::{Category, ExactCategoricalSnapshot, ExactCategoricalTable};
 pub use crossings::{ThresholdCrossings, ThresholdCrossingsSnapshot};
 pub use ew_variance::{
     EW_VARIANCE_MAX_ALPHA_SHIFT, EwVariance, EwVarianceSnapshot, ew_variance_max_fractional_bits,
 };
 pub use ewma::{EW_MEAN_MAX_ALPHA_SHIFT, EwMean, EwMeanSnapshot, ew_mean_max_fractional_bits};
 pub use extrema::{Extrema, ExtremaSnapshot, Maximum, MaximumSnapshot, Minimum, MinimumSnapshot};
+pub use heavy_hitters::{
+    HeavyHitterCandidate, HeavyHitterMode, HeavyHitters, HeavyHittersSnapshot,
+};
 pub use histogram::{HistogramSnapshot, LinearHistogram};
 pub use moments::{RawMomentsSnapshot, RunningMoments, raw_moments_hold};
 pub use power_of_two::{
@@ -523,6 +529,50 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
             Err(error) => Err(error),
         }
     }
+
+    /// Selects exact sorted categorical counts with reject-new full-table behavior.
+    #[allow(clippy::type_complexity)]
+    pub const fn exact_categorical<const CAPACITY: usize, O: OverflowPolicy, Count: CounterWord>(
+        self,
+    ) -> Result<
+        OnlineBuilder<S, E, W, M, D, ExactCategoricalTable<CAPACITY, O, Count, S>, C, R>,
+        Error,
+    > {
+        match ExactCategoricalTable::new() {
+            Ok(histogram) => Ok(OnlineBuilder {
+                extrema: self.extrema,
+                ew_mean: self.ew_mean,
+                moments: self.moments,
+                difference: self.difference,
+                histogram,
+                crossings: self.crossings,
+                runs: self.runs,
+                word: PhantomData,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Selects bounded Misra-Gries heavy-hitter candidates with explicit additive error bounds.
+    #[allow(clippy::type_complexity)]
+    pub const fn heavy_hitters<const CAPACITY: usize, O: OverflowPolicy, Count: CounterWord>(
+        self,
+    ) -> Result<OnlineBuilder<S, E, W, M, D, HeavyHitters<CAPACITY, O, Count, S>, C, R>, Error>
+    {
+        match HeavyHitters::new() {
+            Ok(histogram) => Ok(OnlineBuilder {
+                extrema: self.extrema,
+                ew_mean: self.ew_mean,
+                moments: self.moments,
+                difference: self.difference,
+                histogram,
+                crossings: self.crossings,
+                runs: self.runs,
+                word: PhantomData,
+            }),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, R: Copy>
@@ -986,6 +1036,14 @@ mod tests {
             OnlineBuilder::<i16>::new().power_of_two_histogram::<0, Checked, u32>(),
             Err(Error::InvalidConfiguration)
         );
+        assert_eq!(
+            OnlineBuilder::<i16>::new().exact_categorical::<0, Checked, u32>(),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            OnlineBuilder::<i16>::new().heavy_hitters::<0, Checked, u32>(),
+            Err(Error::InvalidConfiguration)
+        );
     }
 
     #[test]
@@ -1251,6 +1309,35 @@ mod tests {
             ),
             (12 << 8, 0, 8)
         );
+
+        let mut cat_left = OnlineBuilder::<crate::float::Finite<f32>>::new()
+            .extrema::<Checked, u16>()
+            .exact_categorical::<4, Checked, u16>()
+            .expect("valid")
+            .build();
+        let mut cat_right = cat_left;
+        let f_neg = crate::float::Finite::from_f32(-1.5).expect("finite");
+        let f_pos = crate::float::Finite::from_f32(2.5).expect("finite");
+        cat_left.update(f_neg).expect("update");
+        cat_right.update(f_pos).expect("update");
+        cat_right.update(f_neg).expect("update");
+        cat_left.merge(&cat_right).expect("merge");
+        assert_eq!(cat_left.snapshot().histogram.occupied, 2);
+        cat_left.reset();
+        assert_eq!(cat_left.snapshot().histogram.occupied, 0);
+
+        let mut hh_left = OnlineBuilder::<i16>::new()
+            .heavy_hitters::<2, Checked, u16>()
+            .expect("valid")
+            .build();
+        let mut hh_right = hh_left;
+        hh_left.update(7).expect("update");
+        hh_left.update(7).expect("update");
+        hh_right.update(3).expect("update");
+        hh_left.merge(&hh_right).expect("merge");
+        assert_eq!(hh_left.snapshot().histogram.samples, 3);
+        hh_left.reset();
+        assert_eq!(hh_left.snapshot().histogram.samples, 0);
     }
 
     #[cfg(feature = "nightly")]
@@ -1297,6 +1384,21 @@ mod tests {
             let mut cleared = left;
             cleared.reset();
             assert!(cleared.snapshot().extrema.is_none());
+
+            let mut cat = match OnlineBuilder::<i16>::new().exact_categorical::<2, Checked, u16>() {
+                Ok(b) => b.build(),
+                Err(_) => panic!("valid categorical"),
+            };
+            assert!(cat.update(4).is_ok());
+            assert!(cat.snapshot().histogram.occupied == 1);
+
+            let mut hh = match OnlineBuilder::<i16>::new().heavy_hitters::<2, Checked, u16>() {
+                Ok(b) => b.build(),
+                Err(_) => panic!("valid heavy hitters"),
+            };
+            assert!(hh.update(4).is_ok());
+            assert!(hh.snapshot().histogram.samples == 1);
+
             (ext, crossings, runs)
         };
         assert_eq!(SUMMARY, (Some((-10, 15)), 2, 2));
