@@ -84,7 +84,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
         {
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 None
             } else {
                 Some(MinimumSnapshot {
@@ -123,7 +123,7 @@ c0nst::c0nst! {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            let value = if self.samples.non_zero().is_none()
+            let value = if self.samples.into_nonzero().is_none()
                 || crate::sealed::SampleValue::above(self.value, sample)
             {
                 sample
@@ -152,14 +152,14 @@ c0nst::c0nst! {
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
         {
-            if newer.samples.non_zero().is_none() {
+            if newer.samples.into_nonzero().is_none() {
                 return Ok(MinimumDelta {
                     samples: self.samples,
                     value: self.value,
                     quality: self.quality,
                 });
             }
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 return Ok(MinimumDelta {
                     samples: newer.samples,
                     value: newer.value,
@@ -264,7 +264,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
         {
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 None
             } else {
                 Some(MaximumSnapshot {
@@ -303,7 +303,7 @@ c0nst::c0nst! {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            let value = if self.samples.non_zero().is_none()
+            let value = if self.samples.into_nonzero().is_none()
                 || crate::sealed::SampleValue::above(sample, self.value)
             {
                 sample
@@ -332,14 +332,14 @@ c0nst::c0nst! {
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
         {
-            if newer.samples.non_zero().is_none() {
+            if newer.samples.into_nonzero().is_none() {
                 return Ok(MaximumDelta {
                     samples: self.samples,
                     value: self.value,
                     quality: self.quality,
                 });
             }
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 return Ok(MaximumDelta {
                     samples: newer.samples,
                     value: newer.value,
@@ -449,7 +449,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
         {
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 None
             } else {
                 Some(ExtremaSnapshot {
@@ -489,7 +489,7 @@ c0nst::c0nst! {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            let (minimum, maximum) = if self.samples.non_zero().is_none() {
+            let (minimum, maximum) = if self.samples.into_nonzero().is_none() {
                 (sample, sample)
             } else {
                 (
@@ -529,7 +529,7 @@ c0nst::c0nst! {
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
         {
-            if newer.samples.non_zero().is_none() {
+            if newer.samples.into_nonzero().is_none() {
                 return Ok(ExtremaDelta {
                     samples: self.samples,
                     minimum: self.minimum,
@@ -537,7 +537,7 @@ c0nst::c0nst! {
                     quality: self.quality,
                 });
             }
-            if self.samples.non_zero().is_none() {
+            if self.samples.into_nonzero().is_none() {
                 return Ok(ExtremaDelta {
                     samples: newer.samples,
                     minimum: newer.minimum,

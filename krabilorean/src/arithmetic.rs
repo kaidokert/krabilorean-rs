@@ -1,6 +1,6 @@
 //! Explicit integer representations and rounding behavior.
 
-use core::num::{NonZeroU32, NonZeroU64};
+use core::num::{NonZeroU32, NonZeroU64, NonZeroU128};
 
 use const_num_traits::{BitIndex, BitIndexOps, Positive};
 
@@ -41,11 +41,12 @@ pub type UnsignedWideRatio = UnsignedRatio<u128>;
 
 /// `count` as a `NonZeroU64`: what `NonZeroU64::from` returns, but callable in a `const fn`.
 pub(crate) const fn widen_count(count: NonZeroU32) -> NonZeroU64 {
-    // A non-zero `u32` widens to a non-zero `u64`, so the `MIN` arm is dead and folds away.
-    match NonZeroU64::new(count.get() as u64) {
-        Some(widened) => widened,
-        None => NonZeroU64::MIN,
-    }
+    NonZeroU64::MIN.saturating_add((count.get() - 1) as u64)
+}
+
+/// [`widen_count`] from `u64` to `u128`, for a [`divide_u128`] denominator.
+pub(crate) const fn widen_divisor(divisor: NonZeroU64) -> NonZeroU128 {
+    NonZeroU128::MIN.saturating_add((divisor.get() - 1) as u128)
 }
 
 c0nst::c0nst! {
@@ -66,8 +67,7 @@ c0nst::c0nst! {
 
 /// A shift a constructor accepts, as a bit index of `i64`.
 ///
-/// Called only in constants: a format whose validator fails cannot be constructed, and naming its
-/// update stops the build here rather than leaving a runtime check behind.
+/// Evaluated in `const`: an invalid format panics at compile time when its update is instantiated.
 pub(crate) const fn accepted_shift_i64(validated: Result<(), Error>, shift: u32) -> BitIndex<i64> {
     match (validated, BitIndex::<i64>::new(shift)) {
         (Ok(()), Some(shift)) => shift,
@@ -108,37 +108,249 @@ c0nst::c0nst! {
 
 /// `numerator / denominator` rounded to the nearest integer, ties away from zero.
 ///
-/// A positive divisor rules out both a zero divisor and the one quotient that overflows,
-/// `i128::MIN / -1`, so this cannot fail.
-///
-/// Kept out of line: each caller would otherwise expand its own 128-bit division.
+/// A positive divisor rules out both a zero divisor and `i128::MIN / -1`, so this cannot fail.
+/// Inlined because 32 bytes of arguments exceed `avr6`'s 18-byte register ABI.
 #[allow(dead_code)]
-#[inline(never)]
+#[inline(always)]
 pub(crate) const fn divide_nearest_i128(numerator: i128, denominator: Positive<i128>) -> i128 {
-    let denominator = denominator.get();
-    // Neither wraps, because the divisor is positive.
-    let quotient = numerator.wrapping_div(denominator);
-    // One division: `quotient * denominator` is at most `|numerator|` in magnitude.
-    let remainder = numerator.wrapping_sub(quotient.wrapping_mul(denominator));
-    // `|remainder| < denominator`, so the rest of the divisor is positive, and the rounding goes
-    // away from zero exactly when the remainder is at least that rest. A zero remainder never is.
-    let magnitude = remainder.unsigned_abs();
-    if magnitude < denominator.unsigned_abs() - magnitude {
-        quotient
-    } else if remainder > 0 {
-        // A remainder this large needs `denominator >= 2`, so `|quotient| <= 2^126`.
-        quotient + 1
+    let magnitude = nearest_magnitude(numerator, denominator);
+    if numerator.is_negative() {
+        // At most `2^127`, which negates to `i128::MIN`.
+        0_i128.wrapping_sub_unsigned(magnitude)
     } else {
-        quotient - 1
+        magnitude as i128
     }
 }
 
-/// The square root of `value`, rounded down.
+/// The magnitude of [`divide_nearest_i128`]: `|numerator| / denominator` rounded half up.
+#[allow(dead_code)]
+#[inline(always)]
+const fn nearest_magnitude(numerator: i128, denominator: Positive<i128>) -> u128 {
+    let divisor = NonZeroU128::MIN.saturating_add(denominator.get().unsigned_abs() - 1);
+    let (quotient, remainder) = divide_u128(numerator.unsigned_abs(), divisor);
+    // `remainder < divisor`, so `divisor - remainder >= 1` and `quotient + 1 <= 2^127`; adding a
+    // `bool` avoids signed `i128 + 1` carry miscompilation on AVR (llvm#240185).
+    quotient + (remainder >= divisor.get() - remainder) as u128
+}
+
+/// [`divide_nearest_i128`] as an `i64`, or `None` when the rounded quotient is out of range.
 ///
-/// `core`'s `u128::isqrt` divides at every width it recurses through, which is larger on Cortex-M
-/// and AVR and relies on `u128` division on AVR.
+/// Checks the unsigned magnitude directly: `i64::try_from` on `i128` folds to an `i128` constant
+/// addition whose carry miscompiles on AVR ([llvm#240185](https://github.com/llvm/llvm-project/issues/240185)).
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) const fn divide_nearest_i128_to_i64(
+    numerator: i128,
+    denominator: Positive<i128>,
+) -> Option<i64> {
+    let magnitude = nearest_magnitude(numerator, denominator);
+    let negative = numerator.is_negative();
+    // `i64` holds magnitudes below `2^63`, and `2^63` itself when negative.
+    if magnitude > i64::MAX as u128 + negative as u128 {
+        return None;
+    }
+    let narrow = magnitude as u64;
+    Some(if negative {
+        0_i64.wrapping_sub_unsigned(narrow)
+    } else {
+        narrow as i64
+    })
+}
+
+/// [`divide_nearest_i128_to_i64`] narrowed to `i32`.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) const fn divide_nearest_i128_to_i32(
+    numerator: i128,
+    denominator: Positive<i128>,
+) -> Option<i32> {
+    match divide_nearest_i128_to_i64(numerator, denominator) {
+        Some(value) if value >= i32::MIN as i64 && value <= i32::MAX as i64 => Some(value as i32),
+        _ => None,
+    }
+}
+
+/// `ShlExact::shl_exact` for `shift < 64`, checking only the high `i64` word to avoid AVR `i128`
+/// constant-addition carry miscompilation ([llvm#240185](https://github.com/llvm/llvm-project/issues/240185)).
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) const fn shl_exact_i128(value: i128, shift: u32) -> Option<i128> {
+    if shift >= 64 {
+        return None;
+    }
+    let high = (value >> 64) as i64;
+    let top = high >> (63 - shift);
+    if top == 0 || top == -1 {
+        Some(value << shift)
+    } else {
+        None
+    }
+}
+
+/// Unsigned counterpart of [`shl_exact_i128`] for `shift < 64` ([llvm#240185](https://github.com/llvm/llvm-project/issues/240185)).
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) const fn shl_exact_u128(value: u128, shift: u32) -> Option<u128> {
+    if shift >= 64 {
+        return None;
+    }
+    let high = (value >> 64) as u64;
+    if shift == 0 || high >> (64 - shift) == 0 {
+        Some(value << shift)
+    } else {
+        None
+    }
+}
+
+/// Floor quotient and remainder of `numerator / denominator`.
 ///
-/// Kept out of line: inlined, its `u128` loop state widens every caller's stack frame.
+/// Avoids `__udivti3` / `__umodti3`, which read their stack-passed divisor one byte low on
+/// 3-byte-PC (`avr6`) AVR targets ([llvm#240184](https://github.com/llvm/llvm-project/issues/240184));
+/// inlined because 32 bytes of arguments also exceed `avr6`'s 18-byte register ABI.
+#[inline(always)]
+pub(crate) const fn divide_u128(numerator: u128, denominator: NonZeroU128) -> (u128, u128) {
+    let mut operands = [numerator, denominator.get()];
+    divide_u128_in_place(&mut operands);
+    let [quotient, remainder] = operands;
+    (quotient, remainder)
+}
+
+/// `numerator / denominator` and its remainder, both truncated toward zero as `i128` division
+/// is, or `None` for a zero denominator or `i128::MIN / -1`.
+///
+/// [`divide_u128`] on the magnitudes, for the reason given there.
+#[allow(dead_code)]
+#[inline(always)]
+pub(crate) const fn checked_divide_i128(
+    numerator: i128,
+    denominator: i128,
+) -> Option<(i128, i128)> {
+    let Some(magnitude) = NonZeroU128::new(denominator.unsigned_abs()) else {
+        return None;
+    };
+    let (quotient, remainder) = divide_u128(numerator.unsigned_abs(), magnitude);
+    let quotient = if numerator.is_negative() != denominator.is_negative() {
+        0_i128.wrapping_sub_unsigned(quotient)
+    } else if quotient > i128::MAX as u128 {
+        // Only `i128::MIN / -1` has a positive quotient of `2^127`.
+        return None;
+    } else {
+        quotient as i128
+    };
+    // `|remainder| < |denominator| <= 2^127`, so it fits with either sign.
+    let remainder = if numerator.is_negative() {
+        0_i128.wrapping_sub_unsigned(remainder)
+    } else {
+        remainder as i128
+    };
+    Some((quotient, remainder))
+}
+
+/// In-place [`divide_u128`] (`[numerator, denominator]` -> `[quotient, remainder]`), passed by
+/// reference so `#[inline(never)]` fits one pointer register on `avr6` (Hacker's Delight, 2nd ed.,
+/// §9-5).
+#[inline(never)]
+const fn divide_u128_in_place(operands: &mut [u128; 2]) {
+    let [numerator, denominator] = *operands;
+    let numerator_high = (numerator >> 64) as u64;
+    let numerator_low = numerator as u64;
+    let denominator_high = (denominator >> 64) as u64;
+    let denominator_low = denominator as u64;
+    *operands = match NonZeroU64::new(denominator_high) {
+        None => {
+            // `divide_u128` passes a non-zero `u128`, so `denominator_low >= 1` when the high
+            // word is zero.
+            let divisor = NonZeroU64::MIN.saturating_add(denominator_low.saturating_sub(1));
+            let quotient_high = numerator_high / divisor.get();
+            let rest = numerator_high - quotient_high * divisor.get();
+            let (quotient_low, remainder) = divide_two_words(rest, numerator_low, divisor);
+            [
+                ((quotient_high as u128) << 64) | quotient_low as u128,
+                remainder as u128,
+            ]
+        }
+        Some(high) => {
+            let shift = high.leading_zeros();
+            let top = NonZeroU64::MIN.saturating_add(
+                ((high.get() << shift) | ((denominator_low >> 1) >> (63 - shift)))
+                    .saturating_sub(1),
+            );
+            // Halving the numerator makes its high word smaller than `top >= 2^63`.
+            let (estimate, _) = divide_two_words(
+                numerator_high >> 1,
+                (numerator_low >> 1) | (numerator_high << 63),
+                top,
+            );
+            // Unscaled estimate is either the quotient or quotient + 1.
+            let mut quotient = (estimate >> (63 - shift)).saturating_sub(1);
+            // `quotient * denominator <= numerator`, so neither part of the product wraps.
+            let product = quotient as u128 * denominator_low as u128
+                + ((quotient.wrapping_mul(denominator_high) as u128) << 64);
+            let mut remainder = numerator - product;
+            if remainder >= denominator {
+                quotient += 1;
+                remainder -= denominator;
+            }
+            [quotient as u128, remainder]
+        }
+    };
+}
+
+/// `(high * 2^64 + low) / divisor` and remainder for `high < divisor` (Hacker's Delight, 2nd ed.,
+/// `divlu`).
+#[inline(always)]
+const fn divide_two_words(high: u64, low: u64, divisor: NonZeroU64) -> (u64, u64) {
+    let shift = divisor.leading_zeros();
+    let normalized = divisor.get() << shift;
+    // The top bit is set, so the top half is at least `2^31`.
+    let normalized_high = NonZeroU64::MIN.saturating_add((normalized >> 32).saturating_sub(1));
+    // `high < divisor`, so no bit of `high` is shifted out.
+    let top = (high << shift) | ((low >> 1) >> (63 - shift));
+    let shifted_low = low << shift;
+    let (digit_high, partial) = divide_digit(top, shifted_low >> 32, normalized, normalized_high);
+    let (digit_low, remainder) = divide_digit(
+        partial,
+        shifted_low & DIGIT_MASK,
+        normalized,
+        normalized_high,
+    );
+    ((digit_high << 32) | digit_low, remainder >> shift)
+}
+
+const DIGIT_MASK: u64 = 0xFFFF_FFFF;
+
+/// One 32-bit digit of `(top * 2^32 + digit) / divisor` and the remainder, for a `divisor` with
+/// its top bit set and `top < divisor`.
+///
+/// The estimate `top / divisor_high` is at most two above the digit, and comparing it against the
+/// divisor's low half corrects it exactly (Knuth, TAOCP vol. 2, 4.3.1, algorithm D step D3).
+#[inline(always)]
+const fn divide_digit(top: u64, digit: u64, divisor: u64, divisor_high: NonZeroU64) -> (u64, u64) {
+    let divisor_low = divisor & DIGIT_MASK;
+    let mut estimate = top / divisor_high.get();
+    // Below `divisor_high < 2^32`.
+    let mut rest = top - estimate * divisor_high.get();
+    let mut step = 0;
+    // `estimate * divisor_low` is formed only once `estimate < 2^32`, and `rest << 32` only while
+    // `rest < 2^32`, so neither wraps.
+    while step < 2
+        && rest <= DIGIT_MASK
+        && (estimate > DIGIT_MASK || estimate * divisor_low > ((rest << 32) | digit))
+    {
+        estimate -= 1;
+        rest += divisor_high.get();
+        step += 1;
+    }
+    // The true remainder is below `divisor`, so it is exact modulo `2^64`.
+    let remainder = ((top << 32) | digit).wrapping_sub(estimate.wrapping_mul(divisor));
+    (estimate, remainder)
+}
+
+/// Floor integer square root of `value`.
+///
+/// Digit-by-digit restoring root: avoids `u128::isqrt`'s recursive divisions (`__udivti3` on AVR)
+/// and produces smaller code on Cortex-M. Kept out of line so its `u128` loop state does not widen
+/// callers' stack frames.
 #[inline(never)]
 pub(crate) const fn isqrt(value: u128) -> u128 {
     if value == 0 {
@@ -250,14 +462,114 @@ pub(crate) const fn ratio_to_q30(numerator: i64, denominator: u64) -> Result<i32
 
 #[cfg(test)]
 mod tests {
-    use core::num::{NonZeroU32, NonZeroU64};
+    use core::num::{NonZeroU32, NonZeroU64, NonZeroU128};
 
     use super::{
         BitIndex, NearestTiesAway, Positive, RoundingPolicy, accepted_shift_i64,
-        accepted_shift_i128, divide_nearest_i128, isqrt, ratio_to_q30, ratio_to_q30_wide,
-        widen_count,
+        accepted_shift_i128, checked_divide_i128, divide_nearest_i128, divide_nearest_i128_to_i32,
+        divide_nearest_i128_to_i64, divide_u128, isqrt, ratio_to_q30, ratio_to_q30_wide,
+        shl_exact_i128, shl_exact_u128, widen_count, widen_divisor,
     };
     use crate::Error;
+    use const_num_traits::ShlExact;
+
+    #[test]
+    fn narrowed_nearest_quotients_match_try_from_at_every_boundary() {
+        let edge = 1_i128 << 31;
+        for denominator in [1_i128, 2, 3, 1 << 40, i128::MAX] {
+            let positive = Positive::<i128>::new(denominator).expect("positive");
+            let wide = 1_i128 << 63;
+            for quotient in [
+                0,
+                1,
+                edge - 2,
+                edge - 1,
+                edge,
+                edge + 1,
+                wide - 1,
+                wide,
+                wide + 1,
+                1 << 100,
+            ] {
+                for numerator in [quotient, -quotient, quotient.saturating_mul(denominator)] {
+                    for numerator in [numerator, -numerator, numerator.saturating_add(1)] {
+                        assert_eq!(
+                            divide_nearest_i128_to_i32(numerator, positive),
+                            i32::try_from(divide_nearest_i128(numerator, positive)).ok(),
+                            "{numerator} / {denominator}"
+                        );
+                        assert_eq!(
+                            divide_nearest_i128_to_i64(numerator, positive),
+                            i64::try_from(divide_nearest_i128(numerator, positive)).ok(),
+                            "{numerator} / {denominator}"
+                        );
+                    }
+                }
+            }
+        }
+        let one = Positive::<i128>::new(1).expect("positive");
+        assert_eq!(divide_nearest_i128_to_i32(i128::MIN, one), None);
+        assert_eq!(divide_nearest_i128_to_i32(-edge, one), Some(i32::MIN));
+        let wide = 1_i128 << 63;
+        for numerator in [wide - 1, wide, wide + 1, -wide - 1, -wide, -wide + 1] {
+            assert_eq!(
+                divide_nearest_i128_to_i64(numerator, one),
+                i64::try_from(numerator).ok(),
+                "{numerator}"
+            );
+        }
+    }
+
+    #[test]
+    fn exact_i128_shifts_match_shl_exact_at_every_boundary() {
+        for shift in 0..64_u32 {
+            let limit = 1_i128 << (127 - shift);
+            for value in [
+                0,
+                1,
+                -1,
+                limit.wrapping_sub(1),
+                limit,
+                limit.wrapping_neg(),
+                limit.wrapping_neg().wrapping_sub(1),
+                i128::MAX,
+                i128::MIN,
+                393_216,
+                -393_216,
+            ] {
+                assert_eq!(
+                    shl_exact_i128(value, shift),
+                    ShlExact::shl_exact(value, shift),
+                    "{value} << {shift}"
+                );
+            }
+        }
+        assert_eq!(shl_exact_i128(1, 64), None);
+    }
+
+    #[test]
+    fn exact_u128_shifts_match_shl_exact_at_every_boundary() {
+        for shift in 0..64_u32 {
+            let limit = 1_u128.checked_shl(128 - shift).unwrap_or(0);
+            for value in [
+                0,
+                1,
+                limit.wrapping_sub(1),
+                limit,
+                limit.wrapping_add(1),
+                u128::MAX,
+                1 << 127,
+                393_216,
+            ] {
+                assert_eq!(
+                    shl_exact_u128(value, shift),
+                    ShlExact::shl_exact(value, shift),
+                    "{value} << {shift}"
+                );
+            }
+        }
+        assert_eq!(shl_exact_u128(1, 64), None);
+    }
 
     #[test]
     fn widened_counts_are_exact_at_the_extremes() {
@@ -663,5 +975,167 @@ mod tests {
             }
         }
         assert_eq!(isqrt(u128::MAX), u128::MAX.isqrt());
+    }
+
+    /// `divide_u128` against native `u128` division and remainder.
+    fn check_u128_division(numerator: u128, denominator: u128) {
+        let divisor = NonZeroU128::new(denominator).expect("non-zero");
+        assert_eq!(
+            divide_u128(numerator, divisor),
+            (numerator / denominator, numerator % denominator),
+            "{numerator:#x} / {denominator:#x}"
+        );
+    }
+
+    /// Denominators at every boundary of the two branches and of the 32-bit digits, and every
+    /// power of two.
+    fn division_denominators() -> impl Iterator<Item = u128> {
+        let edges = [
+            1,
+            2,
+            3,
+            7,
+            10,
+            (1 << 31) - 1,
+            1 << 31,
+            (1 << 32) - 1,
+            1 << 32,
+            (1 << 32) + 1,
+            0x8000_0000_FFFF_FFFF,
+            0x8000_0001_0000_0000,
+            (1 << 63) - 1,
+            1 << 63,
+            u128::from(u64::MAX) - 1,
+            u128::from(u64::MAX),
+            1 << 64,
+            (1 << 64) + 1,
+            (1 << 64) + (1 << 63),
+            0x8000_0000_0000_0000_FFFF_FFFF_FFFF_FFFF,
+            (1 << 96) - 1,
+            1 << 96,
+            (1 << 127) - 1,
+            1 << 127,
+            (1 << 127) + 1,
+            u128::MAX - 1,
+            u128::MAX,
+        ];
+        edges.into_iter().chain((0..u128::BITS).map(|bit| 1 << bit))
+    }
+
+    #[test]
+    fn u128_division_is_exact_at_the_edges() {
+        for denominator in division_denominators() {
+            let quotient_fills_64 = u128::from(u64::MAX).checked_mul(denominator);
+            let numerators = [
+                Some(0),
+                Some(1),
+                Some(denominator - 1),
+                Some(denominator),
+                denominator.checked_add(1),
+                denominator.checked_mul(2),
+                quotient_fills_64,
+                quotient_fills_64.and_then(|value| value.checked_add(denominator - 1)),
+                quotient_fills_64.and_then(|value| value.checked_add(denominator)),
+                Some(u64::MAX.into()),
+                Some(1 << 64),
+                Some(1 << 127),
+                Some(u128::MAX - 1),
+                Some(u128::MAX),
+            ];
+            for numerator in numerators.into_iter().flatten() {
+                check_u128_division(numerator, denominator);
+            }
+        }
+        assert_eq!(divide_u128(u128::MAX, NonZeroU128::MIN), (u128::MAX, 0));
+        assert_eq!(
+            divide_u128(u128::MAX, NonZeroU128::MAX),
+            (1, 0),
+            "equal operands"
+        );
+    }
+
+    /// Leading 32-bit digits where `top / divisor_high` overestimates by 2 (Knuth D3 worst case).
+    #[test]
+    fn u128_division_corrects_overestimated_digits() {
+        for divisor_high in [1_u128 << 31, (1 << 31) + 1, (1 << 32) - 1] {
+            for divisor_low in [0_u128, 1, (1 << 31) - 1, (1 << 32) - 1] {
+                let normalized = divisor_high << 32 | divisor_low;
+                for shift in [0, 1, 17, 31, 32, 63, 64, 65, 95] {
+                    let denominator = normalized >> (shift % 64) << (shift / 64 * 64);
+                    for top in [divisor_high - 1, divisor_high, (1 << 32) - 1] {
+                        for low in [0_u128, 1, u128::from(u64::MAX)] {
+                            check_u128_division(top << 96 | low, denominator);
+                            check_u128_division(top << 64 | low, denominator);
+                            check_u128_division((top << 96 | low) >> 1, denominator);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn u128_division_matches_native_division_on_generated_operands() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..200_000 {
+            let numerator = (u128::from(next()) << 64 | u128::from(next())) >> (next() % 128);
+            let denominator = (u128::from(next()) << 64 | u128::from(next())) >> (next() % 128);
+            if denominator != 0 {
+                check_u128_division(numerator, denominator);
+                if let Some(product) = denominator.checked_mul(u128::from(next())) {
+                    check_u128_division(product, denominator);
+                    if let Some(end) = product.checked_add(denominator - 1) {
+                        check_u128_division(end, denominator);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn i128_division_truncates_like_native_division() {
+        let mut values = wide_values().collect::<Vec<_>>();
+        values.extend([i128::MIN, i128::MIN + 1, i128::MAX, -1, 1, 0, 7, -7]);
+        for &numerator in &values {
+            for &denominator in &values {
+                assert_eq!(
+                    checked_divide_i128(numerator, denominator),
+                    numerator
+                        .checked_div(denominator)
+                        .zip(numerator.checked_rem(denominator)),
+                    "{numerator} / {denominator}"
+                );
+            }
+        }
+        assert_eq!(checked_divide_i128(i128::MIN, -1), None);
+        assert_eq!(checked_divide_i128(1, 0), None);
+        assert_eq!(checked_divide_i128(i128::MIN, 1), Some((i128::MIN, 0)));
+        assert_eq!(checked_divide_i128(i128::MIN, i128::MIN), Some((1, 0)));
+        assert_eq!(
+            checked_divide_i128(i128::MAX, i128::MIN),
+            Some((0, i128::MAX))
+        );
+    }
+
+    #[test]
+    fn u128_division_is_const_evaluable() {
+        const DIVIDED: (u128, u128) = divide_u128(
+            u128::MAX,
+            match NonZeroU128::new((1 << 64) + 1) {
+                Some(divisor) => divisor,
+                None => NonZeroU128::MIN,
+            },
+        );
+        assert_eq!(
+            DIVIDED,
+            (u128::MAX / ((1 << 64) + 1), u128::MAX % ((1 << 64) + 1))
+        );
+        assert_eq!(widen_divisor(NonZeroU64::MAX).get(), u128::from(u64::MAX));
     }
 }

@@ -191,7 +191,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
         {
-            match self.samples.non_zero() {
+            match self.samples.into_nonzero() {
                 Some(samples) => Some(RawMomentsSnapshot {
                     samples,
                     sum: self.sum,
@@ -473,7 +473,7 @@ mod tests {
             squares += wide[index] * wide[index];
             let n = index as i128 + 1;
             let snapshot = moments.snapshot().expect("defined after a sample");
-            assert_eq!(i128::from(C::get(snapshot.samples).to_u64()), n);
+            assert_eq!(i128::from(C::nonzero_get(snapshot.samples).to_u64()), n);
             assert_eq!(snapshot.sum.into(), sum);
             assert_eq!(
                 snapshot.sum_of_squares.into(),

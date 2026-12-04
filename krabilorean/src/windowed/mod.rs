@@ -1430,7 +1430,7 @@ mod counter_word_tests {
         let summary = result.summary;
         let histogram = result.histogram;
         let mode = histogram.mode.map_or((-1, 0), |mode| {
-            (i128::from(mode.bin), C::get(mode.count).to_u64())
+            (i128::from(mode.bin), C::nonzero_get(mode.count).to_u64())
         });
         [
             i128::from(summary.samples.to_u64()),

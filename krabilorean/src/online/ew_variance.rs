@@ -174,7 +174,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
         {
-            match self.samples.non_zero() {
+            match self.samples.into_nonzero() {
                 Some(samples) => Some(EwVarianceSnapshot {
                     samples,
                     mean_q: self.mean_q,
@@ -230,7 +230,7 @@ c0nst::c0nst! {
             // `mean_delta`, and `residual_after` fit `i64`, and `innovation`, `self.variance_q`,
             // and the updated variance lie in `0..2^126`.
             let sample_q = sample.to_i64() << F;
-            let (mean_q, variance_q) = if self.samples.non_zero().is_none() {
+            let (mean_q, variance_q) = if self.samples.into_nonzero().is_none() {
                 (sample_q, 0_u128)
             } else {
                 let mean_delta = sample_q - self.mean_q;
@@ -353,7 +353,7 @@ mod tests {
         };
         saturating.update(S::MAX).expect("saturating accepts");
         let snapshot = saturating.snapshot().expect("defined");
-        assert_eq!(C::get(snapshot.samples), C::MAX);
+        assert_eq!(C::nonzero_get(snapshot.samples), C::MAX);
         assert_eq!(snapshot.quality, Quality::ApproximateSaturated);
         saturating
             .update(S::MIN)

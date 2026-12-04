@@ -1,5 +1,7 @@
 //! Zero-sized arithmetic policies.
 
+use const_num_traits::{CheckedAdd, CheckedSub, ConstOne, ConstZero, HasNonZero, SaturatingAdd};
+
 use crate::Error;
 
 /// The result of one policy-controlled operation.
@@ -96,6 +98,12 @@ c0nst::c0nst! {
     pub c0nst trait CounterWord:
         [c0nst] Accumulator
         + [c0nst] crate::sealed::CounterWord
+        + ConstZero
+        + ConstOne
+        + [c0nst] CheckedAdd<Output = Self>
+        + [c0nst] CheckedSub<Output = Self>
+        + [c0nst] SaturatingAdd<Output = Self>
+        + [c0nst] HasNonZero<NonZero: Ord + core::fmt::Debug>
         + Ord
         + core::fmt::Debug
         + 'static
@@ -107,26 +115,8 @@ c0nst::c0nst! {
         /// Accumulating families compare `BITS` against their proven accumulator capacity so
         /// width proofs track the selected counter word rather than assuming `u32`.
         const BITS: u32;
-        /// Zero samples.
-        const ZERO: Self;
-        /// One sample.
-        const ONE: Self;
         /// Largest representable count in this word.
         const MAX: Self;
-        /// Matching non-zero integer type (`NonZeroU8`, `NonZeroU16`, `NonZeroU32`, or
-        /// `NonZeroU64`).
-        type NonZero: Copy + Ord + core::fmt::Debug;
-        /// Wraps `self` when non-zero.
-        fn non_zero(self) -> Option<Self::NonZero>;
-        /// Unwraps a non-zero count to its primitive value.
-        fn get(count: Self::NonZero) -> Self;
-        /// Saturating addition for derived count bounds (sample accumulation always goes through
-        /// [`OverflowPolicy`]).
-        fn saturating_add(self, other: Self) -> Self;
-        /// Checked addition for counts that are always checked regardless of [`OverflowPolicy`].
-        fn checked_add(self, other: Self) -> Option<Self>;
-        /// Checked subtraction returning `None` when `other > self`.
-        fn checked_sub(self, other: Self) -> Option<Self>;
         /// Exact widening conversion to `u64`.
         fn to_u64(self) -> u64;
         /// Converts a non-zero count to [`NonZeroU32`](core::num::NonZeroU32), or returns `None`
@@ -148,36 +138,7 @@ macro_rules! counter_word {
             c0nst impl CounterWord for $type {
                 const NAME: &'static str = $name;
                 const BITS: u32 = $type::BITS;
-                const ZERO: Self = 0;
-                const ONE: Self = 1;
                 const MAX: Self = $type::MAX;
-                type NonZero = core::num::$non_zero;
-
-                #[inline(always)]
-                fn non_zero(self) -> Option<Self::NonZero> {
-                    core::num::$non_zero::new(self)
-                }
-
-                #[inline(always)]
-                fn get(count: Self::NonZero) -> Self {
-                    count.get()
-                }
-
-                #[inline(always)]
-                fn saturating_add(self, other: Self) -> Self {
-                    $type::saturating_add(self, other)
-                }
-
-                #[inline(always)]
-                fn checked_add(self, other: Self) -> Option<Self> {
-                    $type::checked_add(self, other)
-                }
-
-                #[inline(always)]
-                fn checked_sub(self, other: Self) -> Option<Self> {
-                    $type::checked_sub(self, other)
-                }
-
                 #[inline(always)]
                 fn to_u64(self) -> u64 {
                     self as u64
@@ -349,6 +310,9 @@ mod tests {
     use super::{Accumulator, Arithmetic, Checked, CounterWord, OverflowPolicy, Saturating};
     use crate::Error;
     use crate::distribution::Quantile;
+    use const_num_traits::{
+        CheckedAdd, CheckedSub, ConstOne, ConstZero, HasNonZero, SaturatingAdd,
+    };
 
     #[test]
     fn checked_and_saturating_addition() {
@@ -586,43 +550,43 @@ mod tests {
             (u32::MAX.to_u64(), u64::MAX.to_u64()),
             (u64::from(u32::MAX), u64::MAX)
         );
-        assert_eq!(CounterWord::saturating_add(250_u8, 9), u8::MAX);
-        assert_eq!(CounterWord::saturating_add(65_530_u16, 9), u16::MAX);
-        assert_eq!(CounterWord::saturating_add(u32::MAX - 2, 9), u32::MAX);
-        assert_eq!(CounterWord::saturating_add(u64::MAX - 2, 9), u64::MAX);
-        assert_eq!(CounterWord::checked_add(250_u8, 5), Some(255));
-        assert_eq!(CounterWord::checked_add(250_u8, 6), None);
-        assert_eq!(CounterWord::checked_add(65_530_u16, 5), Some(65_535));
-        assert_eq!(CounterWord::checked_add(u32::MAX - 1, 1), Some(u32::MAX));
-        assert_eq!(CounterWord::checked_add(u64::MAX - 1, 1), Some(u64::MAX));
-        assert_eq!(CounterWord::checked_sub(4_u8, 3), Some(1));
-        assert_eq!(CounterWord::checked_sub(3_u16, 4), None);
-        assert_eq!(CounterWord::checked_sub(4_u32, 3), Some(1));
-        assert_eq!(CounterWord::checked_sub(4_u64, 3), Some(1));
-        assert_eq!(u8::ZERO.non_zero(), None);
-        assert_eq!(u16::ZERO.non_zero(), None);
-        assert_eq!(u32::ZERO.non_zero(), None);
-        assert_eq!(u64::ZERO.non_zero(), None);
-        assert_eq!(u8::get(u8::ONE.non_zero().expect("one")), 1);
-        assert_eq!(u16::get(u16::ONE.non_zero().expect("one")), 1);
-        assert_eq!(u32::get(u32::ONE.non_zero().expect("one")), 1);
-        assert_eq!(u64::get(u64::ONE.non_zero().expect("one")), 1);
+        assert_eq!(SaturatingAdd::saturating_add(250_u8, 9), u8::MAX);
+        assert_eq!(SaturatingAdd::saturating_add(65_530_u16, 9), u16::MAX);
+        assert_eq!(SaturatingAdd::saturating_add(u32::MAX - 2, 9), u32::MAX);
+        assert_eq!(SaturatingAdd::saturating_add(u64::MAX - 2, 9), u64::MAX);
+        assert_eq!(CheckedAdd::checked_add(250_u8, 5), Some(255));
+        assert_eq!(CheckedAdd::checked_add(250_u8, 6), None);
+        assert_eq!(CheckedAdd::checked_add(65_530_u16, 5), Some(65_535));
+        assert_eq!(CheckedAdd::checked_add(u32::MAX - 1, 1), Some(u32::MAX));
+        assert_eq!(CheckedAdd::checked_add(u64::MAX - 1, 1), Some(u64::MAX));
+        assert_eq!(CheckedSub::checked_sub(4_u8, 3), Some(1));
+        assert_eq!(CheckedSub::checked_sub(3_u16, 4), None);
+        assert_eq!(CheckedSub::checked_sub(4_u32, 3), Some(1));
+        assert_eq!(CheckedSub::checked_sub(4_u64, 3), Some(1));
+        assert_eq!(u8::ZERO.into_nonzero(), None);
+        assert_eq!(u16::ZERO.into_nonzero(), None);
+        assert_eq!(u32::ZERO.into_nonzero(), None);
+        assert_eq!(u64::ZERO.into_nonzero(), None);
+        assert_eq!(u8::nonzero_get(u8::ONE.into_nonzero().expect("one")), 1);
+        assert_eq!(u16::nonzero_get(u16::ONE.into_nonzero().expect("one")), 1);
+        assert_eq!(u32::nonzero_get(u32::ONE.into_nonzero().expect("one")), 1);
+        assert_eq!(u64::nonzero_get(u64::ONE.into_nonzero().expect("one")), 1);
         assert_eq!(
-            u8::non_zero_u32(u8::MAX.non_zero().expect("non-zero")).map(|n| n.get()),
+            u8::non_zero_u32(u8::MAX.into_nonzero().expect("non-zero")).map(|n| n.get()),
             Some(u32::from(u8::MAX))
         );
         assert_eq!(
-            u16::non_zero_u32(u16::MAX.non_zero().expect("non-zero")).map(|n| n.get()),
+            u16::non_zero_u32(u16::MAX.into_nonzero().expect("non-zero")).map(|n| n.get()),
             Some(u32::from(u16::MAX))
         );
         assert_eq!(
-            u32::non_zero_u32(u32::MAX.non_zero().expect("non-zero")).map(|n| n.get()),
+            u32::non_zero_u32(u32::MAX.into_nonzero().expect("non-zero")).map(|n| n.get()),
             Some(u32::MAX)
         );
         assert_eq!(
             u64::non_zero_u32(
                 u64::from(u32::MAX)
-                    .non_zero()
+                    .into_nonzero()
                     .expect("u32::MAX is non-zero")
             )
             .map(|n| n.get()),
@@ -631,7 +595,7 @@ mod tests {
         assert_eq!(
             u64::non_zero_u32(
                 (u64::from(u32::MAX) + 1)
-                    .non_zero()
+                    .into_nonzero()
                     .expect("above u32::MAX is non-zero")
             ),
             None
@@ -658,7 +622,7 @@ mod tests {
             <u32 as Accumulator>::add::<Checked>(20, 22);
         const SATURATED_I64: Result<Arithmetic<i64>, Error> =
             <i64 as Accumulator>::add::<Saturating>(i64::MAX, 1);
-        const COUNTER_SUB: Option<u8> = <u8 as CounterWord>::checked_sub(200, 55);
+        const COUNTER_SUB: Option<u8> = <u8 as CheckedSub>::checked_sub(200, 55);
         assert_eq!(
             CHECKED_U32,
             Ok(Arithmetic {
