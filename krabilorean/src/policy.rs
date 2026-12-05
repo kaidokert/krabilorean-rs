@@ -50,12 +50,7 @@ c0nst::c0nst! {
         fn add_i128(left: i128, right: i128) -> Result<Arithmetic<i128>, Error>;
     }
 
-    /// An integer accumulator whose addition an [`OverflowPolicy`] controls: `u8`, `u16`, `u32`,
-    /// `u64`, `i64`, `u128`, and `i128`.
-    ///
-    /// A family that accumulates in a type chosen by its sample or counter word, such as
-    /// [`MomentWord::Sum`](crate::sample::MomentWord::Sum), adds through this trait without
-    /// specializing per accumulator width. The trait is sealed.
+    /// Sealed integer word supporting [`OverflowPolicy`]-controlled addition.
     pub c0nst trait Accumulator: [c0nst] crate::sealed::Accumulator + Copy {
         /// Adds two values under the overflow policy `O`.
         fn add<O: [c0nst] OverflowPolicy>(left: Self, right: Self) -> Result<Arithmetic<Self>, Error>;
@@ -88,13 +83,7 @@ accumulator!(
 );
 
 c0nst::c0nst! {
-    /// The unsigned integer word in which a counting family stores its counters: `u8`, `u16`,
-    /// `u32`, or `u64`.
-    ///
-    /// The counter word determines both storage layout (for example, one byte per bin in a
-    /// `LinearHistogram` with `u8` counters) and the count ceiling before the family's
-    /// [`OverflowPolicy`] rejects ([`Checked`]) or saturates ([`Saturating`]) an update. The
-    /// trait is sealed.
+    /// Sealed unsigned word in which counting estimators store sample and bucket counts.
     pub c0nst trait CounterWord:
         [c0nst] Accumulator
         + [c0nst] crate::sealed::CounterWord
@@ -111,9 +100,6 @@ c0nst::c0nst! {
         /// The word's identifier in semantic metadata (`"u8"`, `"u16"`, `"u32"`, or `"u64"`).
         const NAME: &'static str;
         /// Width of the counter word in bits (`8`, `16`, `32`, or `64`).
-        ///
-        /// Accumulating families compare `BITS` against their proven accumulator capacity so
-        /// width proofs track the selected counter word rather than assuming `u32`.
         const BITS: u32;
         /// Largest representable count in this word.
         const MAX: Self;

@@ -1,4 +1,4 @@
-//! Constant-state cumulative minimum, maximum, and fused extrema.
+//! Online cumulative minimum, maximum, and extrema.
 
 use core::marker::PhantomData;
 
@@ -7,7 +7,7 @@ use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
 
-/// A defined cumulative minimum result.
+/// Non-empty cumulative minimum from [`Minimum`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MinimumSnapshot<C, S> {
     /// Accepted sample count.
@@ -18,10 +18,7 @@ pub struct MinimumSnapshot<C, S> {
     pub quality: Quality,
 }
 
-/// Constant-state cumulative minimum.
-///
-/// `C` is the counter word of the sample count, and `O` rejects or saturates an update that `C`
-/// cannot count. `S` is the sample type.
+/// Cumulative minimum over sample stream `S`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Minimum<O, C, S> {
     samples: C,
@@ -30,7 +27,6 @@ pub struct Minimum<O, C, S> {
     policy: PhantomData<fn() -> O>,
 }
 
-/// Prospective minimum state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct MinimumDelta<C, S> {
     samples: C,
@@ -187,7 +183,7 @@ c0nst::c0nst! {
     }
 }
 
-/// A defined cumulative maximum result.
+/// Non-empty cumulative maximum from [`Maximum`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MaximumSnapshot<C, S> {
     /// Accepted sample count.
@@ -198,10 +194,7 @@ pub struct MaximumSnapshot<C, S> {
     pub quality: Quality,
 }
 
-/// Constant-state cumulative maximum.
-///
-/// `C` is the counter word of the sample count, and `O` rejects or saturates an update that `C`
-/// cannot count. `S` is the sample type.
+/// Cumulative maximum over sample stream `S`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Maximum<O, C, S> {
     samples: C,
@@ -210,7 +203,6 @@ pub struct Maximum<O, C, S> {
     policy: PhantomData<fn() -> O>,
 }
 
-/// Prospective maximum state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct MaximumDelta<C, S> {
     samples: C,
@@ -367,7 +359,7 @@ c0nst::c0nst! {
     }
 }
 
-/// A defined cumulative extrema result.
+/// Non-empty cumulative extrema from [`Extrema`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExtremaSnapshot<C, S> {
     /// Accepted sample count.
@@ -380,10 +372,7 @@ pub struct ExtremaSnapshot<C, S> {
     pub quality: Quality,
 }
 
-/// Constant-state cumulative minimum and maximum.
-///
-/// `C` is the counter word of the sample count, and `O` rejects or saturates an update that `C`
-/// cannot count. `S` is the sample type.
+/// Cumulative minimum and maximum over sample stream `S`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Extrema<O, C, S> {
     samples: C,
@@ -393,7 +382,6 @@ pub struct Extrema<O, C, S> {
     policy: PhantomData<fn() -> O>,
 }
 
-/// Prospective extrema state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ExtremaDelta<C, S> {
     samples: C,

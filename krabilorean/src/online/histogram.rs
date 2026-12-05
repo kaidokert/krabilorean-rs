@@ -1,4 +1,4 @@
-//! Constant-state cumulative fixed-range linear histogram.
+//! Online fixed-range linear histogram.
 
 use core::marker::PhantomData;
 
@@ -12,11 +12,8 @@ use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
 
-/// Borrowed fixed linear histogram state with compile-time bin capacity `BINS`.
-///
-/// Every word implements [`BucketView`] in its own word: slot `0` is the below-range bucket,
-/// slots `1..=BINS` are the in-range bins ([`HistogramSnapshot::bin_bounds`]), and slot
-/// `BINS + 1` is the above-range bucket.
+/// Borrowed [`LinearHistogram`] snapshot; in [`BucketView`], slot `0` is below-range,
+/// `1..=BINS` are in-range bins, and `BINS + 1` is above-range.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HistogramSnapshot<'a, const BINS: usize, C: CounterWord, S> {
     /// Inclusive configured bounds.
@@ -37,10 +34,8 @@ pub struct HistogramSnapshot<'a, const BINS: usize, C: CounterWord, S> {
 
 c0nst::c0nst! {
     impl<const BINS: usize, C: CounterWord, S: HistogramWord> HistogramSnapshot<'_, BINS, C, S> {
-        /// Returns the inclusive sample bounds of in-range bin `bin`, at any width.
-        ///
-        /// Returns `None` past the last bin, or for a bin that holds no integer value because the
-        /// histogram has more bins than distinct values in its range.
+        /// Inclusive sample bounds of in-range bin `bin`, or `None` if out of range or holding no
+        /// representable value.
         pub c0nst fn bin_bounds(&self, bin: usize) -> Option<HistogramBounds<S>>
         where
             S: [c0nst] HistogramWord,
@@ -80,11 +75,7 @@ c0nst::c0nst! {
     }
 }
 
-/// Cumulative fixed-range linear histogram.
-///
-/// `C` is the counter word (`u8`, `u16`, `u32`, or `u64`): each bin, the below and above counts,
-/// and the sample count are stored in `C`. `S` is the sample word. `B` selects how bounds are
-/// stored and how samples are classified ([`LinearBounds`]).
+/// Cumulative fixed-range histogram partitioning `B` ([`LinearBounds`]) into `BINS` bins (`floor(raw_offset * BINS / span)`) plus `below`/`above`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LinearHistogram<const BINS: usize, O, C, S, B = HistogramBounds<S>> {
     bounds: B,
@@ -265,8 +256,6 @@ c0nst::c0nst! {
                         (HistogramCounter::Above(next.value), next.saturated)
                     }
                     HistogramClass::Bin(index) => {
-                        // `split_at_checked`: LLVM cannot see `index < BINS` through classify's
-                        // division, and direct indexing would link `panic_bounds_check`.
                         let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
                             return Err(Error::InvalidConfiguration);
                         };
@@ -611,6 +600,27 @@ mod tests {
         assert_eq!(left.snapshot().quality, Quality::Saturated);
         left.update(0).expect("already saturated update succeeds");
         assert_eq!(left.snapshot().quality, Quality::Saturated);
+
+        let mut u8_sat = LinearHistogram::<2, Saturating, u8, u8>::new(
+            HistogramBounds::from_u8(0, 1).expect("valid"),
+        )
+        .expect("valid");
+        for _ in 0..u8::MAX {
+            u8_sat.update(0).expect("fits");
+        }
+        u8_sat.update(1).expect("saturates samples at 255");
+        let snap = u8_sat.snapshot();
+        assert_eq!(
+            (snap.counts, snap.samples, snap.quality),
+            (&[255, 1], 255, Quality::Saturated)
+        );
+        assert_eq!(snap.occupancy(), Err(Error::Overflow));
+        assert_eq!(snap.mode(), Err(Error::Overflow));
+        assert_eq!(
+            snap.quantile_bounds(Quantile::new(1, 2).expect("valid")),
+            Err(Error::Overflow)
+        );
+        assert_eq!(snap.tail_bounds(0), Err(Error::Overflow));
     }
 
     #[test]

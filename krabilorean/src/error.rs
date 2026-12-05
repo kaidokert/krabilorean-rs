@@ -7,21 +7,18 @@ pub enum Error {
     InvalidConfiguration,
     /// A checked arithmetic or counter operation could not be represented.
     Overflow,
-    /// A windowed operation requires at least one sample.
+    /// A window or interval operation requires at least one sample.
     EmptyInput,
-    /// The supplied input exceeds a compile-time capacity.
+    /// The input or requested count exceeds available capacity.
     CapacityExceeded,
     /// A safe arithmetic plan exists, but exceeds the caller's declared precision loss.
     PrecisionBudgetExceeded,
-    /// A [`crate::view::SampleView`] did not honor its declared length.
+    /// A [`SampleView`](crate::view::SampleView) or [`BucketView`](crate::distribution::BucketView) violated its length or count contract.
     ViewContractViolation,
 }
 
 impl Error {
-    /// A short, stable, human-readable description of the variant.
-    ///
-    /// This is the text [`Display`](core::fmt::Display) writes. It is one fixed string per variant
-    /// and does not change between patch releases.
+    /// Fixed message written by [`Display`](core::fmt::Display), stable across patch releases.
     pub const fn description(self) -> &'static str {
         match self {
             Self::InvalidConfiguration => "invalid configuration",
@@ -34,7 +31,7 @@ impl Error {
     }
 }
 
-/// Writes [`Error::description`], with no allocation or formatting machinery beyond `write_str`.
+/// Writes [`Error::description`].
 ///
 /// ```
 /// assert_eq!(format!("{}", krabilorean::Error::Overflow), "arithmetic overflow");

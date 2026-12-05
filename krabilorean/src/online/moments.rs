@@ -1,4 +1,4 @@
-//! Constant-state cumulative raw moments, mean, and exact population variance.
+//! Online cumulative raw moments, mean, and exact population variance.
 
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
@@ -12,37 +12,20 @@ use crate::sample::{
 use crate::sealed::{SquareSumOps, SumOps};
 use crate::{Error, Quality};
 
-/// Widest counter, in bits, whose maximum count's square fits the `u64` variance denominator
-/// `N^2`.
 const MAX_VARIANCE_COUNTER_BITS: u32 = u64::BITS / 2;
 
-/// Returns whether a counter of `counter_bits` bits keeps the raw moment sums of `S` samples and
-/// the population variance's numerator and denominator inside their types.
-/// [`RunningMoments::new`] asserts this at compile time.
-///
-/// The sums require `counter_bits <= S::MAX_COUNTER_BITS`, and the `u64` denominator `N^2`
-/// requires `counter_bits <= 32`. The `u128` numerator is proven at 32 counter bits and needs
-/// fewer bits for a narrower counter. Every word therefore accepts `u8`, `u16`, and `u32`
-/// counters, and rejects `u64` counters and zero-bit counters.
+/// Returns whether `counter_bits` (`1..=32` for all [`MomentWord`]s) keeps `S`'s moment sums,
+/// `u128` variance numerator, and `u64` `N^2` denominator in range.
 pub const fn raw_moments_hold<S: MomentWord>(counter_bits: u32) -> bool {
     counter_bits >= 1
         && counter_bits <= S::MAX_COUNTER_BITS
         && counter_bits <= MAX_VARIANCE_COUNTER_BITS
 }
 
-/// Bits that hold the population-variance numerator `N * sum(x^2) - sum(x)^2` of
-/// `2^counter_bits - 1` words of `bits` bits, and both operands of its subtraction.
-///
-/// `N < 2^counter_bits` and `sum(x^2) < 2^square_sum_bits(bits, counter_bits)`, so
-/// `N * sum(x^2)` is below `2^(counter_bits + square_sum_bits(bits, counter_bits))`. `sum(x)^2`
-/// has the same bound `2^(2 * (sum_bits(bits, counter_bits) - 1))`. The numerator is non-negative
-/// and at most `N * sum(x^2)`.
 const fn variance_numerator_bits(bits: u32, counter_bits: u32) -> u32 {
     counter_bits + square_sum_bits(bits, counter_bits)
 }
 
-// The numerator is computed in `u128` at every width. At `i32` with the widest accepted counter
-// it needs 126 bits, the tightest implemented pair.
 const _: () = assert!(variance_numerator_bits(8, 32) == 2 * (sum_bits(8, 32) - 1));
 const _: () = assert!(variance_numerator_bits(16, 32) == 2 * (sum_bits(16, 32) - 1));
 const _: () = assert!(variance_numerator_bits(32, 32) == 2 * (sum_bits(32, 32) - 1));
@@ -50,19 +33,12 @@ const _: () = assert!(variance_numerator_bits(8, MAX_VARIANCE_COUNTER_BITS) <= u
 const _: () = assert!(variance_numerator_bits(16, MAX_VARIANCE_COUNTER_BITS) <= u128::BITS);
 const _: () = assert!(variance_numerator_bits(32, MAX_VARIANCE_COUNTER_BITS) <= u128::BITS);
 const _: () = assert!(variance_numerator_bits(32, 32) == 126);
-// A 34-bit word would not fit: the proof is not vacuous.
 const _: () = assert!(variance_numerator_bits(34, 32) > u128::BITS);
 
-/// Bits that hold the population-variance numerator of `2^counter_bits - 1` unsigned words of
-/// `bits` bits, and both operands of its subtraction:
-/// `N * sum(x^2) < 2^(counter_bits + unsigned_square_sum_bits(bits, counter_bits))` and
-/// `sum(x)^2 < 2^(2 * unsigned_sum_bits(bits, counter_bits))`.
 const fn unsigned_variance_numerator_bits(bits: u32, counter_bits: u32) -> u32 {
     counter_bits + unsigned_square_sum_bits(bits, counter_bits)
 }
 
-// `u32` with a `u32` counter needs all 128 bits of the `u128` numerator, the tightest unsigned
-// pair.
 const _: () = assert!(unsigned_variance_numerator_bits(8, 32) == 2 * unsigned_sum_bits(8, 32));
 const _: () = assert!(unsigned_variance_numerator_bits(16, 32) == 2 * unsigned_sum_bits(16, 32));
 const _: () = assert!(unsigned_variance_numerator_bits(32, 32) == 2 * unsigned_sum_bits(32, 32));
@@ -72,14 +48,7 @@ const _: () =
 const _: () = assert!(unsigned_variance_numerator_bits(32, 32) == u128::BITS);
 const _: () = assert!(unsigned_variance_numerator_bits(33, 32) > u128::BITS);
 
-/// Cumulative count, sum, and sum of squares.
-///
-/// `C` is the counter word and `S` is the sample word. The sum is [`MomentWord::Sum`] and the
-/// square sum [`MomentWord::SquareSum`], each proven to hold `C::MAX` samples when
-/// [`raw_moments_hold`] accepts `C`: `i64` and `u64` at `i8` and `i16`, `i64` and `u128` at
-/// `i32`, `u64` and `u64` at `u8` and `u16`, and `u64` and `u128` at `u32`. `mean` is the word's
-/// [`MomentWord::Mean`]: a [`SignedRatio`](crate::arithmetic::SignedRatio) for a signed word and
-/// an [`UnsignedRatio`](crate::arithmetic::UnsignedRatio) for an unsigned one.
+/// Non-empty cumulative count, sum, and sum of squares from [`RunningMoments`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RawMomentsSnapshot<C: CounterWord, S: MomentWord> {
     /// Accepted sample count.
@@ -103,21 +72,8 @@ const _: () = assert!(
             == core::mem::size_of::<RawMomentsSnapshot<u64, i16>>()
 );
 
-/// Cumulative raw moments with policy-controlled overflow.
-///
-/// `C` is the counter word of the sample count, and `O` rejects or saturates an update that `C`
-/// cannot count. `S` is the sample word. Its sum and square sum are the word's proven
-/// [`MomentWord::Sum`] and [`MomentWord::SquareSum`], so neither can overflow before the sample
-/// count does when [`raw_moments_hold`] accepts the counter (`u8`, `u16`, or `u32`). No word's
-/// sums hold a `u64` count, so [`RunningMoments::new`] rejects it at compile time:
-///
-/// ```compile_fail,E0080
-/// use krabilorean::online::RunningMoments;
-/// use krabilorean::policy::Checked;
-///
-/// // `u64::MAX` samples of `i16` overflow the `i64` sum.
-/// let _ = RunningMoments::<Checked, u64, i16>::new();
-/// ```
+/// Cumulative count, sum, and sum of squares over [`MomentWord`] `S` (`C` in `u8`, `u16`, `u32`;
+/// `u64` rejected at compile time so sums cannot overflow before `C::MAX`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RunningMoments<O, C, S: MomentWord> {
     samples: C,
@@ -127,7 +83,6 @@ pub struct RunningMoments<O, C, S: MomentWord> {
     policy: PhantomData<fn() -> O>,
 }
 
-/// Prospective raw-moment state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RawMomentsDelta<C, S: MomentWord> {
     samples: C,
@@ -137,9 +92,7 @@ pub(crate) struct RawMomentsDelta<C, S: MomentWord> {
 }
 
 impl<O, C: CounterWord, S: MomentWord> RunningMoments<O, C, S> {
-    /// Creates empty cumulative raw moments.
-    ///
-    /// Fails to compile when [`raw_moments_hold`] rejects the counter word for `S`.
+    /// Creates empty cumulative raw moments; fails to compile unless [`raw_moments_hold`] holds.
     pub const fn new() -> Self {
         const { assert!(raw_moments_hold::<S>(C::BITS)) };
         Self {
@@ -361,11 +314,7 @@ c0nst::c0nst! {
     }
 
     impl<C: CounterWord, S: MomentWord> RawMomentsSnapshot<C, S> {
-        /// Returns the cumulative mean as an exact ratio, or `None` unless the raw moments are
-        /// complete.
-        ///
-        /// Under [`Saturating`](crate::policy::Saturating) the count and the sum saturate
-        /// separately, so once either has, `sum / samples` is not the mean of the input.
+        /// Exact mean `sum / samples` when [`Quality::Complete`] and `samples <= u32::MAX`, else `None`.
         pub c0nst fn mean(self) -> Option<<S as MomentWord>::Mean>
         where
             C: [c0nst] CounterWord,
@@ -375,8 +324,6 @@ c0nst::c0nst! {
             if !self.quality.is_complete() {
                 return None;
             }
-            // Every accepted counter fits in `NonZeroU32`; a hand-built snapshot with a larger
-            // `u64` count has no exact 32-bit denominator ratio.
             let Some(samples) = C::non_zero_u32(self.samples) else {
                 return None;
             };
@@ -386,14 +333,8 @@ c0nst::c0nst! {
             ))
         }
 
-        /// Returns exact cumulative population variance when raw moments are complete and
-        /// consistent.
-        ///
-        /// The numerator is `N * sum(x^2) - sum(x)^2`, which fits `u128` at every width for
-        /// any state the family produces; the denominator is `N^2`, which fits `u64`. An
-        /// inconsistent hand-built snapshot whose terms don't fit returns `None`.
-        /// Saturated or approximate raw moments return `None` because the exact variance cannot be
-        /// recovered from non-exact sums.
+        /// Exact population variance `(N * sum(x^2) - sum(x)^2) / N^2` when [`Quality::Complete`]
+        /// and all terms fit (`samples <= u32::MAX` and `u128` numerator), else `None`.
         #[allow(clippy::question_mark)]
         pub c0nst fn population_variance(self) -> Option<UnsignedWideRatio>
         where
@@ -405,7 +346,6 @@ c0nst::c0nst! {
             if !self.quality.is_complete() {
                 return None;
             }
-            // `N^2` must fit the `u64` denominator, so the count must fit `u32`.
             let samples = match C::non_zero_u32(self.samples) {
                 Some(samples) => samples,
                 None => return None,
@@ -420,9 +360,6 @@ c0nst::c0nst! {
                 Some(value) => value,
                 None => return None,
             };
-            // `samples <= u32::MAX`, so `samples^2 < 2^64` is exact in `u64` and non-zero.
-            // Squaring in `u64` before `NonZeroU64::new` preserves the 32-bit upper bound so
-            // the multiplication needs no 64-bit overflow check.
             let samples = samples.get() as u64;
             let denominator = match NonZeroU64::new(samples * samples) {
                 Some(denominator) => denominator,

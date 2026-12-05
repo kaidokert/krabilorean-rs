@@ -5,12 +5,8 @@ use core::marker::PhantomData;
 use crate::Error;
 
 c0nst::c0nst! {
-    /// A stable indexed view of samples of type `S`.
-    ///
-    /// Implementations must return `Some` for every index smaller than [`Self::len`]. A consumer
-    /// reports [`Error::ViewContractViolation`] if an implementation breaks that contract.
-    ///
-    /// Slices, arrays, [`SubView`] and [`FunctionView`] are views of any `Copy` sample type.
+    /// Stable indexed view of `S` samples: [`Self::len`] and in-range [`Self::sample`] values must
+    /// stay constant, and `index < self.len()` must return `Some` (or [`Error::ViewContractViolation`]).
     pub c0nst trait SampleView<S> {
         /// Number of samples visible through the view.
         fn len(&self) -> usize;

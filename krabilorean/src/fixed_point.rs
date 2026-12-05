@@ -1,29 +1,7 @@
-//! Fixed-point sample words, and conversions of raw-unit results back into fixed-point values.
+//! Fixed-point sample words (`const_fixed` 8/16/32-bit) and raw-unit result conversions.
 //!
-//! `const_fixed`'s signed [`FixedI8<Frac>`](const_fixed::FixedI8),
-//! [`FixedI16<Frac>`](const_fixed::FixedI16), [`FixedI32<Frac>`](const_fixed::FixedI32) and
-//! unsigned [`FixedU8<Frac>`](const_fixed::FixedU8), [`FixedU16<Frac>`](const_fixed::FixedU16),
-//! [`FixedU32<Frac>`](const_fixed::FixedU32) implement [`SampleValue`](crate::sample::SampleValue),
-//! [`SampleWord`], [`MomentWord`], and [`HistogramWord`](crate::sample::HistogramWord). Every
-//! online family that accepts an integer sample word accepts these fixed-point types and computes
-//! on their raw two's-complement or unsigned bits, so state layout, accumulators, overflow proofs,
-//! and execution cost match the underlying integer word. Each raw bit represents `2^-Frac` sample
-//! units:
-//!
-//! - **Values typed as the word** are in sample units as they stand: extrema, thresholds,
-//!   histogram bounds, power-of-two cell bounds, and a successive-difference snapshot's first and
-//!   last samples. A threshold of `I16F16::from_num(12.5)` (a `FixedI32<U16>`) is 12.5 sample
-//!   units.
-//! - **Values computed from raw bits** are in raw units. A raw-moments mean is a ratio of raw sum
-//!   over sample count ([`SignedRatio`](crate::arithmetic::SignedRatio) for signed words,
-//!   [`UnsignedRatio`] for unsigned words), and a population variance is a ratio in squared raw
-//!   units (`2 * Frac` fractional bits). An [`EwMeanSnapshot`] or [`EwVarianceSnapshot`] records
-//!   its configured Q-format bits plus `Frac` in `fractional_bits`.
-//!
-//! The functions in this module convert raw-unit results back into fixed-point values with an
-//! explicit rounding rule. A mean returns the word type itself; a non-negative magnitude (such as
-//! a standard deviation or mean absolute successive difference) returns the same-width unsigned
-//! fixed-point type with the same fractional bits, [`FixedPointWord::Magnitude`].
+//! Statistics operate on raw bits (`1` LSB = `2^-Frac` units), leaving moment ratios in raw (or
+//! squared-raw) units and adding `Frac` to EW `fractional_bits`; these helpers round them back.
 //!
 //! ```
 //! use const_fixed::types::I16F16;
@@ -89,17 +67,11 @@ mod sealed {
 }
 
 c0nst::c0nst! {
-    /// A fixed-point sample word, with the unsigned type its magnitudes convert to.
-    ///
-    /// Implemented by the signed words `FixedI8<Frac>`, `FixedI16<Frac>`, `FixedI32<Frac>`, whose
-    /// mean is a [`SignedRatio`](crate::arithmetic::SignedRatio), and the unsigned words
-    /// `FixedU8<Frac>`, `FixedU16<Frac>`, `FixedU32<Frac>`, whose mean is an [`UnsignedRatio`].
-    /// The trait is sealed through [`SampleWord`].
+    /// Sealed trait for fixed-point sample words, pairing each word with its unsigned [`Self::Magnitude`].
     pub c0nst trait FixedPointWord:
         [c0nst] SampleWord + [c0nst] MomentWord<Mean: sealed::MeanRatio>
     {
-        /// Same-width unsigned fixed-point type with the same fractional bits: `FixedU8<Frac>`,
-        /// `FixedU16<Frac>`, or `FixedU32<Frac>`. An unsigned word is its own magnitude type.
+        /// Same-width unsigned fixed-point type with the same fractional bits.
         type Magnitude: Copy + Ord + core::fmt::Debug;
 
         /// The magnitude whose raw bits are `bits`, or `None` if they do not fit.
@@ -174,18 +146,8 @@ c0nst::c0nst! {
         }
     }
 
-    /// Converts an exact raw-moments mean of a fixed-point word to the nearest representable
-    /// value, ties away from zero.
-    ///
-    /// `mean` is [`RawMomentsSnapshot::mean`](crate::online::RawMomentsSnapshot::mean): raw sum
-    /// over sample count, a [`SignedRatio`](crate::arithmetic::SignedRatio) for a signed word and
-    /// an [`UnsignedRatio`] for an unsigned one. The mean of words lies between their extremes, so
-    /// it always fits the word.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Overflow`] when the rounded raw value of a hand-built ratio does not fit
-    /// the word. Neither ratio type can hold a zero denominator.
+    /// Rounds a raw-unit mean ratio (such as [`RawMomentsSnapshot::mean`](crate::online::RawMomentsSnapshot::mean))
+    /// to the nearest `S` (ties away from zero), or [`Error::Overflow`] if a hand-built ratio rounds outside `S`.
     pub c0nst fn mean_nearest<S: [c0nst] FixedPointWord>(mean: S::Mean) -> Result<S, Error>
     where
         S::Mean: [c0nst] sealed::MeanRatio,
@@ -194,13 +156,9 @@ c0nst::c0nst! {
         signed_word(negative, divide_nearest_ties_away(magnitude, denominator))
     }
 
-    /// Converts an exact non-negative ratio in raw units, such as
-    /// [`SuccessiveDifferenceSnapshot::mean_absolute`](crate::online::SuccessiveDifferenceSnapshot::mean_absolute),
-    /// to the nearest representable magnitude, ties away from zero.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Overflow`] when the result does not fit the magnitude type.
+    /// Rounds a raw-unit non-negative ratio (such as
+    /// [`SuccessiveDifferenceSnapshot::mean_absolute`](crate::online::SuccessiveDifferenceSnapshot::mean_absolute))
+    /// to the nearest `S::Magnitude` (ties away from zero), or [`Error::Overflow`] if out of range.
     pub c0nst fn magnitude_nearest<S: [c0nst] FixedPointWord>(
         ratio: UnsignedRatio,
     ) -> Result<S::Magnitude, Error> {
@@ -211,18 +169,9 @@ c0nst::c0nst! {
         }
     }
 
-    /// Computes the population standard deviation `floor(sqrt(variance))` of a raw-unit population
-    /// variance, such as
-    /// [`RawMomentsSnapshot::population_variance`](crate::online::RawMomentsSnapshot::population_variance).
-    ///
-    /// Rounded down: `floor(sqrt(n / d)) = isqrt(floor(n / d))` for non-negative `n` and positive
-    /// `d`, so the result is exact to the last raw bit, never above the true value. The standard
-    /// deviation of words is at most half their span, so it fits the magnitude type.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Overflow`] for a hand-built ratio whose root does not fit the magnitude
-    /// type.
+    /// Computes `floor(sqrt(variance))` in `S::Magnitude` from a raw-unit variance ratio (such as
+    /// [`RawMomentsSnapshot::population_variance`](crate::online::RawMomentsSnapshot::population_variance)),
+    /// or [`Error::Overflow`] if the floored root exceeds `S::Magnitude`.
     pub c0nst fn standard_deviation_floor<
         S: [c0nst] FixedPointWord,
         N: [c0nst] crate::sealed::SquareSumOps,
@@ -231,7 +180,6 @@ c0nst::c0nst! {
     ) -> Result<S::Magnitude, Error> {
         let (whole, _) =
             divide_u128(variance.numerator.to_u128(), widen_divisor(variance.denominator));
-        // `whole <= u128::MAX`, so its root is at most `u64::MAX`.
         let raw = isqrt(whole) as u64;
         match S::magnitude_from_bits(raw) {
             Some(magnitude) => Ok(magnitude),
@@ -239,16 +187,9 @@ c0nst::c0nst! {
         }
     }
 
-    /// Converts an [`EwMean`](crate::online::EwMean) snapshot's mean to the nearest representable
-    /// value, ties away from zero.
-    ///
-    /// The snapshot's `fractional_bits` include the word's own, so the mean in raw units has
-    /// `fractional_bits - S::FRACTIONAL_BITS` extra fractional bits that are rounded off.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidConfiguration`] when `snapshot.fractional_bits < S::FRACTIONAL_BITS`,
-    /// and [`Error::Overflow`] when the rounded mean does not fit `S`.
+    /// Rounds an [`EwMeanSnapshot`] to the nearest `S` (ties away from zero); returns
+    /// [`Error::InvalidConfiguration`] if `snapshot.fractional_bits < S::FRACTIONAL_BITS` or
+    /// [`Error::Overflow`] if out of range.
     #[allow(clippy::question_mark)]
     pub c0nst fn ew_mean_nearest<C: CounterWord, S: [c0nst] FixedPointWord>(
         snapshot: &EwMeanSnapshot<C>,
@@ -261,8 +202,6 @@ c0nst::c0nst! {
         let magnitude = if let Some(shift) = BitIndex::<u64>::new(shift) {
             mean.shr_round(shift)
         } else if shift == u64::BITS {
-            // `mean < 2^64 = 2^shift`: the quotient is below one, and rounds up only at one half
-            // or above, which requires `mean >= 2^63`.
             (mean >= (1_u64 << 63)) as u64
         } else {
             0
@@ -270,17 +209,9 @@ c0nst::c0nst! {
         signed_word(snapshot.mean_q < 0, magnitude)
     }
 
-    /// Computes an [`EwVariance`](crate::online::EwVariance) snapshot's standard deviation,
-    /// rounded down.
-    ///
-    /// The variance has twice the snapshot's `fractional_bits`, so
-    /// `floor(sqrt(variance_q) / 2^shift) = isqrt(variance_q) >> shift`, where `shift` is
-    /// `snapshot.fractional_bits - S::FRACTIONAL_BITS`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::InvalidConfiguration`] when `snapshot.fractional_bits < S::FRACTIONAL_BITS`,
-    /// and [`Error::Overflow`] when the result does not fit the magnitude type.
+    /// Computes `floor(sqrt(variance))` of an [`EwVarianceSnapshot`] in `S::Magnitude`; returns
+    /// [`Error::InvalidConfiguration`] if `snapshot.fractional_bits < S::FRACTIONAL_BITS` or
+    /// [`Error::Overflow`] if out of range.
     #[allow(clippy::question_mark)]
     pub c0nst fn ew_standard_deviation_floor<C: CounterWord, S: [c0nst] FixedPointWord>(
         snapshot: &EwVarianceSnapshot<C>,

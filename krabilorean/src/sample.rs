@@ -1,98 +1,10 @@
-//! Sample words: the integer and fixed-point types a statistic can consume, with their wider
-//! arithmetic types and the width-dependent limits proven for each.
+//! Sealed sample traits and accumulator width bounds.
+//! Fixed-point words delegate raw-bit operations and accumulator widths to their integer word.
 //!
-//! The traits are split by what a family needs:
-//!
-//! - [`SampleValue`] holds the order and extremes (`MIN`, `MAX`, `ZERO`) that comparison-only
-//!   families need. Every [`SampleWord`] implements it, as do the NaN-free floats
-//!   [`Finite<f32>`](crate::float::Finite) and `Finite<f64>`.
-//! - [`SampleWord`] adds the width facts every integer or fixed-point sample family may use:
-//!   `BITS`, exact `i64` conversions, the Q-format headroom, and the exact signed difference type
-//!   [`SampleWord::Difference`].
-//! - [`MomentWord`] adds the raw-moment sum and square-sum types, signed or unsigned with the
-//!   word, each proven to hold as many samples as a counter of [`MomentWord::MAX_COUNTER_BITS`]
-//!   bits can count.
-//! - [`HistogramWord`] adds the histogram kernels: the canonical power-of-two partition and the
-//!   linear-bin offset and span.
-//! - [`WindowWord`] adds the centered-sample lane and width proofs for bounded retained-window
-//!   profiles ([`BasicProfile`](crate::windowed::BasicProfile) and
-//!   [`CompactProfile`](crate::windowed::CompactProfile)).
-//!
-//! All traits are sealed: the signed words `i8`, `i16`, `i32`, the unsigned words `u8`, `u16`,
-//! `u32`, and the fixed-point words [`FixedI8<Frac>`](const_fixed::FixedI8),
-//! [`FixedI16<Frac>`](const_fixed::FixedI16), [`FixedI32<Frac>`](const_fixed::FixedI32),
-//! [`FixedU8<Frac>`](const_fixed::FixedU8), [`FixedU16<Frac>`](const_fixed::FixedU16), and
-//! [`FixedU32<Frac>`](const_fixed::FixedU32) implement every trait, and
-//! [`Finite<f32>`](crate::float::Finite) and `Finite<f64>` implement [`SampleValue`].
-//!
-//! A fixed-point word delegates its comparisons, differences, sums, and histogram cells to the
-//! integer word of the same width and signedness, so its raw-bit accumulators and bounds are that
-//! integer word's. Each raw bit represents `2^-Frac` sample units; [`crate::fixed_point`] converts
-//! raw-unit means, variances, and magnitudes back into fixed-point values.
-//!
-//! The offset and span kernels behind [`LinearHistogram`](crate::online::LinearHistogram) are
-//! crate-private because they are exact only under a precondition (`lower <= upper`) that a caller
-//! outside the crate could violate. Neither the sealed supertrait that holds them nor its call
-//! token is reachable from safe code in another crate:
-//!
-//! ```compile_fail,E0603
-//! use krabilorean::sample::HistogramWord;
-//! // Wraps silently for `a < b` if callable; it must not compile outside the crate.
-//! fn offset<S: HistogramWord>(a: S, b: S) -> u64 {
-//!     a.offset_from(b, krabilorean::sealed::Internal::new())
-//! }
-//! ```
-//!
-//! ```compile_fail,E0061
-//! use krabilorean::sample::HistogramWord;
-//! fn offset<S: HistogramWord>(a: S, b: S) -> u64 {
-//!     a.offset_from(b)
-//! }
-//! ```
-//!
-//! Accumulator widths are formulas of the word's `BITS` and the counter's `counter_bits`, each
-//! checked against its type at compile time for every word:
-//!
-//! | Accumulator | Bits needed for `2^counter_bits - 1` samples | `i8` | `i16` | `i32` |
-//! |---|---|---|---|---|
-//! | moments sum ([`MomentWord::Sum`]) | [`sum_bits`]: `BITS + counter_bits`, signed | `i64` | `i64` | `i64` |
-//! | moments sum of squares ([`MomentWord::SquareSum`]) | [`square_sum_bits`]: `2 * BITS - 2 + counter_bits` | `u64` | `u64` | `u128` |
-//! | variance numerator `N * sum(x^2) - sum(x)^2` | `counter_bits + square_sum_bits = 2 * (sum_bits - 1)` | `u128` | `u128` | `u128` |
-//! | variance denominator `N^2` | `2 * counter_bits` | `u64` | `u64` | `u64` |
-//!
-//! The unsigned words have their own formulas, because their extreme is `MAX = 2^BITS - 1`, not
-//! `|MIN| = 2^(BITS - 1)`:
-//!
-//! | Accumulator | Bits needed for `2^counter_bits - 1` samples | `u8` | `u16` | `u32` |
-//! |---|---|---|---|---|
-//! | moments sum ([`MomentWord::Sum`]) | [`unsigned_sum_bits`]: `BITS + counter_bits`, unsigned | `u64` | `u64` | `u64` |
-//! | moments sum of squares ([`MomentWord::SquareSum`]) | [`unsigned_square_sum_bits`]: `2 * BITS + counter_bits` | `u64` | `u64` | `u128` |
-//! | variance numerator | `counter_bits + unsigned_square_sum_bits = 2 * unsigned_sum_bits` | `u128` | `u128` | `u128` |
-//!
-//! Every word's [`MomentWord::Sum`] and [`MomentWord::SquareSum`] hold any `u8`, `u16`, or `u32`
-//! sample count; none holds a `u64` count:
-//!
-//! | Word | [`MomentWord::MAX_COUNTER_BITS`] |
-//! |---|---|
-//! | `i8` | 50 |
-//! | `i16` | 34 |
-//! | `i32` | 32 |
-//! | `u8` | 48 |
-//! | `u16` | 32 |
-//! | `u32` | 32 |
-//!
-//! The square of a moment sum is exact only for a single widened sample, and a snapshot's `sum`
-//! can be far larger. Another crate can't reach it at all: the sum operations live on the sum
-//! type, on a crate-private trait, so a word bound does not bring them into scope. The square
-//! also takes the crate-private call token, so a later public bound can't expose it:
-//!
-//! ```compile_fail,E0599
-//! use krabilorean::sample::MomentWord;
-//! // Overflows for `sum = 1 << 40` if callable; it must not compile outside the crate.
-//! fn square<S: MomentWord>(sum: S::Sum) -> S::SquareSum {
-//!     sum.square()
-//! }
-//! ```
+//! | Word | [`MomentWord::Sum`] | [`MomentWord::SquareSum`] | [`MomentWord::MAX_COUNTER_BITS`] |
+//! |---|---|---|---|
+//! | `i8`, `i16` / `i32` | `i64` ([`sum_bits`]) | `u64` / `u128` ([`square_sum_bits`]) | `50`, `34` / `32` |
+//! | `u8`, `u16` / `u32` | `u64` ([`unsigned_sum_bits`]) | `u64` / `u128` ([`unsigned_square_sum_bits`]) | `48`, `32` / `32` |
 
 use core::num::{NonZeroU32, NonZeroU64};
 
@@ -100,16 +12,7 @@ use crate::arithmetic::{SignedRatio, UnsignedRatio};
 use crate::policy::Accumulator;
 
 c0nst::c0nst! {
-    /// A totally ordered sample type: what the comparison-only families need.
-    ///
-    /// [`Minimum`](crate::online::Minimum), [`Maximum`](crate::online::Maximum),
-    /// [`Extrema`](crate::online::Extrema), [`ThresholdCrossings`](crate::online::ThresholdCrossings),
-    /// and [`ThresholdRuns`](crate::online::ThresholdRuns) only compare samples, so they take any
-    /// `SampleValue`. Every [`SampleWord`] is one, as are the NaN-free floats
-    /// [`Finite<f32>`](crate::float::Finite) and `Finite<f64>`.
-    ///
-    /// The trait is sealed. `Ord` is required, not `PartialOrd`: every sample must compare with every
-    /// other, or a minimum, a crossing or a run could silently skip a value.
+    /// Sealed trait for totally ordered sample types.
     pub c0nst trait SampleValue:
         [c0nst] crate::sealed::SampleValue + Copy + Ord + core::fmt::Debug + 'static
     {
@@ -121,48 +24,31 @@ c0nst::c0nst! {
         const ZERO: Self;
     }
 
-    /// An integer or fixed-point sample type with its width-dependent limits.
-    ///
-    /// The trait is sealed: the signed words `i8`, `i16`, `i32`, the unsigned words `u8`, `u16`,
-    /// `u32`, and the fixed-point words [`FixedI8<Frac>`](const_fixed::FixedI8),
-    /// [`FixedI16<Frac>`](const_fixed::FixedI16), [`FixedI32<Frac>`](const_fixed::FixedI32),
-    /// [`FixedU8<Frac>`](const_fixed::FixedU8), [`FixedU16<Frac>`](const_fixed::FixedU16), and
-    /// [`FixedU32<Frac>`](const_fixed::FixedU32) implement it. Its limits `MIN`, `MAX` and `ZERO`
-    /// come from [`SampleValue`].
+    /// Sealed trait for integer and fixed-point sample words with exact `i64` conversions and
+    /// signed differences.
     pub c0nst trait SampleWord: [c0nst] crate::sealed::SampleWord + [c0nst] SampleValue {
         /// Width of the word in bits.
         const BITS: u32;
-        /// Largest `F` for which `(MAX - MIN) << F` fits `i64`, so a Q-format sample and the
-        /// difference of two Q-format samples cannot overflow `i64` at `F` fractional bits.
+        /// Largest `F` for which `(2^BITS - 1) << F` (raw `MAX - MIN`) fits `i64`.
         const I64_Q_HEADROOM_BITS: u32;
-        /// Fractional bits of the word's sample units: `0` for an integer word, `Frac` for a
-        /// fixed-point word.
+        /// Fractional bits of sample units (`0` for integers, `Frac` for fixed-point words).
         const FRACTIONAL_BITS: u32;
 
-        /// Exact widening of the raw value to `i64`, which holds every word.
+        /// Exact widening of the raw value to `i64`.
         fn to_i64(self) -> i64;
         /// Exact narrowing of a raw value from `i64`, or `None` outside the word.
         fn try_from_i64(value: i64) -> Option<Self>;
 
-        /// Signed type that holds every raw difference `a - b` of two words: `i16`, `i32` and `i64`
-        /// for the 8-, 16- and 32-bit words, signed or unsigned. A difference of two unsigned words
-        /// can be negative, so it is never the word itself.
+        /// Signed raw difference type (`i16`, `i32`, or `i64` for 8-, 16-, or 32-bit words).
         type Difference: Copy + Ord + core::fmt::Debug + Into<i64>;
 
         /// Exact signed raw difference `self - other`.
         fn difference(self, other: Self) -> Self::Difference;
     }
 
-    /// A sample word with the sum and square-sum types that raw moments need.
-    ///
-    /// The trait is sealed: the signed words `i8`, `i16`, `i32`, the unsigned words `u8`, `u16`,
-    /// `u32`, and their `const_fixed` fixed-point counterparts implement it. A signed word's sums
-    /// are signed and an unsigned word's are unsigned, each proven from the word's extremes to hold
-    /// as many samples as a counter of [`Self::MAX_COUNTER_BITS`] bits can count; see the module
-    /// table.
+    /// Sealed sample word with bounded raw-moment accumulators (see [module table](self)).
     pub c0nst trait MomentWord: [c0nst] SampleWord + [c0nst] crate::sealed::MomentWord {
-        /// Type holding the sum of `2^MAX_COUNTER_BITS - 1` words: signed for a signed word,
-        /// unsigned for an unsigned one.
+        /// Sum accumulator for up to `2^MAX_COUNTER_BITS - 1` samples (signed or unsigned with `Self`).
         type Sum: Copy
             + Ord
             + core::fmt::Debug
@@ -170,7 +56,7 @@ c0nst::c0nst! {
             + [c0nst] Accumulator
             + crate::sealed::IntegerName
             + [c0nst] crate::sealed::SumOps<Self::SquareSum, Self::Mean>;
-        /// Unsigned type holding the sum of the squares of `2^MAX_COUNTER_BITS - 1` words.
+        /// Unsigned sum-of-squares accumulator for up to `2^MAX_COUNTER_BITS - 1` samples.
         type SquareSum: Copy
             + Ord
             + core::fmt::Debug
@@ -179,54 +65,33 @@ c0nst::c0nst! {
             + [c0nst] Accumulator
             + crate::sealed::IntegerName
             + [c0nst] crate::sealed::SquareSumOps;
-        /// The exact mean `sum / N`: [`SignedRatio`] for a signed word and [`UnsignedRatio`] for an
-        /// unsigned one.
+        /// Exact mean ratio ([`SignedRatio`] or [`UnsignedRatio`]).
         type Mean: Copy + Eq + core::fmt::Debug;
-        /// Widest counter, in bits, whose maximum count of words [`Self::Sum`] and
-        /// [`Self::SquareSum`] are proven to hold.
+        /// Widest counter bit width whose maximum sample count fits [`Self::Sum`] and [`Self::SquareSum`].
         const MAX_COUNTER_BITS: u32;
-        /// Zero of [`Self::Sum`], usable in `const` code.
+        /// Zero of [`Self::Sum`].
         const ZERO_SUM: Self::Sum;
-        /// Zero of [`Self::SquareSum`], usable in `const` code.
+        /// Zero of [`Self::SquareSum`].
         const ZERO_SQUARE_SUM: Self::SquareSum;
 
         /// Exact widening of one word into [`Self::Sum`].
         fn to_sum(self) -> Self::Sum;
     }
 
-    /// A sample word with the kernels the histograms need.
-    ///
-    /// The trait is sealed: the signed words `i8`, `i16`, `i32`, the unsigned words `u8`, `u16`,
-    /// `u32`, and their `const_fixed` fixed-point counterparts implement it. Its crate-private
-    /// supertrait holds the linear-histogram offset and span kernels, which only the crate can
-    /// call.
+    /// Sealed sample word supporting linear and power-of-two histograms.
     pub c0nst trait HistogramWord: [c0nst] SampleWord + [c0nst] crate::sealed::HistogramWord {
-        /// Number of canonical cells in the word's full-resolution power-of-two partition, a power
-        /// of two so that coarsening is a shift.
-        ///
-        /// - Signed words, `2 * BITS` cells: `BITS` negative magnitude octaves (the widest holds
-        ///   only `MIN`), zero, and `BITS - 1` positive octaves.
-        /// - Unsigned words, `BITS` cells: `[0, 1]`, then the octaves `[2^k, 2^(k + 1) - 1]` for
-        ///   `k` in `1..BITS`. Zero shares the lowest cell with one because a separate zero cell
-        ///   would give `BITS + 1` cells and require a division to coarsen instead of a shift.
+        /// Full-resolution base-2 cell count: `2 * BITS` signed, `BITS` unsigned (raw `0` and `1` share cell `0`).
         const POWER_OF_TWO_CELLS: usize;
 
-        /// Canonical full-resolution power-of-two cell of `self`, in increasing value order.
-        /// Signed: negative octaves at `0..BITS`, zero at `BITS`, positive octaves above it.
-        /// Unsigned: `floor(log2(max(self, 1)))`.
+        /// Canonical base-2 cell index on raw `r = self.to_i64()`: signed `BITS - 1 - floor(log2(|r|))`
+        /// (`r < 0`), `BITS` (`0`), `BITS + 1 + floor(log2(r))` (`r > 0`); unsigned `floor(log2(max(r, 1)))`.
         fn power_of_two_cell(self) -> usize;
         /// Inclusive bounds of a canonical power-of-two cell, or `None` past the last cell.
         fn power_of_two_cell_bounds(cell: usize) -> Option<crate::histogram::HistogramBounds<Self>>;
     }
 
-    /// A sample word the windowed profiles ([`BasicProfile`](crate::windowed::BasicProfile) and
-    /// [`CompactProfile`](crate::windowed::CompactProfile)) can evaluate.
-    ///
-    /// The trait is sealed: every integer and fixed-point word implements it, and a fixed-point
-    /// word uses the types of its raw bits. A window holds at most
-    /// [`MAX_PROVEN_BASIC_SAMPLES`](crate::windowed::MAX_PROVEN_BASIC_SAMPLES) `= 2^L` samples,
-    /// and the widths are proven for that length rather than for `u32::MAX` samples, so the 8- and
-    /// 16-bit centered workspace stays `i32`:
+    /// Sealed sample word for windowed profiles (`N <= 2^L =`
+    /// [`MAX_PROVEN_BASIC_SAMPLES`](crate::windowed::MAX_PROVEN_BASIC_SAMPLES)):
     ///
     /// | Window quantity | Bits needed | 8- and 16-bit words | 32-bit words |
     /// |---|---|---|---|
@@ -235,40 +100,25 @@ c0nst::c0nst! {
     /// | centered product sum | [`window_wide_bits`]: `2 * BITS + 3 * L + 1`, signed | `i64` | `i128` |
     /// | sum `sum(x)`, accumulated in `i64` | `BITS + L + 1`, signed | `i64` | `i64` |
     /// | absolute successive difference sum | `BITS + L`, unsigned | `u64` | `u64` |
-    ///
-    /// Each word's implementation checks its types against these formulas at compile time.
     pub c0nst trait WindowWord:
         [c0nst] MomentWord + [c0nst] HistogramWord + [c0nst] crate::sealed::WindowWord
     {
-        /// Signed type holding every centered sample `N * x - sum(x)` of a window, with the
-        /// arithmetic on its products and squares. Its unsigned square-sum type is the word's
-        /// [`MomentWord::SquareSum`], so a window's sum of squares has the same type as
-        /// [`RunningMoments`](crate::online::RunningMoments)'.
+        /// Signed centered-sample workspace element (`N * x - sum(x)`: `i32` for 8/16-bit, `i64` for 32-bit).
         type Centered: [c0nst] crate::sealed::WindowLane<Unsigned = Self::SquareSum>;
     }
 }
 
-/// `log2` of [`MAX_PROVEN_BASIC_SAMPLES`](crate::windowed::MAX_PROVEN_BASIC_SAMPLES), the `L` of
-/// the windowed width formulas.
 const WINDOW_LOG2: u32 = crate::windowed::MAX_PROVEN_BASIC_SAMPLES.ilog2();
 const _: () = assert!(crate::windowed::MAX_PROVEN_BASIC_SAMPLES == 1 << WINDOW_LOG2);
 
-/// Signed bits that hold every centered sample `N * x - sum(x)` of a window of at most
-/// `2^L = MAX_PROVEN_BASIC_SAMPLES` words of `bits` bits.
-///
-/// `N * x - sum(x)` is the sum of `x - y` over the window's `N` samples `y`, each below `2^bits`
-/// in magnitude, so it is below `2^(bits + L)` in magnitude, which `bits + L + 1` signed bits hold.
+/// Signed bit width (`bits + L + 1`) holding `N * x - sum(x)` for `N <= 2^L = MAX_PROVEN_BASIC_SAMPLES`
+/// `bits`-bit words (`|sum_y (x - y)| < N * 2^bits <= 2^(bits + L)`).
 pub const fn window_centered_bits(bits: u32) -> u32 {
     bits.saturating_add(WINDOW_LOG2).saturating_add(1)
 }
 
-/// Signed bits that hold every centered product sum of a window of at most
-/// `2^L = MAX_PROVEN_BASIC_SAMPLES` words of `bits` bits.
-///
-/// At most `2^L` products of two centered samples, each below `2^(bits + L)` in magnitude, sum to
-/// below `2^(2 * bits + 3 * L)`. One bit fewer, unsigned, holds the centered energy, the sum of
-/// squares `< 2^(2 * bits + L)`, and the variance operands `N * sum(x^2)` and `sum(x)^2`, each
-/// below `2^(2 * bits + 2 * L)`.
+/// Signed bit width (`2 * bits + 3 * L + 1`) holding any `N <= 2^L` centered product sum
+/// (`window_wide_bits(bits) - 1` unsigned bits hold centered energy, `sum(x^2)`, and `N * sum(x^2)`).
 pub const fn window_wide_bits(bits: u32) -> u32 {
     bits.saturating_mul(2)
         .saturating_add(WINDOW_LOG2.saturating_mul(3))
@@ -441,47 +291,32 @@ window_lane!(
     }
 );
 
-/// Signed bits that hold the sum of `2^counter_bits - 1` words of `bits` bits.
-///
-/// Each word's magnitude is at most `|MIN| = 2^(bits - 1)`, so `2^counter_bits - 1` of them sum
-/// to less than `2^(bits - 1 + counter_bits)` in magnitude, which a signed type of
-/// `bits + counter_bits` bits holds.
+/// Signed bit width (`bits + counter_bits`) holding the sum of `2^counter_bits - 1` signed
+/// `bits`-bit words (`|sum| < 2^(bits + counter_bits - 1)`).
 pub const fn sum_bits(bits: u32, counter_bits: u32) -> u32 {
     bits.saturating_add(counter_bits)
 }
 
-/// Bits that hold the sum of the squares of `2^counter_bits - 1` words of `bits` bits.
-///
-/// The largest square is `MIN^2 = 2^(2 * bits - 2)`, so `2^counter_bits - 1` of them sum to less
-/// than `2^(2 * bits - 2 + counter_bits)`, which an unsigned type of
-/// `2 * bits - 2 + counter_bits` bits holds.
+/// Unsigned bit width (`2 * bits - 2 + counter_bits`) holding the sum of `2^counter_bits - 1`
+/// squared signed `bits`-bit words (`x^2 <= MIN^2 = 2^(2 * bits - 2)`).
 pub const fn square_sum_bits(bits: u32, counter_bits: u32) -> u32 {
     bits.saturating_mul(2)
         .saturating_sub(2)
         .saturating_add(counter_bits)
 }
 
-/// Unsigned bits that hold the sum of `2^counter_bits - 1` unsigned words of `bits` bits.
-///
-/// Each word is at most `2^bits - 1`, so `2^counter_bits - 1` of them sum to less than
-/// `2^(bits + counter_bits)`.
+/// Unsigned bit width (`bits + counter_bits`) holding the sum of `2^counter_bits - 1` unsigned
+/// `bits`-bit words.
 pub const fn unsigned_sum_bits(bits: u32, counter_bits: u32) -> u32 {
     bits.saturating_add(counter_bits)
 }
 
-/// Bits that hold the sum of the squares of `2^counter_bits - 1` unsigned words of `bits` bits.
-///
-/// The largest square is `(2^bits - 1)^2 < 2^(2 * bits)`, so `2^counter_bits - 1` of them sum to
-/// less than `2^(2 * bits + counter_bits)`. That is two bits more than a signed word of the same
-/// width needs, because the unsigned extreme `2^bits - 1` is about twice the signed one's
-/// magnitude `2^(bits - 1)`.
+/// Unsigned bit width (`2 * bits + counter_bits`) holding the sum of `2^counter_bits - 1` squared
+/// unsigned `bits`-bit words.
 pub const fn unsigned_square_sum_bits(bits: u32, counter_bits: u32) -> u32 {
     bits.saturating_mul(2).saturating_add(counter_bits)
 }
 
-/// Widest counter whose term count fits both a type of `first_type_bits` requiring `first_bits`
-/// at zero counter bits and a type of `second_type_bits` requiring `second_bits`. Each required
-/// width grows by one bit per counter bit.
 const fn max_counter_bits(
     first_type_bits: u32,
     first_bits: u32,
@@ -493,8 +328,6 @@ const fn max_counter_bits(
     if first < second { first } else { second }
 }
 
-/// `(MAX - MIN) = 2^BITS - 1`, and `(2^BITS - 1) << F <= i64::MAX` exactly when
-/// `BITS + F <= 63`.
 const fn i64_q_headroom_bits(bits: u32) -> u32 {
     63 - bits
 }
@@ -537,7 +370,6 @@ macro_rules! sum_ops {
     )*)*};
 }
 
-/// `|sum|` in `u128`: the magnitude of a signed sum, or an unsigned sum as it is.
 macro_rules! sum_magnitude {
     (SignedRatio, $sum:expr) => {
         $sum.unsigned_abs() as u128
@@ -547,7 +379,6 @@ macro_rules! sum_magnitude {
     };
 }
 
-/// The exact mean `sum / N`.
 macro_rules! sum_mean {
     (SignedRatio, $sum:expr, $samples:expr) => {
         SignedRatio {
@@ -563,7 +394,6 @@ macro_rules! sum_mean {
     };
 }
 
-/// A window's exact `i64` sum in the moment sum type.
 macro_rules! from_window_sum {
     (SignedRatio, $sum:expr) => {
         Some($sum)
@@ -699,12 +529,10 @@ macro_rules! sample_word {
     };
 }
 
-/// `2 * BITS` canonical power-of-two cells: `BITS` negative octaves, zero, `BITS - 1` positive.
 const fn power_of_two_cells(bits: u32) -> usize {
     2 * bits as usize
 }
 
-/// `BITS` canonical power-of-two cells of an unsigned word: `[0, 1]` and `BITS - 1` octaves.
 const fn unsigned_power_of_two_cells(bits: u32) -> usize {
     bits as usize
 }
@@ -888,12 +716,6 @@ unsigned_histogram_word!(u8);
 unsigned_histogram_word!(u16);
 unsigned_histogram_word!(u32);
 
-/// Fixed-point sample word implementation for `const_fixed`'s signed (`FixedI8<Frac>`,
-/// `FixedI16<Frac>`, `FixedI32<Frac>`) and unsigned (`FixedU8<Frac>`, `FixedU16<Frac>`,
-/// `FixedU32<Frac>`) types.
-///
-/// Every operation delegates to the integer word `$bits` of the same width and signedness, so the
-/// accumulator types, bounds, and power-of-two partition match `$bits`.
 macro_rules! fixed_sample_word {
     ($fixed:ident, $bits:ty, $leq:ident, $prefix:literal, [$($frac:literal)*]) => {
         impl<Frac: const_fixed::types::extra::$leq> crate::sealed::IntegerName

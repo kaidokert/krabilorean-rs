@@ -6,10 +6,7 @@ use const_num_traits::{BitIndex, BitIndexOps, Positive};
 
 use crate::Error;
 
-/// An exact signed ratio. No implicit division or rounding is performed.
-///
-/// The numerator is `i64` by default; a statistic that needs more headroom uses a wider integer
-/// type.
+/// Exact signed `numerator / denominator` ratio.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SignedRatio<N = i64> {
     /// Ratio numerator.
@@ -21,10 +18,7 @@ pub struct SignedRatio<N = i64> {
 const _: () =
     assert!(core::mem::size_of::<Option<SignedRatio>>() == core::mem::size_of::<SignedRatio>());
 
-/// An exact unsigned ratio. No implicit division or rounding is performed.
-///
-/// The numerator is `u64` by default; a statistic that needs more headroom uses a wider integer
-/// type, such as [`UnsignedWideRatio`].
+/// Exact unsigned `numerator / denominator` ratio (see [`UnsignedWideRatio`] for `N = u128`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct UnsignedRatio<N = u64> {
     /// Ratio numerator.
@@ -53,14 +47,9 @@ c0nst::c0nst! {
     /// Static policy for division by a power of two.
     pub c0nst trait RoundingPolicy: [c0nst] crate::sealed::RoundingPolicy + Copy {
         /// Divides by `2^shift` according to the selected rounding rule.
-        ///
-        /// Every `i64` divided by a power of two below `2^64` rounds to an `i64`, so this cannot
-        /// fail.
+        /// Infallible, as every `i64` divided by a power of two below `2^64` rounds to an `i64`.
         fn divide_power_of_two(value: i64, shift: BitIndex<i64>) -> i64;
-        /// Divides a wide value by `2^shift` according to the selected rounding rule.
-        ///
-        /// Every `i128` divided by a power of two below `2^128` rounds to an `i128`, so this
-        /// cannot fail.
+        /// Wide (`i128`) counterpart of [`Self::divide_power_of_two`] (`shift < 128`, infallible).
         fn divide_power_of_two_i128(value: i128, shift: BitIndex<i128>) -> i128;
     }
 }
@@ -107,9 +96,6 @@ c0nst::c0nst! {
 }
 
 /// `numerator / denominator` rounded to the nearest integer, ties away from zero.
-///
-/// A positive divisor rules out both a zero divisor and `i128::MIN / -1`, so this cannot fail.
-/// Inlined because 32 bytes of arguments exceed `avr6`'s 18-byte register ABI.
 #[allow(dead_code)]
 #[inline(always)]
 pub(crate) const fn divide_nearest_i128(numerator: i128, denominator: Positive<i128>) -> i128 {
@@ -128,15 +114,11 @@ pub(crate) const fn divide_nearest_i128(numerator: i128, denominator: Positive<i
 const fn nearest_magnitude(numerator: i128, denominator: Positive<i128>) -> u128 {
     let divisor = NonZeroU128::MIN.saturating_add(denominator.get().unsigned_abs() - 1);
     let (quotient, remainder) = divide_u128(numerator.unsigned_abs(), divisor);
-    // `remainder < divisor`, so `divisor - remainder >= 1` and `quotient + 1 <= 2^127`; adding a
-    // `bool` avoids signed `i128 + 1` carry miscompilation on AVR (llvm#240185).
+    // `remainder < divisor`, so rounding up requires `remainder >= 1` (`divisor >= 2`, `quotient <= 2^126`).
     quotient + (remainder >= divisor.get() - remainder) as u128
 }
 
-/// [`divide_nearest_i128`] as an `i64`, or `None` when the rounded quotient is out of range.
-///
-/// Checks the unsigned magnitude directly: `i64::try_from` on `i128` folds to an `i128` constant
-/// addition whose carry miscompiles on AVR ([llvm#240185](https://github.com/llvm/llvm-project/issues/240185)).
+/// [`divide_nearest_i128`] narrowed to `i64`, or `None` when out of range.
 #[allow(dead_code)]
 #[inline(always)]
 pub(crate) const fn divide_nearest_i128_to_i64(
@@ -145,7 +127,7 @@ pub(crate) const fn divide_nearest_i128_to_i64(
 ) -> Option<i64> {
     let magnitude = nearest_magnitude(numerator, denominator);
     let negative = numerator.is_negative();
-    // `i64` holds magnitudes below `2^63`, and `2^63` itself when negative.
+    // Avoid `i64::try_from(i128)`: AVR miscompiles `i128` constant-add carry (llvm#240185).
     if magnitude > i64::MAX as u128 + negative as u128 {
         return None;
     }
@@ -170,14 +152,14 @@ pub(crate) const fn divide_nearest_i128_to_i32(
     }
 }
 
-/// `ShlExact::shl_exact` for `shift < 64`, checking only the high `i64` word to avoid AVR `i128`
-/// constant-addition carry miscompilation ([llvm#240185](https://github.com/llvm/llvm-project/issues/240185)).
+/// Exact left shift `value << shift` for `shift < 64`, or `None` on overflow or `shift >= 64`.
 #[allow(dead_code)]
 #[inline(always)]
 pub(crate) const fn shl_exact_i128(value: i128, shift: u32) -> Option<i128> {
     if shift >= 64 {
         return None;
     }
+    // Check high `i64` word only: AVR miscompiles `i128` constant-add carry (llvm#240185).
     let high = (value >> 64) as i64;
     let top = high >> (63 - shift);
     if top == 0 || top == -1 {
@@ -187,7 +169,7 @@ pub(crate) const fn shl_exact_i128(value: i128, shift: u32) -> Option<i128> {
     }
 }
 
-/// Unsigned counterpart of [`shl_exact_i128`] for `shift < 64` ([llvm#240185](https://github.com/llvm/llvm-project/issues/240185)).
+/// Unsigned counterpart of [`shl_exact_i128`] for `shift < 64`.
 #[allow(dead_code)]
 #[inline(always)]
 pub(crate) const fn shl_exact_u128(value: u128, shift: u32) -> Option<u128> {
@@ -202,23 +184,17 @@ pub(crate) const fn shl_exact_u128(value: u128, shift: u32) -> Option<u128> {
     }
 }
 
-/// Floor quotient and remainder of `numerator / denominator`.
-///
-/// Avoids `__udivti3` / `__umodti3`, which read their stack-passed divisor one byte low on
-/// 3-byte-PC (`avr6`) AVR targets ([llvm#240184](https://github.com/llvm/llvm-project/issues/240184));
-/// inlined because 32 bytes of arguments also exceed `avr6`'s 18-byte register ABI.
+/// Quotient and remainder `(numerator / denominator, numerator % denominator)`.
 #[inline(always)]
 pub(crate) const fn divide_u128(numerator: u128, denominator: NonZeroU128) -> (u128, u128) {
+    // Avoid `__udivti3` / `__umodti3` stack-divisor offset bug on `avr6` (llvm#240184).
     let mut operands = [numerator, denominator.get()];
     divide_u128_in_place(&mut operands);
     let [quotient, remainder] = operands;
     (quotient, remainder)
 }
 
-/// `numerator / denominator` and its remainder, both truncated toward zero as `i128` division
-/// is, or `None` for a zero denominator or `i128::MIN / -1`.
-///
-/// [`divide_u128`] on the magnitudes, for the reason given there.
+/// Checked truncating `(numerator / denominator, numerator % denominator)`.
 #[allow(dead_code)]
 #[inline(always)]
 pub(crate) const fn checked_divide_i128(
@@ -246,9 +222,7 @@ pub(crate) const fn checked_divide_i128(
     Some((quotient, remainder))
 }
 
-/// In-place [`divide_u128`] (`[numerator, denominator]` -> `[quotient, remainder]`), passed by
-/// reference so `#[inline(never)]` fits one pointer register on `avr6` (Hacker's Delight, 2nd ed.,
-/// §9-5).
+/// Replaces `[numerator, denominator]` (`denominator != 0`) with `[quotient, remainder]`.
 #[inline(never)]
 const fn divide_u128_in_place(operands: &mut [u128; 2]) {
     let [numerator, denominator] = *operands;
@@ -296,8 +270,7 @@ const fn divide_u128_in_place(operands: &mut [u128; 2]) {
     };
 }
 
-/// `(high * 2^64 + low) / divisor` and remainder for `high < divisor` (Hacker's Delight, 2nd ed.,
-/// `divlu`).
+/// Quotient and remainder of `(high * 2^64 + low) / divisor` for `high < divisor`.
 #[inline(always)]
 const fn divide_two_words(high: u64, low: u64, divisor: NonZeroU64) -> (u64, u64) {
     let shift = divisor.leading_zeros();
@@ -319,11 +292,8 @@ const fn divide_two_words(high: u64, low: u64, divisor: NonZeroU64) -> (u64, u64
 
 const DIGIT_MASK: u64 = 0xFFFF_FFFF;
 
-/// One 32-bit digit of `(top * 2^32 + digit) / divisor` and the remainder, for a `divisor` with
-/// its top bit set and `top < divisor`.
-///
-/// The estimate `top / divisor_high` is at most two above the digit, and comparing it against the
-/// divisor's low half corrects it exactly (Knuth, TAOCP vol. 2, 4.3.1, algorithm D step D3).
+/// Quotient digit and remainder of `(top * 2^32 + digit) / divisor` for `digit < 2^32`,
+/// `top < divisor`, and MSB-set `divisor` (`divisor_high == divisor >> 32`).
 #[inline(always)]
 const fn divide_digit(top: u64, digit: u64, divisor: u64, divisor_high: NonZeroU64) -> (u64, u64) {
     let divisor_low = divisor & DIGIT_MASK;
@@ -347,10 +317,6 @@ const fn divide_digit(top: u64, digit: u64, divisor: u64, divisor_high: NonZeroU
 }
 
 /// Floor integer square root of `value`.
-///
-/// Digit-by-digit restoring root: avoids `u128::isqrt`'s recursive divisions (`__udivti3` on AVR)
-/// and produces smaller code on Cortex-M. Kept out of line so its `u128` loop state does not widen
-/// callers' stack frames.
 #[inline(never)]
 pub(crate) const fn isqrt(value: u128) -> u128 {
     if value == 0 {
@@ -374,10 +340,7 @@ pub(crate) const fn isqrt(value: u128) -> u128 {
     root
 }
 
-/// [`ratio_to_q30`] for a wide numerator and denominator: converts a ratio in `[-1, 1]` to signed
-/// Q30, truncated toward zero.
-///
-/// Uses shift-and-subtract long division rather than `u128` division or remainder.
+/// Wide (`i128` / `u128`) counterpart of [`ratio_to_q30`].
 pub(crate) const fn ratio_to_q30_wide(numerator: i128, denominator: u128) -> Result<i32, Error> {
     if denominator == 0 {
         return Err(Error::InvalidConfiguration);
@@ -416,12 +379,7 @@ pub(crate) const fn ratio_to_q30_wide(numerator: i128, denominator: u128) -> Res
     Ok(signed as i32)
 }
 
-/// Converts a ratio in `[-1, 1]` to signed Q30, truncated toward zero, without a wide
-/// intermediate.
-///
-/// Uses shift-and-subtract long division rather than 64-bit division or remainder: a magnitude at
-/// most `denominator` has whole part `1` exactly when `magnitude == denominator`, and the 30
-/// fractional bits follow from restoring long division.
+/// Truncating signed Q30 ratio `numerator / denominator` for ratios in `[-1, 1]` (`±1 -> ±2^30`).
 pub(crate) const fn ratio_to_q30(numerator: i64, denominator: u64) -> Result<i32, Error> {
     if denominator == 0 {
         return Err(Error::InvalidConfiguration);
@@ -1054,7 +1012,6 @@ mod tests {
         );
     }
 
-    /// Leading 32-bit digits where `top / divisor_high` overestimates by 2 (Knuth D3 worst case).
     #[test]
     fn u128_division_corrects_overestimated_digits() {
         for divisor_high in [1_u128 << 31, (1 << 31) + 1, (1 << 32) - 1] {

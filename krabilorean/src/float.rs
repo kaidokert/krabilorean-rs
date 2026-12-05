@@ -1,28 +1,5 @@
-//! Finite floating-point samples: `f32` and `f64` without NaN or infinity.
-//!
-//! [`Finite<f32>`](Finite) and `Finite<f64>` implement [`SampleValue`], so the comparison-only
-//! online families accept them: [`Minimum`](crate::online::Minimum),
-//! [`Maximum`](crate::online::Maximum), [`Extrema`](crate::online::Extrema),
-//! [`ThresholdCrossings`](crate::online::ThresholdCrossings), and
-//! [`ThresholdRuns`](crate::online::ThresholdRuns). Because those families only compare samples,
-//! they perform no floating-point arithmetic and incur no rounding error.
-//!
-//! Comparison-based statistics require a total order over samples, which raw IEEE floats do not
-//! provide: NaN is unordered with respect to every value, so a minimum, threshold crossing, or run
-//! could silently ignore or be poisoned by a NaN sample. `Finite` enforces total ordering at the
-//! boundary where a raw reading becomes a sample:
-//!
-//! - **NaN and ±infinity are rejected.** [`Finite::new`] returns `None` for non-finite inputs, just
-//!   as [`NonZero::new`](core::num::NonZero::new) does for zero. Handling non-finite readings
-//!   (such as sensor faults or upstream overflow) belongs at the application boundary.
-//! - **Negative zero is canonicalized to positive zero**, so `-0.0` and `0.0` have identical bits,
-//!   compare equal, hash identically, and fall on the same side of every threshold.
-//! - **Ordering is numeric**, implemented with `total_cmp`, which agrees with IEEE `<` on finite
-//!   values once negative zero is folded to `+0.0`.
-//!
-//! Accumulating families ([`RunningMoments`](crate::online::RunningMoments),
-//! [`SuccessiveDifference`](crate::online::SuccessiveDifference)) do not accept `Finite` floats:
-//! their contracts rely on exact integer accumulation.
+//! Finite `f32` and `f64` samples implementing [`SampleValue`] for order-only estimators;
+//! sample-arithmetic, histogram, and windowed families require [`SampleWord`](crate::sample::SampleWord).
 //!
 //! ```
 //! use krabilorean::float::Finite;
@@ -45,30 +22,10 @@
 //! assert_eq!(crossings.snapshot().expect("samples").rising, 2);
 //! # Ok::<(), krabilorean::Error>(())
 //! ```
-//!
-//! A raw float is rejected at compile time because NaN makes its order partial:
-//!
-//! ```compile_fail
-//! use krabilorean::online::Extrema;
-//! use krabilorean::policy::Checked;
-//! let _ = Extrema::<Checked, u32, f32>::new();
-//! ```
-//!
-//! and an accumulating family rejects `Finite` floats:
-//!
-//! ```compile_fail
-//! use krabilorean::float::Finite;
-//! use krabilorean::online::RunningMoments;
-//! use krabilorean::policy::Checked;
-//! let _ = RunningMoments::<Checked, u32, Finite<f32>>::new();
-//! ```
 
 use crate::sample::SampleValue;
 
-/// A finite floating-point sample: never NaN, never infinite, never negative zero.
-///
-/// Constructed with [`Finite::new`], or in constant evaluation with [`Finite::from_f32`] or
-/// [`Finite::from_f64`]; read back with [`Finite::get`]. Implemented for `f32` and `f64`.
+/// Finite `f32` or `f64` sample (`NaN` and `±infinity` rejected; `-0.0` canonicalized to `+0.0`).
 #[derive(Clone, Copy, Debug)]
 pub struct Finite<T>(T);
 
@@ -84,8 +41,7 @@ mod sealed {
 
 c0nst::c0nst! {
     impl<T: sealed::Float> Finite<T> {
-        /// `value` as a sample, or `None` if it is NaN or infinite. Negative zero becomes positive
-        /// zero.
+        /// Wraps `value` (canonicalizing `-0.0` to `+0.0`), or returns `None` if `NaN` or infinite.
         #[inline]
         pub c0nst fn new(value: T) -> Option<Self>
         where
@@ -127,8 +83,7 @@ macro_rules! finite {
             /// Positive zero.
             pub const ZERO: Self = Self(0.0);
 
-            /// [`Finite::new`] in constant evaluation: `value` as a sample, or `None` if it is
-            /// NaN or infinite. Negative zero becomes positive zero.
+            /// Stable-`const` counterpart of [`Finite::new`].
             #[inline]
             pub const fn $from(value: $float) -> Option<Self> {
                 if !value.is_finite() {

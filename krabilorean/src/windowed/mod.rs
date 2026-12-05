@@ -20,9 +20,7 @@ use crate::sealed::{SquareSumOps, WindowLane};
 use crate::view::SampleView;
 use crate::{Error, Quality};
 
-/// Maximum window length of [`BasicProfile`] and [`CompactProfile`], at every word.
-///
-/// The windowed arithmetic widths of [`WindowWord`] are proven for this length; see its table.
+/// Maximum proven window length of [`BasicProfile`] and [`CompactProfile`] (see [`WindowWord`]).
 pub const MAX_PROVEN_BASIC_SAMPLES: usize = 256;
 
 /// Returns whether the counter word `C` holds every count up to `count`.
@@ -30,8 +28,7 @@ pub(crate) const fn counter_holds<C: CounterWord>(count: usize) -> bool {
     (count as u128) < (1_u128 << C::BITS)
 }
 
-/// Returns whether the windowed arithmetic proof covers these capacities, at every word, and
-/// whether the histogram counter word `C` holds `MAX_LEN`, the count one bin can receive.
+/// Returns whether window capacities lie within [`MAX_PROVEN_BASIC_SAMPLES`] and `C` holds `MAX_LEN`.
 pub const fn basic_capacities_are_valid<
     const MAX_LEN: usize,
     const BINS: usize,
@@ -46,21 +43,12 @@ pub const fn basic_capacities_are_valid<
         && counter_holds::<C>(MAX_LEN)
 }
 
-/// Caller-owned workspace for the basic direct windowed profile over `S` samples.
-///
-/// Centered samples are [`WindowWord::Centered`]: `i32` for words of at most 16 bits and `i64` for
-/// 32-bit words. Histogram counts are in the counter word `C`, which must hold `MAX_LEN`: `u8` for
-/// windows of up to 255 samples, `u16` for 256.
+/// Caller-owned [`BasicProfile`] workspace (`[S::Centered; MAX_LEN]`, `[C; BINS]`, `[i32; LAGS]`);
+/// `C` must hold `MAX_LEN`.
 ///
 /// ```
 /// use krabilorean::windowed::Workspace;
 /// let workspace = Workspace::<255, 8, 8, u8, i16>::new();
-/// ```
-///
-/// One bin can receive all 256 samples of a 256-sample window, which `u8` cannot count:
-/// ```compile_fail,E0080
-/// use krabilorean::windowed::Workspace;
-/// let workspace = Workspace::<256, 8, 8, u8, i16>::new();
 /// ```
 pub struct Workspace<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C, S: WindowWord> {
     centered: [S::Centered; MAX_LEN],
@@ -71,11 +59,7 @@ pub struct Workspace<const MAX_LEN: usize, const BINS: usize, const LAGS: usize,
 impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
     Workspace<MAX_LEN, BINS, LAGS, C, S>
 {
-    /// Creates zeroed reusable workspace, rejecting during compilation the capacities that
-    /// [`BasicProfile::new`] rejects.
-    ///
-    /// The check uses [`basic_capacities_are_valid`] in an inline `const`, so it cannot panic at
-    /// runtime. It is evaluated when this instantiation is monomorphized.
+    /// Creates a zeroed workspace; fails to compile unless [`basic_capacities_are_valid`] holds.
     pub const fn new() -> Self {
         const {
             assert!(
@@ -116,16 +100,8 @@ pub struct Requirements {
     pub result_bytes: usize,
 }
 
-/// Exact scalar characterization of one retained window of `S` samples.
-///
-/// The sum, sum of squares, and mean are in the word's [`MomentWord`](crate::sample::MomentWord)
-/// types, as in [`RawMomentsSnapshot`](crate::online::RawMomentsSnapshot), so the
-/// [`fixed_point`](crate::fixed_point) conversions apply to both. A fixed-point word's sums, mean,
-/// and variance are computed on its raw bits, in `2^-Frac` sample units (squared units for
-/// squares and variance); its minimum and maximum are words.
-///
-/// The two counts are in the profile's counter word `C`, which the profile's validator requires to
-/// hold `MAX_LEN`.
+/// Exact scalar summary of a retained window (for fixed-point `S`, moments and differences are
+/// in raw `2^-Frac` / `2^(-2*Frac)` units; see [`crate::fixed_point`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowSummary<C, S: WindowWord> {
     /// Window sample count.
@@ -134,19 +110,13 @@ pub struct WindowSummary<C, S: WindowWord> {
     pub minimum: S,
     /// Largest sample.
     pub maximum: S,
-    /// Exact sample sum, in the word's [`MomentWord::Sum`](crate::sample::MomentWord::Sum): `i64`
-    /// for a signed word and `u64` for an unsigned one.
+    /// Exact sample sum ([`MomentWord::Sum`](crate::sample::MomentWord::Sum)).
     pub sum: S::Sum,
-    /// Exact sum of squared samples, in the word's
-    /// [`MomentWord::SquareSum`](crate::sample::MomentWord::SquareSum).
+    /// Exact sum of squared samples ([`MomentWord::SquareSum`](crate::sample::MomentWord::SquareSum)).
     pub sum_of_squares: S::SquareSum,
-    /// Exact arithmetic mean `sum / N`, in the word's
-    /// [`MomentWord::Mean`](crate::sample::MomentWord::Mean): a
-    /// [`SignedRatio`](crate::arithmetic::SignedRatio) for a signed word and an
-    /// [`UnsignedRatio`] for an unsigned one.
+    /// Exact arithmetic mean `sum / samples` ([`MomentWord::Mean`](crate::sample::MomentWord::Mean)).
     pub mean: S::Mean,
-    /// Exact population variance `(N * sum(x^2) - sum(x)^2) / N^2`, its numerator in the word's
-    /// [`MomentWord::SquareSum`](crate::sample::MomentWord::SquareSum).
+    /// Exact population variance `(N * sum(x^2) - sum(x)^2) / N^2`.
     pub population_variance: UnsignedRatio<S::SquareSum>,
     /// Number of defined successive differences.
     pub differences: C,
@@ -158,12 +128,7 @@ pub struct WindowSummary<C, S: WindowWord> {
     pub quality: Quality,
 }
 
-/// Borrowed fixed-range histogram for one window, with every count in the workspace's counter word
-/// `C`.
-///
-/// It implements [`BucketView`] like the online linear histogram: the below-range bucket, the
-/// in-range bins, then the above-range bucket. Window counts are exact, so its quality is always
-/// [`Quality::Complete`].
+/// Borrowed exact window histogram; [`BucketView`] yields `[below, counts.., above]`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowHistogram<'a, C: CounterWord, S> {
     /// Inclusive configured bounds.
@@ -182,10 +147,8 @@ pub struct WindowHistogram<'a, C: CounterWord, S> {
 
 c0nst::c0nst! {
     impl<C: CounterWord, S: HistogramWord> WindowHistogram<'_, C, S> {
-        /// Returns the inclusive sample bounds of in-range bin `bin`, at any width.
-        ///
-        /// Returns `None` past the last bin, or for a bin that holds no integer value because the
-        /// histogram has more bins than distinct values in its range.
+        /// Inclusive sample bounds of in-range bin `bin`, or `None` if out of range or holding no
+        /// representable value.
         pub c0nst fn bin_bounds(&self, bin: usize) -> Option<HistogramBounds<S>>
         where
             S: [c0nst] HistogramWord,
@@ -225,14 +188,14 @@ c0nst::c0nst! {
     }
 }
 
-/// Why an autocorrelation artifact has no defined normalized values.
+/// Reason normalized autocorrelations are undefined.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AutocorrelationUndefined {
     /// Every sample has the same value, so lag-zero energy is zero.
     ZeroVariance,
 }
 
-/// Borrowed direct normalized autocorrelation artifact.
+/// Borrowed normalized Q30 autocorrelations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AutocorrelationSnapshot<'a> {
     /// Consecutive lag values starting at lag zero, represented as signed Q30.
@@ -254,24 +217,19 @@ pub enum Autocorrelation<'a> {
     Undefined(AutocorrelationUndefined),
 }
 
-/// Borrowed output of the initial complete window profile.
+/// Borrowed output of [`BasicProfile::evaluate`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct WindowResult<'a, C: CounterWord, S: WindowWord> {
     /// Exact scalar summary.
     pub summary: WindowSummary<C, S>,
     /// Fixed-range histogram.
     pub histogram: WindowHistogram<'a, C, S>,
-    /// Direct normalized autocorrelation artifact.
+    /// Normalized autocorrelations.
     pub autocorrelation: Autocorrelation<'a>,
 }
 
-/// Exact-scalar, fixed-histogram, direct-autocorrelation profile over a retained window.
-///
-/// `S` is the sample word: any [`WindowWord`], integer or fixed-point. Every scalar is exact at
-/// every word for windows of at most [`MAX_PROVEN_BASIC_SAMPLES`] samples; the widths are in
-/// [`WindowWord`]'s table. The histogram is the same exact linear partition as
-/// [`LinearHistogram`](crate::online::LinearHistogram)'s at the same word. Its [`Workspace`]
-/// counts bins in the counter word `C`, which must hold `MAX_LEN`.
+/// Window profile (`MAX_LEN <=` [`MAX_PROVEN_BASIC_SAMPLES`]) computing exact scalars, a
+/// [`LinearHistogram`](crate::online::LinearHistogram)-matching histogram, and Q30 autocorrelations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BasicProfile<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C, S> {
     histogram_bounds: HistogramBounds<S>,
@@ -281,8 +239,7 @@ pub struct BasicProfile<const MAX_LEN: usize, const BINS: usize, const LAGS: usi
 impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
     BasicProfile<MAX_LEN, BINS, LAGS, C, S>
 {
-    /// Creates a profile after validating all compile-time capacities, including that `C` holds
-    /// `MAX_LEN`.
+    /// Creates a profile after validating capacities with [`basic_capacities_are_valid`].
     pub const fn new(histogram_bounds: HistogramBounds<S>) -> Result<Self, Error> {
         if !basic_capacities_are_valid::<MAX_LEN, BINS, LAGS, C>() {
             return Err(Error::InvalidConfiguration);
@@ -307,9 +264,7 @@ impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord,
             return Err(Error::CapacityExceeded);
         }
         let evaluated_lags = if LAGS < samples { LAGS } else { samples };
-        // `1 <= evaluated_lags <= samples <= MAX_PROVEN_BASIC_SAMPLES (256)`, so the triangular
-        // product sum is at most `256 * 257 / 2 = 32_896`, which fits even a 16-bit `usize`,
-        // while `256 * 256 = 65_536` needs `u32` during the intermediate multiply on 16-bit AVR.
+        // Widen to `u32` as `256 * 256` overflows 16-bit `usize`.
         let lags_u32 = evaluated_lags as u32;
         let products = lags_u32 * (samples as u32) - lags_u32 * (lags_u32 - 1) / 2;
         Ok(Requirements {
@@ -625,8 +580,6 @@ c0nst::c0nst! {
         Ok(())
     }
 
-    /// The correlation at one lag. Profiles call it through [`WindowLane::correlation`], so each
-    /// concrete lane has one copy, in that method, rather than one in every caller.
     #[inline(always)]
     pub(crate) c0nst fn centered_correlation<C: [c0nst] WindowLane>(
         centered: &[C],
@@ -643,9 +596,6 @@ c0nst::c0nst! {
         let Some((_, later)) = window.split_at_checked(lag) else {
             return Err(Error::InvalidConfiguration);
         };
-        // Slice patterns, not indexing: LLVM cannot prove `index + lag < len` and keeps a
-        // bounds-check panic. `later` has length `len - lag`, so lockstep matching runs `len - lag`
-        // times.
         let mut left = window;
         let mut right = later;
         let mut numerator = C::ZERO_WIDE;

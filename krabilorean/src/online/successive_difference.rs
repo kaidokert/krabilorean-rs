@@ -1,4 +1,4 @@
-//! Constant-state cumulative mean absolute successive difference.
+//! Online mean absolute successive difference.
 
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
@@ -9,13 +9,7 @@ use crate::policy::{Arithmetic, CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
 
-/// Returns whether the `u64` absolute sum holds every difference a `counter_bits` counter can
-/// count for `bits`-bit words. [`SuccessiveDifference::new`] asserts this at compile time.
-///
-/// Each absolute difference is at most `2^bits - 1`, and the difference count is at most
-/// `2^counter_bits - 1`, so the sum is at most their product. The product is computed in `u128`,
-/// which holds it for every `bits` and `counter_bits` in `1..=64`. Zero-bit words and counters
-/// are rejected first so the shift amounts stay below 64.
+/// Returns whether `(2^counter_bits - 1) * (2^bits - 1) <= u64::MAX` for `bits, counter_bits` in `1..=64`.
 pub const fn successive_difference_holds(bits: u32, counter_bits: u32) -> bool {
     bits >= 1
         && bits <= 64
@@ -25,15 +19,11 @@ pub const fn successive_difference_holds(bits: u32, counter_bits: u32) -> bool {
             <= u64::MAX as u128
 }
 
-// At 32-bit words with a `u32` counter the bound is `(2^32 - 1)^2 = 2^64 - 2^33 + 1 < 2^64`, the
-// tightest supported pair. Every word holds a `u8`, `u16`, or `u32` count.
 const _: () = assert!(successive_difference_holds(8, 32));
 const _: () = assert!(successive_difference_holds(16, 32));
 const _: () = assert!(successive_difference_holds(32, 32));
-// A 33-bit word or a 33-bit counter would need a wider sum: the proof is not vacuous.
 const _: () = assert!(!successive_difference_holds(33, 32));
 const _: () = assert!(!successive_difference_holds(32, 33));
-// No word holds a `u64` count: even 8-bit words reach `2^72` in the sum.
 const _: () = assert!(!successive_difference_holds(8, 64));
 
 /// Cumulative absolute successive-difference result.
@@ -55,12 +45,7 @@ pub struct SuccessiveDifferenceSnapshot<C, S> {
 
 c0nst::c0nst! {
     impl<C: Copy, S: SampleWord> SuccessiveDifferenceSnapshot<C, S> {
-        /// Returns the sum of the signed successive differences, `last_sample - first_sample`.
-        ///
-        /// The signed differences telescope, so their sum is exact without any accumulator. It is
-        /// [`SampleWord::Difference`]: `i16`, `i32` or `i64` for 8-, 16- and 32-bit words. A difference
-        /// of unsigned words can be negative, so for `u8`, `u16` and `u32` this is a signed type one
-        /// size up, never the word itself.
+        /// Exact telescoping sum of signed successive differences (`last_sample - first_sample`).
         pub c0nst fn net_difference(self) -> S::Difference
         where
             S: [c0nst] SampleWord,
@@ -70,12 +55,7 @@ c0nst::c0nst! {
     }
 
     impl<C: CounterWord, S: Copy> SuccessiveDifferenceSnapshot<C, S> {
-        /// Returns the mean absolute successive difference as an exact ratio when at least one
-        /// difference exists and the snapshot is complete.
-        ///
-        /// Under [`Saturating`](crate::policy::Saturating) the difference count and the sum
-        /// saturate separately, so once the snapshot is saturated `absolute_sum / differences` is
-        /// no longer the mean of the accepted differences.
+        /// Exact mean `absolute_sum / differences` when `differences > 0` and [`Quality::Complete`], else `None`.
         pub c0nst fn mean_absolute(self) -> Option<UnsignedRatio>
         where
             C: [c0nst] CounterWord,
@@ -94,26 +74,8 @@ c0nst::c0nst! {
     }
 }
 
-/// Cumulative mean-absolute-successive-difference sufficient state.
-///
-/// `C` is the counter word of the sample and difference counts, and `S` is the sample word
-/// (signed or unsigned). Each absolute difference is computed exactly in the same-width unsigned
-/// type and added to a `u64`. That sum cannot overflow before the difference count does when
-/// [`successive_difference_holds`] accepts `S::BITS` and `C::BITS`: `C::MAX` differences of at
-/// most `2^BITS - 1` each stay below `2^64`. Every word holds a `u8`, `u16`, or `u32` count, and
-/// none holds a `u64` count, so [`SuccessiveDifference::new`] rejects `u64` counters at compile
-/// time:
-///
-/// ```compile_fail,E0080
-/// use krabilorean::online::SuccessiveDifference;
-/// use krabilorean::policy::Checked;
-///
-/// // A `u64` count of `i16` differences can exceed the `u64` absolute sum.
-/// let _ = SuccessiveDifference::<Checked, u64, i16>::new();
-/// ```
-///
-/// Both additions still go through the overflow policy, so a checked update past the count's
-/// range fails and leaves the state unchanged.
+/// Cumulative absolute successive differences over [`SampleWord`] `S` (`C` in `u8`, `u16`, `u32`;
+/// `u64` rejected at compile time so the `u64` sum cannot overflow before `C::MAX`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SuccessiveDifference<O, C, S> {
     samples: C,
@@ -125,7 +87,6 @@ pub struct SuccessiveDifference<O, C, S> {
     policy: PhantomData<fn() -> O>,
 }
 
-/// Prospective successive-difference state.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct SuccessiveDifferenceDelta<C, S> {
     samples: C,
@@ -137,9 +98,7 @@ pub(crate) struct SuccessiveDifferenceDelta<C, S> {
 }
 
 impl<O, C: CounterWord, S: SampleWord> SuccessiveDifference<O, C, S> {
-    /// Creates empty successive-difference state.
-    ///
-    /// Fails to compile when [`successive_difference_holds`] rejects the word and counter widths.
+    /// Creates empty successive-difference state; fails to compile unless [`successive_difference_holds`] holds.
     pub const fn new() -> Self {
         const { assert!(successive_difference_holds(S::BITS, C::BITS)) };
         Self {

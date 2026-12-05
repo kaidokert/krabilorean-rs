@@ -1,9 +1,4 @@
-//! Bounded history of caller-defined online-summary intervals.
-//!
-//! The caller owns clocks and scheduling and calls [`IntervalHistory::rotate`] at each boundary.
-//! Completed intervals are retained in a fixed-capacity oldest-replacing ring; any non-empty
-//! recent suffix of that ring (optionally followed by the active interval) can be merged in
-//! chronological order into an owned profile.
+//! Bounded ring history of caller-completed [`MergeableOnline`] intervals.
 
 use crate::Error;
 use crate::online::{EmptyOnlineProfile, MergeableOnline};
@@ -59,19 +54,8 @@ pub struct IntervalRequirements {
     pub maximum_merges_with_active: usize,
 }
 
-/// Fixed-capacity ring of bounded [`MergeableOnline`] interval summaries.
-///
-/// Storage holds one active profile plus `INTERVALS` completed profiles. [`Self::rotate`] copies
-/// and resets one statically sized profile in `O(profile_size)` work independent of sample count.
-/// [`Self::merged_recent`] and [`Self::merged_recent_with_active`] perform at most `INTERVALS` or
-/// `INTERVALS + 1` profile merges in chronological order; exact slots reproduce single-pass stream
-/// concatenation across interval boundaries when no arithmetic saturates (saturated accumulators
-/// may differ from a single pass), while approximate slots such as
-/// [`HeavyHitters`](crate::online::HeavyHitters) preserve their documented error bounds.
-///
-/// `C` counts samples accepted into the active interval: an [`Self::update`] that overflows `C`
-/// returns [`Error::Overflow`] without mutating the active profile. `C` is independent of the
-/// counter words chosen inside `P`.
+/// Fixed-capacity ring of one active and `INTERVALS` completed [`MergeableOnline`] summaries.
+/// `C` counts active-interval samples with checked overflow, independent of counters inside `P`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IntervalHistory<P, const INTERVALS: usize, C> {
     active: P,
@@ -116,10 +100,7 @@ impl<'a, P: MergeableOnline, const INTERVALS: usize, C: CounterWord>
 }
 
 impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory<P, INTERVALS, C> {
-    /// Creates an empty history from an [`EmptyOnlineProfile`] template.
-    ///
-    /// Callable in `const` on stable Rust because `template` holds a freshly built profile without
-    /// calling [`MergeableOnline::reset`].
+    /// Creates an empty history from an [`EmptyOnlineProfile`], usable in `const` contexts.
     pub const fn from_empty(template: EmptyOnlineProfile<P>) -> Result<Self, Error> {
         if !interval_capacity_is_valid::<INTERVALS>() {
             return Err(Error::InvalidConfiguration);
@@ -186,10 +167,7 @@ impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory
 
 c0nst::c0nst! {
     impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory<P, INTERVALS, C> {
-        /// Creates an empty history from a configured profile template.
-        ///
-        /// Accumulated samples on `profile` are cleared via [`MergeableOnline::reset`] while
-        /// preserving runtime configuration such as histogram bounds and thresholds.
+        /// Creates an empty history with `profile`'s configuration, resetting any accumulated state.
         pub c0nst fn new(mut profile: P) -> Result<Self, Error>
         where
             P: [c0nst] MergeableOnline,
@@ -219,10 +197,8 @@ c0nst::c0nst! {
             Ok(())
         }
 
-        /// Completes the non-empty active interval at a caller-chosen boundary.
-        ///
-        /// Returns [`Error::EmptyInput`] without mutating state when `active_samples` is zero. Once
-        /// `INTERVALS` completed intervals are retained, each rotation overwrites the oldest one.
+        /// Completes the active interval (overwriting the oldest when full), or returns
+        /// [`Error::EmptyInput`] if `active_samples == 0`.
         pub c0nst fn rotate(&mut self) -> Result<Rotation<C>, Error>
         where
             P: [c0nst] MergeableOnline,
@@ -281,10 +257,8 @@ c0nst::c0nst! {
             Ok(merged)
         }
 
-        /// Merges the `intervals` most recent completed intervals followed by the active interval.
-        ///
-        /// `intervals` may be zero when the active interval is non-empty; returns
-        /// [`Error::EmptyInput`] when both `intervals == 0` and `active_samples == 0`.
+        /// Merges the `intervals` most recent completed intervals plus any non-empty active interval,
+        /// or [`Error::EmptyInput`] when `intervals == 0` and `active_samples == 0`.
         #[allow(clippy::question_mark)]
         pub c0nst fn merged_recent_with_active(&self, intervals: usize) -> Result<P, Error>
         where

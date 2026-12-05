@@ -1,4 +1,4 @@
-//! Constant-state exponentially weighted mean and central variance.
+//! Online exponentially weighted mean and central variance.
 
 use core::marker::PhantomData;
 
@@ -40,17 +40,9 @@ const _: () = assert!(
             == core::mem::size_of::<EwVarianceSnapshot<u64>>()
 );
 
-/// Exponentially weighted mean and variance using the West central-moment recurrence.
-///
-/// The first sample initializes the mean and zero variance. Later samples update the mean first,
-/// then use `(x - old_mean) * (x - new_mean)` as the variance innovation. Both adjustments use
-/// the selected power-of-two rounding policy. The quantized recurrence is path-dependent and
-/// models an exponentially weighted history.
-///
-/// `C` is the counter word of the sample count, and `O` rejects or saturates an update that `C`
-/// cannot count. `S` is the sample word. The mean is held in `i64` and the variance in `u128` at
-/// every sample width; [`EwVariance::new`] accepts only formats in which every intermediate and
-/// state value is proven to fit.
+/// Exponentially weighted `i64` mean (raw-bit Q`FRACTIONAL_BITS`, `+ S::FRACTIONAL_BITS` in sample
+/// units) and `u128` central variance (`O` governs `C` only): from `(x_q, 0)`,
+/// `mean' = mean + R((x_q - mean) / 2^ALPHA_SHIFT)` and `var' = var + R(((x_q - mean)(x_q - mean') - var) / 2^ALPHA_SHIFT)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EwVariance<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C, S> {
     samples: C,
@@ -68,23 +60,13 @@ pub(crate) struct EwVarianceDelta<C> {
     quality: Quality,
 }
 
-/// Cap on `FRACTIONAL_BITS` so the variance Q format (`2 * FRACTIONAL_BITS`) is at most Q62 and
-/// matches `i32`'s `i64` Q headroom (`63 - 32 = 31`).
 const FAMILY_MAX_FRACTIONAL_BITS: u32 = 31;
 
-/// Largest accepted `ALPHA_SHIFT` at every width: the rounding policies divide the `i64` mean
-/// and `i128` variance deltas by `2^ALPHA_SHIFT` for any shift up to 62.
+/// Largest accepted `ALPHA_SHIFT` (`62`).
 pub const EW_VARIANCE_MAX_ALPHA_SHIFT: u32 = 62;
 
-/// Largest accepted `FRACTIONAL_BITS` for a word of `bits` bits: the family cap 31, or the word's
-/// `i64` Q headroom `63 - bits` when that is smaller.
-///
-/// With `bits + F <= 63`, every Q-format sample, the mean, and the difference of any two of them
-/// is below `2^(bits + F) <= 2^63` in magnitude, so all fit `i64`. The mean stays between its old
-/// value and the sample, never leaving the sample range. The West innovation
-/// `(x - old_mean) * (x - new_mean)` is a product of two differences of the same sign, so it lies
-/// in `0..2^(2 * (bits + F))`, below `2^126`. The variance stays between its old value and the
-/// innovation, so it lies in `0..2^126` and its signed delta fits `i128`.
+/// Returns `min(31, 63 - bits)`, the largest `FRACTIONAL_BITS` keeping `i64` mean differences and
+/// `i128` variance deltas in range for a `bits`-bit word.
 pub const fn ew_variance_max_fractional_bits(bits: u32) -> u32 {
     let headroom = 63_u32.saturating_sub(bits);
     if headroom < FAMILY_MAX_FRACTIONAL_BITS {
@@ -94,7 +76,6 @@ pub const fn ew_variance_max_fractional_bits(bits: u32) -> u32 {
     }
 }
 
-/// Whether the `i64` mean and `u128`/`i128` variance hold every value of a `bits`-bit word at `F`.
 const fn ew_variance_fits(bits: u32, fractional_bits: u32) -> bool {
     match bits.checked_add(fractional_bits) {
         Some(total) => total <= 63,
@@ -102,8 +83,6 @@ const fn ew_variance_fits(bits: u32, fractional_bits: u32) -> bool {
     }
 }
 
-// The largest accepted `F` fits at every implemented width. At `i32` the word's headroom equals
-// the family cap, so the proof is tight there; a 33-bit word would accept fewer bits.
 const _: () = assert!(ew_variance_fits(8, ew_variance_max_fractional_bits(8)));
 const _: () = assert!(ew_variance_fits(16, ew_variance_max_fractional_bits(16)));
 const _: () = assert!(ew_variance_fits(32, ew_variance_max_fractional_bits(32)));
@@ -117,7 +96,6 @@ const _: () = assert!(ew_variance_max_fractional_bits(16) == 31);
 const _: () =
     assert!(ew_variance_max_fractional_bits(16) <= <i16 as SampleWord>::I64_Q_HEADROOM_BITS);
 
-/// Validator shared by the constructor and its compile-time shift proofs.
 const fn validate_ew_variance(
     alpha_shift: u32,
     fractional_bits: u32,
@@ -133,15 +111,10 @@ const fn validate_ew_variance(
 }
 
 impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord> EwVariance<A, F, R, O, C, S> {
-    /// `A` as the mean update's shift; see [`accepted_shift_i64`].
     const ALPHA: BitIndex<i64> = accepted_shift_i64(validate_ew_variance(A, F, S::BITS), A);
-    /// `A` as the variance update's shift.
     const WIDE_ALPHA: BitIndex<i128> = accepted_shift_i128(validate_ew_variance(A, F, S::BITS), A);
 
-    /// Creates an empty weighted state after proving its shifts and products fit.
-    ///
-    /// `ALPHA_SHIFT` must be at most [`EW_VARIANCE_MAX_ALPHA_SHIFT`], and `FRACTIONAL_BITS` at
-    /// most [`ew_variance_max_fractional_bits`] of `S::BITS` (31 at every implemented word).
+    /// Creates empty state if `A <=` [`EW_VARIANCE_MAX_ALPHA_SHIFT`] and `F <=` [`ew_variance_max_fractional_bits`]`(S::BITS)`.
     #[inline]
     pub const fn new() -> Result<Self, Error> {
         match validate_ew_variance(A, F, S::BITS) {
@@ -226,9 +199,6 @@ c0nst::c0nst! {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            // `new` validated `A <= 62` and `S::BITS + F <= 63`, so `sample_q`, `self.mean_q`,
-            // `mean_delta`, and `residual_after` fit `i64`, and `innovation`, `self.variance_q`,
-            // and the updated variance lie in `0..2^126`.
             let sample_q = sample.to_i64() << F;
             let (mean_q, variance_q) = if self.samples.into_nonzero().is_none() {
                 (sample_q, 0_u128)
@@ -241,10 +211,7 @@ c0nst::c0nst! {
                 let variance_delta = innovation - (self.variance_q as i128);
                 let variance_adjustment =
                     R::divide_power_of_two_i128(variance_delta, Self::WIDE_ALPHA);
-                // Non-negative, so the cast is exact. The rounding policy returns a quotient
-                // between zero and its dividend, so `residual_after` has the sign of `mean_delta`
-                // or is zero, the innovation is non-negative, and the adjustment is at least
-                // `-variance_q`.
+                // `R` rounds between `0` and the dividend, keeping `variance_q + variance_adjustment >= 0`.
                 let variance_q = ((self.variance_q as i128) + variance_adjustment) as u128;
                 (mean_q, variance_q)
             };

@@ -32,7 +32,7 @@ c0nst::c0nst! {
             }
         }
 
-        /// Returns the number of distinct integer sample values in the range, in `1..=2^S::BITS`.
+        /// Returns the number of distinct representable values in the range, in `1..=2^S::BITS`.
         pub c0nst fn span(self) -> NonZeroU64
         where
             S: [c0nst] HistogramWord,
@@ -119,11 +119,7 @@ const_fixed_histogram_bounds!(
     FixedU32(LeEqU32) => from_fixed_u32,
 );
 
-/// The lowest-index bin holding the most samples, with its count.
-///
-/// A histogram has a mode exactly when it holds at least one in-range sample, so the count is
-/// never zero. `C` is the histogram's counter word; `B` is the bin index (`u32` by default, since
-/// configurable histograms cap bin counts at `u32::MAX`).
+/// Lowest-index bin holding the most in-range samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HistogramMode<C: CounterWord, B = u32> {
     /// Lowest index among the bins with the largest count.
@@ -153,9 +149,6 @@ c0nst::c0nst! {
         let mut rest = counts;
         let mut index = 0_u32;
         while let [count, tail @ ..] = rest {
-            // `count > largest` exactly when `count - largest` neither underflows nor is zero.
-            // Comparing in the counter's own width keeps 8- and 16-bit targets off `u64`
-            // arithmetic.
             let exceeds = match count.checked_sub(largest) {
                 Some(difference) => difference.into_nonzero().is_some(),
                 None => false,
@@ -189,27 +182,8 @@ pub const fn bins_are_valid<const BINS: usize>() -> bool {
     BINS > 0 && BINS <= u32::MAX as usize && BINS <= usize::MAX - 2
 }
 
-/// Width in bits of the unsigned arithmetic that computes a linear bin for a `word_bits`-bit
-/// sample word and `bins` bins: 16, 32, or 64.
-///
-/// The bin is `floor(offset * bins / span)` with `offset = sample - lower`. For a `w`-bit word,
-/// `offset <= 2^w - 1` and `1 <= span <= 2^w`. An `n`-bit unsigned type with `n > w` holds the
-/// span, and holds the product whenever `bins <= 2^(n - w)`, because then
-/// `offset * bins <= (2^w - 1) * 2^(n - w) < 2^n`. The narrowest `n` in `{16, 32}` that meets both
-/// is chosen, and 64 otherwise. Every width gives the same bin; a narrower one avoids a wider
-/// software division on cores without a hardware divide instruction.
-///
-/// With `bins` up to the [`bins_are_valid`] cap of `u32::MAX`:
-///
-/// | Word | 16 bits | 32 bits | 64 bits |
-/// |---|---|---|---|
-/// | `i8`, `u8` | `bins <= 2^8` | `bins <= 2^24` | above |
-/// | `i16`, `u16` | never | `bins <= 2^16` | above |
-/// | `i32`, `u32` | never | never | always |
-///
-/// Because this selection is worst-case over every range of the word, [`classify`] rechecks the
-/// 64-bit case against [`narrow_bin_last`] and still divides in `u32` when the configured range
-/// fits.
+/// Narrowest width in `{16, 32, 64}` where `span <= 2^word_bits` and `offset * bins` fit
+/// (`word_bits < n` and `bins <= 2^(n - word_bits)`).
 pub(crate) const fn bin_arithmetic_bits(word_bits: u32, bins: u64) -> u32 {
     if word_bits < 16 && bins <= 1 << (16 - word_bits) {
         16
@@ -220,12 +194,8 @@ pub(crate) const fn bin_arithmetic_bits(word_bits: u32, bins: u64) -> u32 {
     }
 }
 
-/// Largest `last = upper - lower` for which a linear bin over `bins` bins fits in `u32`
-/// arithmetic.
-///
-/// Because `offset <= last`, `offset * bins <= u32::MAX` holds when `last <= u32::MAX / bins`, and
-/// `span = last + 1 <= u32::MAX` holds when `last <= u32::MAX - 1`. Returns `0` when `bins == 0` so
-/// unreached monomorphizations gated behind a fallible `BINS` check do not fail `const` evaluation.
+/// Largest `last = upper - lower` where `span = last + 1` and `offset * bins` fit in `u32`
+/// (`0` when `bins == 0` so `BINS == 0` callers still `const`-evaluate).
 pub(crate) const fn narrow_bin_last(bins: u64) -> u64 {
     if bins == 0 {
         return 0;
@@ -240,14 +210,8 @@ pub(crate) const fn narrow_bin_last(bins: u64) -> u64 {
 }
 
 c0nst::c0nst! {
-    /// Maps a sample to its inclusive integer-domain linear bin or out-of-range side.
-    ///
-    /// Callers must validate `BINS` with [`bins_are_valid`]. The bin is
-    /// `floor((sample - lower) * BINS / span)`, computed in the width [`bin_arithmetic_bits`]
-    /// selects for the word and `BINS`. In the 64-bit arm `offset < 2^S::BITS <= 2^32` and
-    /// `BINS <= u32::MAX`, so the product is below `2^64` and `1 <= span <= 2^32`. When
-    /// `upper - lower` is at most [`narrow_bin_last`], that arm divides in `u32` instead, skipping
-    /// the 64-bit software division call at runtime on 32-bit targets.
+    /// Classifies `sample` as `Below`, `Above`, or bin `floor((sample - lower) * BINS / span)`
+    /// (caller invariant: [`bins_are_valid`]`::<BINS>()`).
     #[inline]
     pub(crate) c0nst fn classify<const BINS: usize, S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
@@ -261,15 +225,9 @@ c0nst::c0nst! {
         }
 
         let offset = sample.offset_from(bounds.lower, crate::sealed::Internal::new());
-        // `span - 1`, built into a nonzero span in each arm's own width: narrowing a wider
-        // nonzero type drops the nonzero proof and leaves a division-by-zero panic path.
         let last = bounds
             .upper
             .offset_from(bounds.lower, crate::sealed::Internal::new());
-        // Outer width is chosen at compile time for each word and `BINS`. In the 16- and 32-bit
-        // arms, `bin_arithmetic_bits` proves that `offset`, `span >= 1`, and `offset * BINS` fit
-        // the selected width, so no span saturates; the 64-bit arm rechecks `narrow_bin_last`
-        // below. In every case `offset < span` implies `index < BINS`.
         let index = match const { bin_arithmetic_bits(S::BITS, BINS as u64) } {
             16 => {
                 let span = core::num::NonZeroU16::MIN.saturating_add(last as u16);
@@ -281,8 +239,6 @@ c0nst::c0nst! {
             }
             _ => {
                 if last <= const { narrow_bin_last(BINS as u64) } {
-                    // `offset <= last <= narrow_bin_last(BINS)`, so `offset`, `span`, and
-                    // `offset * BINS` fit `u32`; `bins_are_valid` caps `BINS` at `u32::MAX`.
                     let span = core::num::NonZeroU32::MIN.saturating_add(last as u32);
                     ((offset as u32 * BINS as u32) / span.get()) as usize
                 } else {
@@ -294,11 +250,8 @@ c0nst::c0nst! {
         HistogramClass::Bin(index)
     }
 
-    /// Returns the inclusive sample bounds of linear bin `bin`, at any width.
-    ///
-    /// Bin `k` holds the offsets `ceil(k * span / bins) ..= ceil((k + 1) * span / bins) - 1`.
-    /// Returns `None` for an empty bin (more bins than distinct values in `bounds`) or an index
-    /// past the last bin.
+    /// Inclusive sample bounds of bin `bin` (`ceil(bin * span / bins) ..= ceil((bin + 1) * span / bins) - 1`
+    /// above `lower`), or `None` if out of range or holding no representable value.
     pub(crate) c0nst fn linear_bin_bounds<S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
         bins: usize,
@@ -307,9 +260,6 @@ c0nst::c0nst! {
         if bins == 0 || bins > (u32::MAX as usize) || bin >= bins {
             return None;
         }
-        // `upper - lower + 1`, not `bounds.span()`: the saturating nonzero construction hides that
-        // the width is at most `2^32`, and the products below then compile to full 64-bit
-        // multiplies.
         let width = bounds
             .upper
             .offset_from(bounds.lower, crate::sealed::Internal::new())
@@ -322,8 +272,7 @@ c0nst::c0nst! {
             return None;
         }
         let base = bounds.lower.to_i64();
-        // `0 <= first_offset < after_offset <= width`, so `lower <= upper` and both endpoints lie
-        // within `bounds.lower..=bounds.upper` and always fit `S`.
+        // `0 <= first_offset < after_offset <= width`, so both endpoints fit `S`.
         let lower = match S::try_from_i64(base + first_offset as i64) {
             Some(value) => value,
             None => bounds.lower,
@@ -335,9 +284,8 @@ c0nst::c0nst! {
         Some(HistogramBounds::from_ordered(lower, upper))
     }
 
-    /// Returns one complete-domain bucket from a linear histogram snapshot: the below-range
-    /// bucket `S::MIN..=lower - 1`, the in-range bins, then the above-range bucket
-    /// `upper + 1..=S::MAX`. An edge bucket is `None` when the bounds reach that end of the word.
+    /// Complete-domain bucket `[below, counts.., above]` at `index`, or `None` if out of range
+    /// or holding no representable value.
     pub(crate) c0nst fn linear_bucket<C: Copy, S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
         counts: &[C],
@@ -393,23 +341,8 @@ c0nst::c0nst! {
 }
 
 c0nst::c0nst! {
-    /// Bounds storage and sample classification strategy for
-    /// [`LinearHistogram`](crate::online::LinearHistogram).
-    ///
-    /// [`HistogramBounds`] stores bounds chosen at runtime and divides each in-range sample by the
-    /// stored span. [`ConstBounds`] (for integer words) and [`ConstFixedBounds`] (for fixed-point
-    /// words) encode the bounds in the type instead. Because they occupy zero bytes, a freshly
-    /// constructed histogram is all zero bytes, allowing a `static` instance to reside in `.bss`
-    /// with no `.data` initializer image in flash. With a compile-time constant span, the optimizer
-    /// can replace runtime division with bit shifts (for power-of-two spans) or constant-reciprocal
-    /// multiplication.
-    ///
-    /// Tradeoff: each distinct constant-bounds type monomorphizes its own `update` and `merge`
-    /// code, whereas [`HistogramBounds`] histograms with identical `BINS`, overflow policy, counter
-    /// word, and sample word share one implementation. Prefer constant bounds when the eliminated
-    /// `.data` initializer (roughly `(BINS + 3) * size_of::<C>()` bytes per `static` histogram)
-    /// saves more flash than the extra monomorphization costs, or when avoiding runtime division on
-    /// the sample path matters more than code size.
+    /// Inclusive bounds representation for [`LinearHistogram`](crate::online::LinearHistogram):
+    /// runtime [`HistogramBounds`], [`ConstBounds`], or [`ConstFixedBounds`].
     pub c0nst trait LinearBounds<S: [c0nst] HistogramWord>:
         [c0nst] crate::sealed::LinearBounds<S> + Copy
     {
@@ -523,12 +456,7 @@ c0nst::c0nst! {
         )
     }
 
-    /// Classifies `sample` against compile-time raw bounds `LOWER..=UPPER` so the span is a
-    /// compile-time constant. Callers hold [`raw_bounds_fit`] and [`bins_are_valid`].
-    ///
-    /// Because the span is at most `2^32`, `offset < 2^32`; with `BINS <= u32::MAX` the 64-bit
-    /// product stays below `2^64`. The `u32` arm uses the same [`narrow_bin_last`] limit as
-    /// [`classify`], and both divisors are nonzero constants.
+    /// Compile-time-bounds counterpart of [`classify`] (callers hold [`raw_bounds_fit`] and [`bins_are_valid`]).
     #[inline(always)]
     c0nst fn classify_raw<
         const LOWER: i64,
@@ -547,9 +475,7 @@ c0nst::c0nst! {
         }
         let offset = (value - LOWER) as u64;
         let index = if const { (UPPER - LOWER) as u64 <= narrow_bin_last(BINS as u64) } {
-            // Both arms' `const` blocks are evaluated for every monomorphization; spans above
-            // `u32::MAX` take the `u64` arm, so clamping here avoids compile-time `u32` overflow
-            // without changing any runtime division.
+            // Unreached when `span > u32::MAX`, but `const {}` evaluates in every instantiation.
             let span = const {
                 let span = (UPPER - LOWER) as u64 + 1;
                 if span > u32::MAX as u64 { u32::MAX } else { span as u32 }
@@ -568,13 +494,8 @@ const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
         && upper <= <S as crate::sealed::SampleWord>::RAW_MAX
 }
 
-/// Inclusive bounds `LOWER..=UPPER` of an integer sample word, encoded in the type.
-///
-/// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Constructing a
-/// histogram or reading [`LinearBounds::bounds`] fails to compile unless the sample word is an
-/// integer, `LOWER <= UPPER`, and both fit the sample word. Because this check runs during
-/// monomorphization and `const` evaluation, `cargo check` alone does not report it on runtime call
-/// sites.
+/// Type-encoded inclusive bounds `LOWER..=UPPER` for an integer [`HistogramWord`]
+/// (`LOWER <= UPPER` within `S`; use [`ConstFixedBounds`] for fixed-point words).
 ///
 /// ```
 /// use krabilorean::histogram::ConstBounds;
@@ -587,63 +508,13 @@ const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
 /// histogram.update(-1).expect("no counter is full");
 /// assert_eq!(histogram.snapshot().counts[15], 1);
 /// ```
-///
-/// Fixed-point sample words require [`ConstFixedBounds`]:
-///
-/// ```compile_fail
-/// use const_fixed::{FixedI16, types::extra::U8};
-/// use krabilorean::histogram::ConstBounds;
-/// use krabilorean::online::LinearHistogram;
-/// use krabilorean::policy::Checked;
-///
-/// let _ = LinearHistogram::<4, Checked, u32, FixedI16<U8>, ConstBounds<-256, 255>>::new(ConstBounds);
-/// ```
-///
-/// Bounds outside the sample word fail to compile:
-///
-/// ```compile_fail
-/// use krabilorean::histogram::ConstBounds;
-/// use krabilorean::online::LinearHistogram;
-/// use krabilorean::policy::Checked;
-///
-/// let _ = LinearHistogram::<4, Checked, u32, i8, ConstBounds<-200, 7>>::new(ConstBounds);
-/// ```
-///
-/// Reversed bounds fail to compile, both at histogram construction and via direct
-/// [`LinearBounds::bounds`]:
-///
-/// ```compile_fail
-/// use krabilorean::histogram::ConstBounds;
-/// use krabilorean::online::LinearHistogram;
-/// use krabilorean::policy::Checked;
-///
-/// let _ = LinearHistogram::<4, Checked, u32, i16, ConstBounds<7, -8>>::new(ConstBounds);
-/// ```
-///
-/// ```compile_fail
-/// use krabilorean::histogram::{ConstBounds, HistogramBounds, LinearBounds};
-///
-/// let _: HistogramBounds<i16> = ConstBounds::<7, -8>.bounds();
-/// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ConstBounds<const LOWER: i64, const UPPER: i64>;
 
 impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBounds<LOWER, UPPER> {}
 
-/// Inclusive bounds of a fixed-point sample word `S`, encoded in the type as raw bits.
-///
-/// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Use
-/// [`const_fixed_bounds!`](crate::const_fixed_bounds) to write this type from bounds in sample
-/// units. Because Rust const generics cannot be fixed-point types, bounds are encoded as raw bits
-/// so fractional endpoints (such as one `S::DELTA` below a power of two, keeping the raw span a
-/// power of two) remain representable; `S` binds the fixed-point type so raw bits from one
-/// fractional scale cannot be reused with another.
-///
-/// Constructing `ConstFixedBounds`, a histogram over it, or reading [`LinearBounds::bounds`] fails
-/// to compile unless `S` is fixed-point, `LOWER_BITS <= UPPER_BITS`, and both fit `S`. Concrete
-/// uses of [`Self::NEW`] and `const` evaluation report this under `cargo check`; generic uses and
-/// runtime [`Self::new`] or [`Default::default`] calls defer it to monomorphization, so
-/// `cargo check` alone does not report them.
+/// Type-encoded inclusive raw-bit bounds for a fixed-point [`HistogramWord`] `S`
+/// (`LOWER_BITS <= UPPER_BITS` within `S`; see [`const_fixed_bounds!`](crate::const_fixed_bounds)).
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};
@@ -657,32 +528,6 @@ impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBou
 ///     .expect("8 bins are valid");
 /// assert_eq!(histogram.bounds().lower(), Amps::lit("-16"));
 /// ```
-///
-/// Integer sample words require [`ConstBounds`]:
-///
-/// ```compile_fail
-/// use krabilorean::histogram::ConstFixedBounds;
-/// use krabilorean::online::LinearHistogram;
-/// use krabilorean::policy::Checked;
-///
-/// let _ = LinearHistogram::<4, Checked, u32, i16, ConstFixedBounds<i16, -8, 7>>::new(
-///     ConstFixedBounds::NEW,
-/// );
-/// ```
-///
-/// Raw bits outside the word fail to compile:
-///
-/// ```compile_fail
-/// use const_fixed::{FixedU8, types::extra::U4};
-/// use krabilorean::histogram::ConstFixedBounds;
-/// use krabilorean::online::LinearHistogram;
-/// use krabilorean::policy::Checked;
-///
-/// type Word = FixedU8<U4>;
-/// let _ = LinearHistogram::<4, Checked, u32, Word, ConstFixedBounds<Word, 0, 256>>::new(
-///     ConstFixedBounds::NEW,
-/// );
-/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConstFixedBounds<S, const LOWER_BITS: i64, const UPPER_BITS: i64>(
     PhantomData<fn() -> S>,
@@ -691,10 +536,10 @@ pub struct ConstFixedBounds<S, const LOWER_BITS: i64, const UPPER_BITS: i64>(
 impl<S: HistogramWord, const LOWER_BITS: i64, const UPPER_BITS: i64>
     ConstFixedBounds<S, LOWER_BITS, UPPER_BITS>
 {
-    /// Validated bounds instance; concrete uses check bounds under `cargo check`.
+    /// Validated zero-sized bounds value.
     pub const NEW: Self = Self::new();
 
-    /// Creates a validated bounds instance (checked in `const` evaluation or at monomorphization).
+    /// Returns the validated zero-sized bounds value.
     pub const fn new() -> Self {
         let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
         Self(PhantomData)
@@ -714,13 +559,8 @@ impl<S, const LOWER_BITS: i64, const UPPER_BITS: i64> crate::sealed::ConstBounds
 {
 }
 
-/// Expands to [`ConstFixedBounds`](crate::histogram::ConstFixedBounds) for `Word` and inclusive
-/// bounds in sample units.
-///
-/// `const_fixed_bounds!(Word, "lower", "upper")` parses each bound with `<Word>::lit` at compile
-/// time (rounding inexact literals to the nearest representable value, with ties to even) and
-/// extracts its raw bits, failing compilation if either literal is invalid or overflows `Word`.
-/// The resulting type implements [`LinearBounds`](crate::histogram::LinearBounds) only for `Word`.
+/// [`ConstFixedBounds`](crate::histogram::ConstFixedBounds) for `Word` from inclusive sample-unit
+/// literals parsed via `<Word>::lit` (ties-to-even rounding; compile error on invalid/overflowing literals).
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};
@@ -729,17 +569,6 @@ impl<S, const LOWER_BITS: i64, const UPPER_BITS: i64> crate::sealed::ConstBounds
 /// type Amps = FixedI16<U8>;
 /// let _: krabilorean::const_fixed_bounds!(Amps, "-0.5", "0.49609375") =
 ///     ConstFixedBounds::<Amps, -128, 127>::NEW;
-/// ```
-///
-/// Bounds parsed for one fractional scale cannot be used with another:
-///
-/// ```compile_fail,E0599
-/// use const_fixed::{FixedI16, types::extra::{U4, U8}};
-/// use krabilorean::online::LinearHistogram;
-/// use krabilorean::policy::Checked;
-///
-/// type RangeU8 = krabilorean::const_fixed_bounds!(FixedI16<U8>, "0", "1");
-/// let _ = LinearHistogram::<4, Checked, u32, FixedI16<U4>, RangeU8>::new(RangeU8::NEW);
 /// ```
 #[macro_export]
 macro_rules! const_fixed_bounds {

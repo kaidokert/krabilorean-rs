@@ -1,4 +1,4 @@
-//! Constant-state complete-domain power-of-two logarithmic histogram.
+//! Online base-2 logarithmic histogram.
 
 use core::marker::PhantomData;
 
@@ -9,18 +9,12 @@ use crate::policy::{Checked, CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
 
-/// Returns whether `N` can partition the [`HistogramWord::POWER_OF_TWO_CELLS`] canonical cells of
-/// the sample word `S`: 16 for `i8`, 32 for `i16`, 64 for `i32`, and 8, 16, and 32 for `u8`,
-/// `u16`, and `u32`.
+/// Returns whether `1 <= N && N <=` [`HistogramWord::POWER_OF_TWO_CELLS`].
 pub const fn power_of_two_buckets_are_valid<const N: usize, S: HistogramWord>() -> bool {
     N > 0 && N <= S::POWER_OF_TWO_CELLS
 }
 
-/// Borrowed power-of-two histogram state.
-///
-/// `C` is the counter word and `S` is the sample word whose partition the counts use. Every word
-/// implements [`BucketView`] in its own word, with the bounds of
-/// [`PowerOfTwoHistogramSnapshot::bucket_bounds`].
+/// Borrowed [`PowerOfTwoHistogram`] snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PowerOfTwoHistogramSnapshot<'a, const N: usize, C, S> {
     /// Per-bucket counts in increasing value order.
@@ -96,22 +90,7 @@ c0nst::c0nst! {
     }
 }
 
-/// Exact division-free `N`-bucket logarithmic histogram over the complete domain of the sample
-/// word `S`.
-///
-/// `C` is the counter word (`u8`, `u16`, `u32`, or `u64`): each bucket and the sample count are
-/// stored in `C`, and `O` rejects or saturates an update that `C` cannot count.
-///
-/// The full-resolution partition has `M =` [`HistogramWord::POWER_OF_TWO_CELLS`] cells:
-///
-/// - **Signed words, `M = 2 * S::BITS`:** `S::BITS` negative base-2 magnitude classes (the widest
-///   holding only `S::MIN`), then zero, then `S::BITS - 1` positive classes.
-/// - **Unsigned words, `M = S::BITS`:** `[0, 1]`, then the octaves `[2^k, 2^(k + 1) - 1]` for `k`
-///   in `1..S::BITS`. Zero shares the lowest cell with one.
-///
-/// `N` in `1..=M` coarsens adjacent cells by `floor(cell * N / M)` while preserving
-/// complete-domain coverage and exact counts; `M` is a power of two, so coarsening compiles to a
-/// bit shift.
+/// Division-free `N`-bucket base-2 histogram coarsening [`HistogramWord::POWER_OF_TWO_CELLS`] (`1 <= N <= M`) via `floor(cell * N / M)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PowerOfTwoHistogram<const N: usize, O, C, S> {
     counts: [C; N],
@@ -184,9 +163,7 @@ c0nst::c0nst! {
             if !power_of_two_buckets_are_valid::<N, S>() || index >= N {
                 return None;
             }
-            // Bucket `index` holds the cells `c` with `floor(c * N / M) == index`, a contiguous
-            // run from `ceil(index * M / N)` to `ceil((index + 1) * M / N) - 1` for `M` cells.
-            // `1 <= N <= M`, so the run is non-empty and both cell indices lie in `0..M`.
+            // Cells `c` with `floor(c * N / M) == index`; `1 <= N <= M` keeps the run non-empty.
             let cells = S::POWER_OF_TWO_CELLS;
             let first = (index * cells).div_ceil(N);
             let last = ((index + 1) * cells).div_ceil(N) - 1;
@@ -244,9 +221,6 @@ c0nst::c0nst! {
             C: [c0nst] CounterWord,
             S: [c0nst] HistogramWord,
         {
-            // `new` validated `1 <= N <= S::POWER_OF_TWO_CELLS`, and `power_of_two_cell() < M`,
-            // so `index < N`; `split_at_checked` keeps LLVM from linking `panic_bounds_check`
-            // across the division.
             let index = (sample.power_of_two_cell() * N) / S::POWER_OF_TWO_CELLS;
             let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
                 return Err(Error::InvalidConfiguration);

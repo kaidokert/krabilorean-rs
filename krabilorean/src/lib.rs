@@ -35,16 +35,13 @@ pub mod sample;
 pub mod view;
 pub mod windowed;
 
-/// A shift amount proved below the bit width of `T`, as taken by the rounding APIs so they need
-/// no runtime range check.
+/// Bit index strictly below `T::BITS`.
 pub use const_num_traits::BitIndex;
 pub use error::Error;
 pub use quality::Quality;
 
 mod sealed {
-    /// Proof of a call from inside the crate. Its field is private, so safe code in another crate
-    /// can't build one, and so can't call a method that takes it. (`unsafe` code can conjure
-    /// any zero-sized value; that is outside this guarantee.)
+    /// Crate-private call token.
     #[derive(Clone, Copy)]
     pub struct Internal(());
 
@@ -54,33 +51,23 @@ mod sealed {
         }
     }
 
-    /// The name of an integer type as it appears in semantic ids: `i8` to `i128` and `u8` to
-    /// `u128`. A sample word supplies its own name and its accumulator types' names this way.
     pub trait IntegerName {
-        /// The type's name, such as `i16` or `u128`.
         const NAME: &'static str;
     }
 
     c0nst::c0nst! {
         pub c0nst trait OverflowPolicy {}
 
-        /// Seal of `arithmetic::RoundingPolicy`.
         pub c0nst trait RoundingPolicy {}
 
-        /// Seal of `policy::Accumulator`.
         pub c0nst trait Accumulator {}
 
-        /// Seal of `policy::CounterWord`.
         pub c0nst trait CounterWord {}
 
-        /// Seal of the public `ExactBucketView`.
         pub c0nst trait ExactBucketView {}
 
-        /// Seal of `online::MergeableOnline`.
         pub c0nst trait MergeableOnline {}
 
-        /// Seal of the public `SampleValue`, with the comparisons that comparison-only families need.
-        /// Families read these instead of matching on a type, so a new sample type changes no family.
         pub c0nst trait SampleValue: Sized + IntegerName {
             /// `self > threshold`, compared by value in the type's own order.
             fn above(self, threshold: Self) -> bool;
@@ -89,77 +76,49 @@ mod sealed {
             fn at_or_above(self, threshold: Self) -> bool;
         }
 
-        /// Seal of the public `SampleWord`, with the exact operations families need from any integer
-        /// or fixed-point word.
         pub c0nst trait SampleWord: [c0nst] SampleValue {
             /// Exact `|self - other|`, at most `2^BITS - 1`, widened to `u64`.
             fn absolute_difference(self, other: Self) -> u64;
-            /// Lowest raw value of the word as `i64`: the value itself for an integer word, its
-            /// bits for a fixed-point word.
+            /// Lowest raw value of the word as `i64` (bits for fixed-point words).
             const RAW_MIN: i64;
             /// Highest raw value of the word as `i64`.
             const RAW_MAX: i64;
-            /// Distinguishes fixed-point words from integer words so compile-time value markers
-            /// (`Const*`) and raw-bit markers (`ConstFixed*`) cannot be mixed, preventing integer
-            /// literals from silently acting as raw fixed-point bits.
+            /// `true` for fixed-point words (`ConstFixed*`), `false` for integer words (`Const*`).
             const FIXED_POINT: bool;
-            /// Reconstructs the word whose raw value is `raw`. Callers must hold
-            /// `RAW_MIN <= raw <= RAW_MAX`.
+            /// Reconstructs the word whose raw value is `raw` (`RAW_MIN <= raw <= RAW_MAX`).
             fn from_raw_i64(raw: i64, internal: Internal) -> Self;
         }
 
-        /// Seal of the public `MomentWord`.
         pub c0nst trait MomentWord: [c0nst] SampleWord {}
 
-        /// Crate-internal kernels on a histogram word. They have preconditions the type system does
-        /// not carry (`self >= lower` for `offset_from`, `lower <= upper` for `span_values`).
-        /// Sealing stops other crates implementing them, and the [`Internal`] argument stops safe
-        /// code in other crates calling them.
         pub c0nst trait HistogramWord: [c0nst] SampleWord {
-            /// `self - lower` for `self >= lower`, exact in `u64`. Callers must hold
-            /// `self >= lower`.
+            /// `self - lower` in `u64`; callers must hold `self >= lower`.
             fn offset_from(self, lower: Self, internal: Internal) -> u64;
-            /// Number of distinct words in `lower..=upper`, in `1..=2^BITS`. Callers must hold
-            /// `lower <= upper`.
+            /// Distinct representable values in `lower..=upper`; callers must hold `lower <= upper`.
             fn span_values(lower: Self, upper: Self, internal: Internal) -> core::num::NonZeroU64;
         }
 
-        /// Exact operations on a moment sum type (`i64` for signed words, `u64` for unsigned ones)
-        /// that the moment families need, given the word's square-sum type `SquareSum` and its mean
-        /// type `Mean`. A word states them as bounds on its `Sum`.
         pub c0nst trait SumOps<SquareSum, Mean>: Copy {
-            /// `self * self` for a sample widened into the sum type. Exact only under that
-            /// precondition: a word's square is at most `MIN^2 <= 2^62` signed or `MAX^2 < 2^64`
-            /// unsigned, and fits `SquareSum`. A larger sum, such as a snapshot's `sum`, would
-            /// overflow, so the [`Internal`] argument stops safe code in other crates calling it.
+            /// `self * self`; callers must pass a single widened sample.
             fn square(self, internal: Internal) -> SquareSum;
             /// `|self|` in `u128`.
             fn magnitude(self) -> u128;
             /// The exact mean `self / samples`.
             fn mean(self, samples: core::num::NonZeroU32) -> Mean;
-            /// A window's exact `i64` sum in this type, or `None` if it doesn't fit. A window sum
-            /// of an unsigned word is never negative, so it always fits.
+            /// Narrows a window's exact `i64` sum to `Self`, or `None` if out of range.
             fn from_window_sum(sum: i64) -> Option<Self>;
         }
 
-        /// Exact operations on a moment square-sum type (`u64` or `u128`).
         pub c0nst trait SquareSumOps: Copy {
             /// Exact widening to `u128`.
             fn to_u128(self) -> u128;
-            /// `samples * self`, or `None` when it doesn't fit `u128`. A `u64` square sum times a
-            /// `u32` count is below `2^96`, so it always fits; a `u128` one is checked, because a
-            /// hand-built snapshot can hold any value.
+            /// Checked `samples * self` in `u128`.
             fn scaled(self, samples: core::num::NonZeroU32) -> Option<u128>;
         }
 
-        /// Seal of the public `WindowWord`.
         pub c0nst trait WindowWord: [c0nst] MomentWord {}
 
-        /// Exact windowed-profile arithmetic on a centered-sample type: `i32` for words of at most
-        /// 16 bits, `i64` for 32-bit words. `Wide` holds every centered product sum and `Unsigned`
-        /// every square sum, energy, and variance numerator of a window of at most
-        /// `windowed::MAX_PROVEN_BASIC_SAMPLES` samples; `sample::window_wide_bits` states the
-        /// bound and each word's invocation checks it at compile time.
+        /// Centered-sample arithmetic lane (`i32` or `i64`) backing `sample::WindowWord`.
         pub c0nst trait WindowLane: Copy + Eq + core::fmt::Debug {
             /// Signed product-sum type: `i64` or `i128`.
             type Wide: Copy + Eq + core::fmt::Debug + IntegerName;
@@ -171,7 +130,7 @@ mod sealed {
             const ZERO_WIDE: Self::Wide;
             /// Zero square sum.
             const ZERO_UNSIGNED: Self::Unsigned;
-            /// Bits of `Self`, `Wide`, and `Unsigned`, for the compile-time width checks.
+            /// Bits of `Self`.
             const BITS: u32;
             /// Bits of `Wide`.
             const WIDE_BITS: u32;
@@ -179,8 +138,7 @@ mod sealed {
             const UNSIGNED_BITS: u32;
             /// `value` narrowed to the centered type, or `None` outside it.
             fn from_i64(value: i64) -> Option<Self>;
-            /// `sample^2` for a sample of a word that uses this lane, widened to `i64`: exact for
-            /// `|sample| <= 2^16` in the `i32` lane and `|sample| < 2^32` in the `i64` lane.
+            /// Exact `sample^2` for a single widened sample in this lane.
             fn sample_square(sample: i64) -> Self::Unsigned;
             /// Exact `self^2`.
             fn square(self) -> Self::Unsigned;
@@ -196,23 +154,20 @@ mod sealed {
                 squares: Self::Unsigned,
                 sum: i64,
             ) -> Option<Self::Unsigned>;
-            /// Direct biased autocorrelation at `lag` of the first `len` centered samples,
-            /// normalized by `energy` to signed Q30.
+            /// Biased autocorrelation at `lag` of the first `len` centered samples, truncated to Q30.
             fn correlation(
                 centered: &[Self],
                 len: usize,
                 lag: usize,
                 energy: Self::Unsigned,
             ) -> Result<i32, crate::Error>;
-            /// `numerator / denominator` in signed Q30, truncated toward zero. The ratio must lie
-            /// in `[-1, 1]` and the denominator must be nonzero.
+            /// Truncating signed Q30 `numerator / denominator` for `denominator > 0` and ratio in `[-1, 1]`.
             fn ratio_to_q30(
                 numerator: Self::Wide,
                 denominator: Self::Unsigned,
             ) -> Result<i32, crate::Error>;
         }
 
-        /// Seal of `online::ThresholdSource`: threshold compatibility and compile-time validity.
         pub c0nst trait ThresholdSource<S> {
             /// Whether two summaries with these thresholds can merge.
             fn matches(&self, other: &Self) -> bool;
@@ -220,11 +175,9 @@ mod sealed {
             const VALID: ();
         }
 
-        /// Marker for bounds representations carried in the type, allowing `LinearHistogram` to
-        /// provide `bounds()` alongside the stable `const fn` accessor on runtime bounds.
+        /// Marker for type-encoded `LinearBounds` implementations.
         pub trait ConstBounds {}
 
-        /// Seal of `histogram::LinearBounds`: sample classification, compatibility, and validity.
         pub c0nst trait LinearBounds<S> {
             /// Maps `sample` to its linear bin among `BINS` or its out-of-range side.
             #[allow(private_interfaces)]
@@ -235,6 +188,185 @@ mod sealed {
             const VALID: ();
         }
     }
+}
+
+#[doc(hidden)]
+pub mod __compile_fail_doctests {
+    //! Compile-fail regression doctests.
+    //!
+    //! ```compile_fail,E0603
+    //! use krabilorean::sample::HistogramWord;
+    //! fn offset<S: HistogramWord>(a: S, b: S) -> u64 {
+    //!     a.offset_from(b, krabilorean::sealed::Internal::new())
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0061
+    //! use krabilorean::sample::HistogramWord;
+    //! fn offset<S: HistogramWord>(a: S, b: S) -> u64 {
+    //!     a.offset_from(b)
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::sample::MomentWord;
+    //! fn square<S: MomentWord>(sum: S::Sum) -> S::SquareSum {
+    //!     sum.square()
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::online::Extrema;
+    //! use krabilorean::policy::Checked;
+    //! let _ = Extrema::<Checked, u32, f32>::new();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::online::RunningMoments;
+    //! use krabilorean::policy::Checked;
+    //! let _ = RunningMoments::<Checked, u32, Finite<f32>>::new();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use const_fixed::{FixedI16, types::extra::U8};
+    //! use krabilorean::histogram::ConstBounds;
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let _ = LinearHistogram::<4, Checked, u32, FixedI16<U8>, ConstBounds<-256, 255>>::new(ConstBounds);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::ConstBounds;
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let _ = LinearHistogram::<4, Checked, u32, i8, ConstBounds<-200, 7>>::new(ConstBounds);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::ConstBounds;
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let _ = LinearHistogram::<4, Checked, u32, i16, ConstBounds<7, -8>>::new(ConstBounds);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::{ConstBounds, HistogramBounds, LinearBounds};
+    //! let _: HistogramBounds<i16> = ConstBounds::<7, -8>.bounds();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::ConstFixedBounds;
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let _ = LinearHistogram::<4, Checked, u32, i16, ConstFixedBounds<i16, -8, 7>>::new(
+    //!     ConstFixedBounds::NEW,
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use const_fixed::{FixedU8, types::extra::U4};
+    //! use krabilorean::histogram::ConstFixedBounds;
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! type Word = FixedU8<U4>;
+    //! let _ = LinearHistogram::<4, Checked, u32, Word, ConstFixedBounds<Word, 0, 256>>::new(
+    //!     ConstFixedBounds::NEW,
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use const_fixed::{FixedI16, types::extra::{U4, U8}};
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! type RangeU8 = krabilorean::const_fixed_bounds!(FixedI16<U8>, "0", "1");
+    //! let _ = LinearHistogram::<4, Checked, u32, FixedI16<U4>, RangeU8>::new(RangeU8::NEW);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use const_fixed::{FixedI16, types::extra::U8};
+    //! use krabilorean::online::{ConstThreshold, ThresholdCrossings};
+    //! use krabilorean::policy::Checked;
+    //! let _ = ThresholdCrossings::<Checked, u32, FixedI16<U8>, ConstThreshold<256>>::new(ConstThreshold);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::online::{ConstThreshold, ThresholdRuns};
+    //! use krabilorean::policy::Checked;
+    //! let _ = ThresholdRuns::<Checked, u32, u8, ConstThreshold<256>>::new(ConstThreshold);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::online::{ConstThreshold, ThresholdSource};
+    //! let _: u8 = ThresholdSource::threshold(&ConstThreshold::<256>);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::online::{ConstFixedThreshold, ThresholdRuns};
+    //! use krabilorean::policy::Checked;
+    //! let _ = ThresholdRuns::<Checked, u32, i16, ConstFixedThreshold<i16, 7>>::new(
+    //!     ConstFixedThreshold::NEW,
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use const_fixed::{FixedU8, types::extra::U4};
+    //! use krabilorean::online::{ConstFixedThreshold, ThresholdCrossings};
+    //! use krabilorean::policy::Checked;
+    //! type Word = FixedU8<U4>;
+    //! let _ = ThresholdCrossings::<Checked, u32, Word, ConstFixedThreshold<Word, -1>>::new(
+    //!     ConstFixedThreshold::NEW,
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use const_fixed::{FixedI16, types::extra::{U4, U8}};
+    //! use krabilorean::online::ThresholdCrossings;
+    //! use krabilorean::policy::Checked;
+    //! type LimitU8 = krabilorean::const_fixed_threshold!(FixedI16<U8>, "1");
+    //! let _ = ThresholdCrossings::<Checked, u32, FixedI16<U4>, LimitU8>::new(LimitU8::NEW);
+    //! ```
+    //!
+    //! ```compile_fail,E0451
+    //! use krabilorean::online::{EmptyOnlineProfile, OnlineBuilder};
+    //! use krabilorean::policy::Checked;
+    //! let mut profile = OnlineBuilder::<i16>::new().extrema::<Checked, u32>().build();
+    //! profile.update(42).unwrap();
+    //! let _ = EmptyOnlineProfile { profile };
+    //! ```
+    //!
+    //! ```compile_fail,E0603
+    //! use krabilorean::online::Slot;
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::online::OnlineBuilder;
+    //! use krabilorean::policy::Checked;
+    //! let builder = match OnlineBuilder::<i16>::new().ew_mean::<2, Checked, u32>() {
+    //!     Ok(value) => value,
+    //!     Err(_) => return,
+    //! };
+    //! let mut left = builder.build();
+    //! let right = left;
+    //! left.merge(&right);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::RunningMoments;
+    //! use krabilorean::policy::Checked;
+    //! let _ = RunningMoments::<Checked, u64, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::SuccessiveDifference;
+    //! use krabilorean::policy::Checked;
+    //! let _ = SuccessiveDifference::<Checked, u64, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::Workspace;
+    //! let workspace = Workspace::<256, 8, 8, u8, i16>::new();
+    //! ```
 }
 
 #[cfg(test)]
