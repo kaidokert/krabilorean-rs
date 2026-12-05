@@ -208,7 +208,7 @@ c0nst::c0nst! {
     }
 
     /// Sealed marker for exact (non-sketch) [`BucketView`]s whose bucket counts sum to
-    /// [`BucketView::samples`].
+    /// [`BucketView::samples`] while unsaturated.
     pub c0nst trait ExactBucketView<C, S>:
         [c0nst] BucketView<C, S> + [c0nst] crate::sealed::ExactBucketView
     {
@@ -218,9 +218,12 @@ c0nst::c0nst! {
     pub c0nst trait ExactDistributionQueries<C: [c0nst] CounterWord, S: [c0nst] SampleValue>:
         [c0nst] ExactBucketView<C, S>
     {
-        /// Returns occupied bucket slots after validating that counts sum to `samples`.
+        /// Occupied and total bucket slots, or [`Error::Overflow`] if saturated.
         #[allow(clippy::question_mark)]
         fn occupancy(&self) -> Result<Occupancy, Error> {
+            if self.quality().is_saturated() {
+                return Err(Error::Overflow);
+            }
             let slots = self.bucket_slots();
             let mut occupied = 0_usize;
             let mut total = 0_u64;
@@ -244,9 +247,12 @@ c0nst::c0nst! {
             Ok(Occupancy { occupied, slots })
         }
 
-        /// Returns the lowest-index populated bucket having the largest count.
+        /// Lowest-index populated bucket with the largest count, or [`Error::Overflow`] if saturated.
         #[allow(clippy::question_mark)]
         fn mode(&self) -> Result<Option<BucketMode<C, S>>, Error> {
+            if self.quality().is_saturated() {
+                return Err(Error::Overflow);
+            }
             let slots = self.bucket_slots();
             let mut mode: Option<BucketMode<C, S>> = None;
             let mut largest = 0_u64;
@@ -278,13 +284,16 @@ c0nst::c0nst! {
             Ok(mode)
         }
 
-        /// Returns inclusive value bounds containing the order-statistic rank
-        /// `floor(q * (samples - 1))`.
+        /// Inclusive value bounds containing rank `floor(q * (samples - 1))`, or [`Error::Overflow`]
+        /// if saturated.
         #[allow(clippy::question_mark)]
         fn quantile_bounds(
             &self,
             quantile: Quantile,
         ) -> Result<Option<QuantileBounds<C, S>>, Error> {
+            if self.quality().is_saturated() {
+                return Err(Error::Overflow);
+            }
             let rank = match self.samples().into_nonzero() {
                 Some(samples) => Some(C::rank(quantile, samples)),
                 None => None,
@@ -614,6 +623,12 @@ mod tests {
             quality: Quality::Saturated,
             ..populated
         };
+        assert_eq!(saturated_view.occupancy(), Err(Error::Overflow));
+        assert_eq!(saturated_view.mode(), Err(Error::Overflow));
+        assert_eq!(
+            saturated_view.quantile_bounds(Quantile::new(1, 2).expect("valid")),
+            Err(Error::Overflow)
+        );
         assert_eq!(saturated_view.tail_bounds(3), Err(Error::Overflow));
 
         let overflowing_u64 = DummyView::<u64> {

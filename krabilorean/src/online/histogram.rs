@@ -600,6 +600,27 @@ mod tests {
         assert_eq!(left.snapshot().quality, Quality::Saturated);
         left.update(0).expect("already saturated update succeeds");
         assert_eq!(left.snapshot().quality, Quality::Saturated);
+
+        let mut u8_sat = LinearHistogram::<2, Saturating, u8, u8>::new(
+            HistogramBounds::from_u8(0, 1).expect("valid"),
+        )
+        .expect("valid");
+        for _ in 0..u8::MAX {
+            u8_sat.update(0).expect("fits");
+        }
+        u8_sat.update(1).expect("saturates samples at 255");
+        let snap = u8_sat.snapshot();
+        assert_eq!(
+            (snap.counts, snap.samples, snap.quality),
+            (&[255, 1], 255, Quality::Saturated)
+        );
+        assert_eq!(snap.occupancy(), Err(Error::Overflow));
+        assert_eq!(snap.mode(), Err(Error::Overflow));
+        assert_eq!(
+            snap.quantile_bounds(Quantile::new(1, 2).expect("valid")),
+            Err(Error::Overflow)
+        );
+        assert_eq!(snap.tail_bounds(0), Err(Error::Overflow));
     }
 
     #[test]

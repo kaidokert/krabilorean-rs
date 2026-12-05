@@ -38,7 +38,8 @@ const _: () = assert!(
 
 type Policies<R, O, S> = PhantomData<fn() -> (R, O, S)>;
 
-/// Exponentially weighted Q`FRACTIONAL_BITS` `i64` mean (`O` governs `C` only): seeded with `x_q`, then `mean' = mean + R((x_q - mean) / 2^ALPHA_SHIFT)`.
+/// Exponentially weighted `i64` mean in raw-bit Q`FRACTIONAL_BITS` (`+ S::FRACTIONAL_BITS` in
+/// sample units; `O` governs `C` only): seeded with `x_q`, then `mean' = mean + R((x_q - mean) / 2^ALPHA_SHIFT)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EwMean<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C, S> {
     samples: C,

@@ -171,7 +171,7 @@ c0nst::c0nst! {
 
     /// Computes `floor(sqrt(variance))` in `S::Magnitude` from a raw-unit variance ratio (such as
     /// [`RawMomentsSnapshot::population_variance`](crate::online::RawMomentsSnapshot::population_variance)),
-    /// or [`Error::Overflow`] if a hand-built ratio exceeds `S::Magnitude`.
+    /// or [`Error::Overflow`] if the floored root exceeds `S::Magnitude`.
     pub c0nst fn standard_deviation_floor<
         S: [c0nst] FixedPointWord,
         N: [c0nst] crate::sealed::SquareSumOps,

@@ -40,7 +40,8 @@ const _: () = assert!(
             == core::mem::size_of::<EwVarianceSnapshot<u64>>()
 );
 
-/// Exponentially weighted Q`FRACTIONAL_BITS` `i64` mean and `u128` central variance (`O` governs `C` only): from `(x_q, 0)`,
+/// Exponentially weighted `i64` mean (raw-bit Q`FRACTIONAL_BITS`, `+ S::FRACTIONAL_BITS` in sample
+/// units) and `u128` central variance (`O` governs `C` only): from `(x_q, 0)`,
 /// `mean' = mean + R((x_q - mean) / 2^ALPHA_SHIFT)` and `var' = var + R(((x_q - mean)(x_q - mean') - var) / 2^ALPHA_SHIFT)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EwVariance<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C, S> {

@@ -5,8 +5,8 @@ use core::marker::PhantomData;
 use crate::Error;
 
 c0nst::c0nst! {
-    /// Indexed view of `S` samples; [`Self::sample`] must return `Some` for `index < self.len()`,
-    /// or consumers return [`Error::ViewContractViolation`].
+    /// Stable indexed view of `S` samples: [`Self::len`] and in-range [`Self::sample`] values must
+    /// stay constant, and `index < self.len()` must return `Some` (or [`Error::ViewContractViolation`]).
     pub c0nst trait SampleView<S> {
         /// Number of samples visible through the view.
         fn len(&self) -> usize;

@@ -154,11 +154,11 @@ pub struct OnlineBuilder<
     word: PhantomData<fn() -> S>,
 }
 
-/// Builder type after selecting the standard Q16 EWMA.
+/// Builder type after [`OnlineBuilder::ew_mean`].
 pub type WithQ16EwMean<const ALPHA_SHIFT: u32, S, E, M, D, H, C, U, O, Count> =
     OnlineBuilder<S, E, EwMean<ALPHA_SHIFT, 16, NearestTiesAway, O, Count, S>, M, D, H, C, U>;
 
-/// Builder type after selecting an explicitly represented EWMA.
+/// Builder type after [`OnlineBuilder::ew_mean_with`].
 pub type WithEwMean<
     const ALPHA_SHIFT: u32,
     const FRACTIONAL_BITS: u32,
@@ -174,11 +174,11 @@ pub type WithEwMean<
     Count,
 > = OnlineBuilder<S, E, EwMean<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, Count, S>, M, D, H, C, U>;
 
-/// Builder type after selecting the standard Q16 exponentially weighted variance.
+/// Builder type after [`OnlineBuilder::ew_variance`].
 pub type WithQ16EwVariance<const ALPHA_SHIFT: u32, S, E, M, D, H, C, U, O, Count> =
     OnlineBuilder<S, E, EwVariance<ALPHA_SHIFT, 16, NearestTiesAway, O, Count, S>, M, D, H, C, U>;
 
-/// Builder type after selecting an explicitly represented exponentially weighted variance.
+/// Builder type after [`OnlineBuilder::ew_variance_with`].
 pub type WithEwVariance<
     const ALPHA_SHIFT: u32,
     const FRACTIONAL_BITS: u32,
@@ -274,7 +274,7 @@ impl<S: SampleValue, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Copy>
 impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
     OnlineBuilder<S, E, Disabled, M, D, H, C, U>
 {
-    /// Selects Q16 [`EwMean`] (`alpha = 2^-ALPHA_SHIFT`, [`NearestTiesAway`]).
+    /// Selects [`EwMean`] with `FRACTIONAL_BITS = 16` (raw-bit Q16; `+ S::FRACTIONAL_BITS` in sample units) and [`NearestTiesAway`].
     #[allow(clippy::type_complexity)]
     pub const fn ew_mean<const ALPHA_SHIFT: u32, O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -326,7 +326,7 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
         }
     }
 
-    /// Selects Q16 [`EwVariance`] (`alpha = 2^-ALPHA_SHIFT`, [`NearestTiesAway`]).
+    /// Selects [`EwVariance`] with `FRACTIONAL_BITS = 16` (raw-bit Q16 mean, `+ S::FRACTIONAL_BITS` in sample units; variance uses twice that) and [`NearestTiesAway`].
     #[allow(clippy::type_complexity)]
     pub const fn ew_variance<const ALPHA_SHIFT: u32, O: OverflowPolicy, Count: CounterWord>(
         self,
