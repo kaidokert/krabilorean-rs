@@ -571,9 +571,10 @@ const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
 /// Inclusive bounds `LOWER..=UPPER` of an integer sample word, encoded in the type.
 ///
 /// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Constructing a
-/// histogram or reading [`LinearBounds::bounds`] fails to compile unless `LOWER <= UPPER` and both
-/// fit the sample word. Because this check runs during monomorphization and `const` evaluation,
-/// `cargo check` alone does not report it on runtime call sites.
+/// histogram or reading [`LinearBounds::bounds`] fails to compile unless the sample word is an
+/// integer, `LOWER <= UPPER`, and both fit the sample word. Because this check runs during
+/// monomorphization and `const` evaluation, `cargo check` alone does not report it on runtime call
+/// sites.
 ///
 /// ```
 /// use krabilorean::histogram::ConstBounds;
@@ -634,14 +635,15 @@ impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBou
 /// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Use
 /// [`const_fixed_bounds!`](crate::const_fixed_bounds) to write this type from bounds in sample
 /// units. Because Rust const generics cannot be fixed-point types, bounds are encoded as raw bits
-/// while `S` binds the fixed-point format so fractional endpoints (such as one `<Word>::DELTA`
-/// below a power of two, keeping the raw span a power of two) remain representable without
-/// allowing raw bits from one fractional scale to be reused with another.
+/// so fractional endpoints (such as one `S::DELTA` below a power of two, keeping the raw span a
+/// power of two) remain representable; `S` binds the fixed-point type so raw bits from one
+/// fractional scale cannot be reused with another.
 ///
-/// Constructing a marker or histogram fails to compile unless `S` is fixed-point,
-/// `LOWER_BITS <= UPPER_BITS`, and both fit `S` (reported immediately when referencing
-/// [`Self::NEW`] or in `const` contexts, and during monomorphization for runtime [`Self::new`]
-/// calls).
+/// Constructing `ConstFixedBounds`, a histogram over it, or reading [`LinearBounds::bounds`] fails
+/// to compile unless `S` is fixed-point, `LOWER_BITS <= UPPER_BITS`, and both fit `S`. Concrete
+/// uses of [`Self::NEW`] and `const` evaluation report this under `cargo check`; generic uses and
+/// runtime [`Self::new`] or [`Default::default`] calls defer it to monomorphization, so
+/// `cargo check` alone does not report them.
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};
@@ -689,10 +691,10 @@ pub struct ConstFixedBounds<S, const LOWER_BITS: i64, const UPPER_BITS: i64>(
 impl<S: HistogramWord, const LOWER_BITS: i64, const UPPER_BITS: i64>
     ConstFixedBounds<S, LOWER_BITS, UPPER_BITS>
 {
-    /// Validated zero-sized bounds marker.
+    /// Validated bounds instance; concrete uses check bounds under `cargo check`.
     pub const NEW: Self = Self::new();
 
-    /// Returns the validated zero-sized bounds marker.
+    /// Creates a validated bounds instance (checked in `const` evaluation or at monomorphization).
     pub const fn new() -> Self {
         let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
         Self(PhantomData)
@@ -712,13 +714,13 @@ impl<S, const LOWER_BITS: i64, const UPPER_BITS: i64> crate::sealed::ConstBounds
 {
 }
 
-/// Expands to [`ConstFixedBounds`] bound to `Word` for inclusive bounds given in sample units.
+/// Expands to [`ConstFixedBounds`](crate::histogram::ConstFixedBounds) for `Word` and inclusive
+/// bounds in sample units.
 ///
 /// `const_fixed_bounds!(Word, "lower", "upper")` parses each bound with `<Word>::lit` at compile
-/// time (rounding non-dyadic decimals to nearest with ties to even) and extracts its raw bits,
-/// failing compilation if either literal is invalid or overflows `Word`. The resulting type
-/// implements [`LinearBounds`] only for `Word`, so bounds parsed in one fixed-point format cannot
-/// be passed to a histogram over a different fractional scale.
+/// time (rounding inexact literals to the nearest representable value, with ties to even) and
+/// extracts its raw bits, failing compilation if either literal is invalid or overflows `Word`.
+/// The resulting type implements [`LinearBounds`](crate::histogram::LinearBounds) only for `Word`.
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};

@@ -121,9 +121,9 @@ const fn raw_value_fits<S: SampleWord>(raw: i64) -> bool {
 /// Threshold `VALUE` of an integer sample word, encoded in the type.
 ///
 /// Zero-sized; see [`ThresholdSource`] for `.bss` placement and code-sharing tradeoffs.
-/// Constructing a summary or reading [`ThresholdSource::threshold`] fails to compile unless
-/// `VALUE` fits the sample word. Because this check runs during monomorphization and `const`
-/// evaluation, `cargo check` alone does not report it on runtime call sites.
+/// Constructing a summary or reading [`ThresholdSource::threshold`] fails to compile unless the
+/// sample word is an integer and `VALUE` fits it. Because this check runs during monomorphization
+/// and `const` evaluation, `cargo check` alone does not report it on runtime call sites.
 ///
 /// ```
 /// use krabilorean::online::{ConstThreshold, ThresholdCrossings};
@@ -170,12 +170,14 @@ pub struct ConstThreshold<const VALUE: i64>;
 ///
 /// Zero-sized; see [`ThresholdSource`] for `.bss` placement and code-sharing tradeoffs. Use
 /// [`const_fixed_threshold!`](crate::const_fixed_threshold) to write this type from a threshold in
-/// sample units. `S` binds the fixed-point format so raw bits parsed in one fractional scale
-/// cannot be reused with another.
+/// sample units. `S` binds the fixed-point type so raw bits from one fractional scale cannot be
+/// reused with another.
 ///
-/// Constructing a marker or summary fails to compile unless `S` is fixed-point and `BITS` fits `S`
-/// (reported immediately when referencing [`Self::NEW`] or in `const` contexts, and during
-/// monomorphization for runtime [`Self::new`] calls).
+/// Constructing `ConstFixedThreshold`, a summary over it, or reading
+/// [`ThresholdSource::threshold`] fails to compile unless `S` is fixed-point and `BITS` fits `S`.
+/// Concrete uses of [`Self::NEW`] and `const` evaluation report this under `cargo check`; generic
+/// uses and runtime [`Self::new`] or [`Default::default`] calls defer it to monomorphization, so
+/// `cargo check` alone does not report them.
 ///
 /// ```
 /// use const_fixed::{FixedI32, types::extra::U16};
@@ -217,10 +219,11 @@ pub struct ConstThreshold<const VALUE: i64>;
 pub struct ConstFixedThreshold<S, const BITS: i64>(PhantomData<fn() -> S>);
 
 impl<S: SampleWord, const BITS: i64> ConstFixedThreshold<S, BITS> {
-    /// Validated zero-sized threshold marker.
+    /// Validated threshold instance; concrete uses check the threshold under `cargo check`.
     pub const NEW: Self = Self::new();
 
-    /// Returns the validated zero-sized threshold marker.
+    /// Creates a validated threshold instance (checked in `const` evaluation or at
+    /// monomorphization).
     pub const fn new() -> Self {
         let () = <Self as crate::sealed::ThresholdSource<S>>::VALID;
         Self(PhantomData)
@@ -233,13 +236,13 @@ impl<S: SampleWord, const BITS: i64> Default for ConstFixedThreshold<S, BITS> {
     }
 }
 
-/// Expands to [`ConstFixedThreshold`] bound to `Word` for a threshold given in sample units.
+/// Expands to [`ConstFixedThreshold`](crate::online::ConstFixedThreshold) for `Word` and a
+/// threshold in sample units.
 ///
 /// `const_fixed_threshold!(Word, "threshold")` parses the literal with `<Word>::lit` at compile
-/// time (rounding non-dyadic decimals to nearest with ties to even) and extracts its raw bits,
-/// failing compilation if the literal is invalid or overflows `Word`. The resulting type
-/// implements [`ThresholdSource`] only for `Word`, so a threshold parsed in one fixed-point format
-/// cannot be passed to a summary over a different fractional scale.
+/// time (rounding inexact literals to the nearest representable value, with ties to even) and
+/// extracts its raw bits, failing compilation if the literal is invalid or overflows `Word`. The
+/// resulting type implements [`ThresholdSource`](crate::online::ThresholdSource) only for `Word`.
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};
