@@ -1,4 +1,4 @@
-//! Constant-state cumulative strict threshold runs.
+//! Online strict threshold-run counter.
 
 use core::marker::PhantomData;
 
@@ -25,10 +25,7 @@ pub struct ThresholdRunsSnapshot<C, S> {
     pub quality: Quality,
 }
 
-/// Cumulative current and longest runs strictly above one threshold.
-///
-/// `C` is the counter word (`u8`, `u16`, `u32`, or `u64`) and `S` is the sample value type. `T`
-/// selects how the threshold is stored ([`ThresholdSource`]).
+/// Cumulative current and longest runs strictly above a [`ThresholdSource`] `T`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ThresholdRuns<O, C, S, T = S> {
     samples: C,

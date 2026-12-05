@@ -1,4 +1,4 @@
-//! Bounded Misra-Gries heavy-hitter frequency summary with explicit additive error bounds.
+//! Bounded heavy-hitter frequency summary with explicit additive error bounds.
 
 use core::marker::PhantomData;
 
@@ -20,20 +20,17 @@ pub struct HeavyHitterCandidate<C, S> {
     pub count: CountBounds<C>,
 }
 
-/// Modal candidate and whether its modal rank is proven despite evicted mass.
+/// Most frequent retained candidate and whether it is guaranteed to be the true mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HeavyHitterMode<C, S> {
     /// Candidate with the largest retained lower count (lowest key wins ties).
     pub candidate: HeavyHitterCandidate<C, S>,
-    /// `true` when no retained or evicted key can precede `candidate` under modal tie rules.
+    /// `true` when no retained or evicted key can beat `candidate` (with lowest-key tie-breaking).
     pub guaranteed: bool,
 }
 
-/// Borrowed [`HeavyHitters`] state in strictly increasing key order.
-///
-/// Implements [`BucketView`] over the retained lower-bound counts; because evicted mass is not
-/// assigned to a bucket, exact-partition queries are not implemented on [`BucketView`] and bounded
-/// counterparts are provided directly on this type.
+/// Borrowed [`HeavyHitters`] state in strictly increasing key order ([`BucketView`] exposes
+/// retained lower bounds only, so [`ExactBucketView`](crate::distribution::ExactBucketView) is not implemented).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HeavyHittersSnapshot<'a, C, S> {
     keys: &'a [S],
@@ -102,10 +99,7 @@ c0nst::c0nst! {
             })
         }
 
-        /// Returns a retained candidate by increasing-key index.
-        ///
-        /// Returns [`Error::Overflow`] when [`Self::quality`] is saturated, because saturated
-        /// counters cannot establish a valid `C` upper bound on the accepted count.
+        /// Retained candidate at `index` in increasing key order, or [`Error::Overflow`] when saturated.
         pub c0nst fn candidate(
             &self,
             index: usize,
@@ -119,10 +113,7 @@ c0nst::c0nst! {
             Ok(self.candidate_unchecked(index))
         }
 
-        /// Returns conservative frequency bounds for any key, retained or evicted.
-        ///
-        /// Returns [`Error::Overflow`] when [`Self::quality`] is saturated, because saturated
-        /// counters cannot establish a valid `C` upper bound.
+        /// Conservative frequency bounds for `value` (retained or evicted), or [`Error::Overflow`] when saturated.
         pub c0nst fn estimate(&self, value: S) -> Result<CountBounds<C>, Error>
         where
             C: [c0nst] CounterWord,
@@ -152,9 +143,7 @@ c0nst::c0nst! {
             })
         }
 
-        /// Returns the modal retained candidate and whether its modal rank is guaranteed.
-        ///
-        /// Returns [`Error::Overflow`] when [`Self::quality`] is saturated.
+        /// Most frequent retained candidate and whether it is guaranteed to be the true mode, or [`Error::Overflow`] when saturated.
         pub c0nst fn mode(&self) -> Result<Option<HeavyHitterMode<C, S>>, Error>
         where
             C: [c0nst] CounterWord,
@@ -206,10 +195,8 @@ c0nst::c0nst! {
             }))
         }
 
-        /// Returns exact quantile bounds while `maximum_error == 0`, and the full domain
-        /// `S::MIN..=S::MAX` once full-table reductions have discarded within-stream order.
-        ///
-        /// Returns [`Error::Overflow`] when [`Self::quality`] is saturated.
+        /// Exact quantile bounds while `maximum_error == 0`, `S::MIN..=S::MAX` once `maximum_error > 0`,
+        /// or [`Error::Overflow`] when saturated.
         pub c0nst fn quantile_bounds(
             &self,
             quantile: Quantile,
@@ -261,10 +248,8 @@ c0nst::c0nst! {
             Ok(result)
         }
 
-        /// Returns conservative tail bounds, assigning all unretained mass to each queried tail's
-        /// upper bound.
-        ///
-        /// Returns [`Error::Overflow`] when [`Self::quality`] is saturated.
+        /// Conservative tail bounds adding unretained mass `samples - retained` to each upper bound,
+        /// or [`Error::Overflow`] when saturated.
         pub c0nst fn tail_bounds(&self, threshold: S) -> Result<TailBounds<C>, Error>
         where
             C: [c0nst] CounterWord,
@@ -349,19 +334,8 @@ c0nst::c0nst! {
     }
 }
 
-/// Bounded Misra-Gries heavy-hitter summary with canonical sorted candidate storage.
-///
-/// When a new key arrives while all `CAPACITY` slots are occupied, every retained candidate count
-/// is decremented by one, zeroed candidates are compacted out, and `maximum_error` increments by
-/// one, marking [`Quality::Approximate`]. Every key's true accepted frequency `f` satisfies
-/// `lower <= f <= min(lower + maximum_error, samples)` whenever the counters have not saturated.
-///
-/// [`Self::merge`] folds a newer summary's weighted candidates and `maximum_error` into `self` as
-/// a bounded summary reduction (results remain conservative bounds on the concatenated stream,
-/// though they can differ from single-stream replay).
-///
-/// Any [`SampleValue`] is supported, including fixed-point words and
-/// [`Finite`](crate::float::Finite) floats.
+/// Bounded heavy-hitter summary in strictly increasing key order; full-table reductions increment
+/// `maximum_error` (`lower <= f <= min(lower + maximum_error, samples)` while unsaturated).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HeavyHitters<const CAPACITY: usize, O, C, S> {
     keys: [S; CAPACITY],

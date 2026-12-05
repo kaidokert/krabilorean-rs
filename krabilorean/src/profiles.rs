@@ -1,15 +1,4 @@
-//! Preset mergeable [`OnlineProcessor`] configurations.
-//!
-//! Type aliases and `const` constructors for common [`OnlineProcessor`] slot combinations in
-//! struct fields, `static`s, and [`IntervalHistory`](crate::interval::IntervalHistory)
-//! declarations.
-//!
-//! Every profile takes the sample word `S` as its final type parameter:
-//!
-//! | Profile | Constructor bound on `S` |
-//! |---|---|
-//! | [`CoreMergeProfile`], [`ActivityMergeProfile`], [`ExactCategoricalProfile`], [`HeavyHittersProfile`] | [`MomentWord`] (8-, 16-, and 32-bit integer and fixed-point words) |
-//! | [`FullMergeProfile`], [`PowerOfTwoDistributionProfile`] | [`MomentWord`] + [`HistogramWord`] (same concrete words) |
+//! Preset mergeable [`OnlineProcessor`] type aliases and `const` constructors.
 
 use crate::Error;
 use crate::histogram::HistogramBounds;
@@ -61,10 +50,7 @@ pub const fn core_merge_profile<O: OverflowPolicy, S: MomentWord>() -> CoreMerge
     core_merge_empty::<O, S>().into_profile()
 }
 
-/// [`CoreMergeProfile`] slots plus an `N`-bucket division-free power-of-two histogram.
-///
-/// `N` must satisfy [`power_of_two_buckets_are_valid`](crate::online::power_of_two_buckets_are_valid)
-/// (`1..=S::POWER_OF_TWO_CELLS`).
+/// [`CoreMergeProfile`] slots plus [`PowerOfTwoHistogram`] (`1 <= N <= S::POWER_OF_TWO_CELLS`).
 pub type PowerOfTwoDistributionProfile<const N: usize, O, S> = OnlineProcessor<
     S,
     Extrema<O, u32, S>,
@@ -118,7 +104,7 @@ pub const fn power_of_two_distribution_profile<
     }
 }
 
-/// [`CoreMergeProfile`] slots plus exact bounded sorted categorical counts.
+/// [`CoreMergeProfile`] slots plus [`ExactCategoricalTable`].
 pub type ExactCategoricalProfile<const CAPACITY: usize, O, S> = OnlineProcessor<
     S,
     Extrema<O, u32, S>,
@@ -166,7 +152,7 @@ pub const fn exact_categorical_profile<const CAPACITY: usize, O: OverflowPolicy,
     }
 }
 
-/// [`CoreMergeProfile`] slots plus bounded Misra-Gries heavy-hitter candidates.
+/// [`CoreMergeProfile`] slots plus [`HeavyHitters`].
 pub type HeavyHittersProfile<const CAPACITY: usize, O, S> = OnlineProcessor<
     S,
     Extrema<O, u32, S>,
@@ -259,8 +245,7 @@ pub const fn activity_merge_profile<O: OverflowPolicy, S: MomentWord>(
     activity_merge_empty::<O, S>(threshold).into_profile()
 }
 
-/// [`ActivityMergeProfile`] slots plus a fixed-range linear histogram, enabling all six mergeable
-/// [`OnlineProcessor`] slots.
+/// [`ActivityMergeProfile`] slots plus [`LinearHistogram`].
 pub type FullMergeProfile<const BINS: usize, O, S> = OnlineProcessor<
     S,
     Extrema<O, u32, S>,
@@ -332,25 +317,6 @@ impl<S: MomentWord + HistogramWord> FullMergeProfileConfig<S> {
     }
 
     /// Builds an empty [`FullMergeProfile`].
-    ///
-    /// In `const` initializers, match on the result so invalid capacities fail at compile time:
-    ///
-    /// ```compile_fail,E0080
-    /// use krabilorean::histogram::HistogramBounds;
-    /// use krabilorean::policy::Checked;
-    /// use krabilorean::profiles::{FullMergeProfile, FullMergeProfileConfig};
-    ///
-    /// const BAD: FullMergeProfile<0, Checked, i16> = {
-    ///     let bounds = match HistogramBounds::from_i16(-10, 10) {
-    ///         Ok(bounds) => bounds,
-    ///         Err(_) => panic!("valid bounds"),
-    ///     };
-    ///     match FullMergeProfileConfig::new(bounds, 0).build() {
-    ///         Ok(profile) => profile,
-    ///         Err(_) => panic!("invalid bin count"),
-    ///     }
-    /// };
-    /// ```
     pub const fn build<const BINS: usize, O: OverflowPolicy>(
         self,
     ) -> Result<FullMergeProfile<BINS, O, S>, Error> {

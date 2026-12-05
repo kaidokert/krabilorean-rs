@@ -1,4 +1,4 @@
-//! Constant-state cumulative threshold crossings.
+//! Online threshold-crossing counter.
 
 use core::marker::PhantomData;
 
@@ -29,10 +29,7 @@ pub struct ThresholdCrossingsSnapshot<C, S> {
     pub quality: Quality,
 }
 
-/// Cumulative crossings of one threshold.
-///
-/// `C` is the counter word (`u8`, `u16`, `u32`, or `u64`) and `S` is the sample value type. `T`
-/// selects how the threshold is stored ([`ThresholdSource`]).
+/// Cumulative crossings of a [`ThresholdSource`] `T` (`sample >= threshold` is the high side).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ThresholdCrossings<O, C, S, T = S> {
     samples: C,

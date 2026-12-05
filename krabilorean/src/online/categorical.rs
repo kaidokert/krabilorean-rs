@@ -1,4 +1,4 @@
-//! Exact bounded categorical frequency table with canonical sorted storage.
+//! Exact bounded categorical frequency table in strictly increasing key order.
 
 use core::marker::PhantomData;
 
@@ -27,11 +27,7 @@ const _: () = assert!(
             == core::mem::size_of::<Category<u64, i16>>()
 );
 
-/// Borrowed [`ExactCategoricalTable`] state in strictly increasing key order.
-///
-/// Implements [`ExactBucketView`], exposing
-/// [`ExactDistributionQueries`](crate::distribution::ExactDistributionQueries) over point-valued
-/// buckets for the `occupied` active entries.
+/// Borrowed [`ExactCategoricalTable`] state in strictly increasing key order (`0..occupied`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExactCategoricalSnapshot<'a, C, S> {
     keys: &'a [S],
@@ -117,16 +113,8 @@ c0nst::c0nst! {
     }
 }
 
-/// Exact bounded categorical counts with canonical sorted storage.
-///
-/// Introducing a new key once all `CAPACITY` entries are occupied returns
-/// [`Error::CapacityExceeded`] and leaves the table unchanged; updates to already-present keys
-/// continue to succeed while full. [`Self::merge`] forms the sorted union and rejects
-/// transactionally when the union exceeds `CAPACITY`.
-///
-/// Only ordering is required on `S`, so any [`SampleValue`] is supported, including fixed-point
-/// words and [`Finite`](crate::float::Finite) floats (`-0.0` is canonicalized to `+0.0` at
-/// [`Finite::new`](crate::float::Finite::new)).
+/// Exact bounded categorical frequency table in strictly increasing key order; rejects new keys
+/// with [`Error::CapacityExceeded`] when full while continuing to count existing keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExactCategoricalTable<const CAPACITY: usize, O, C, S> {
     keys: [S; CAPACITY],

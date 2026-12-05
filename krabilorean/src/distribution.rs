@@ -9,8 +9,6 @@ use crate::sample::SampleValue;
 use crate::{Error, Quality};
 
 /// Inclusive sample-value bounds `lower..=upper` with `lower <= upper` guaranteed by construction.
-///
-/// `S` is the sample value type, and every bucket view reports bounds in its own value type.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ValueBounds<S> {
     lower: S,
@@ -72,8 +70,7 @@ impl<S: Copy> From<HistogramBounds<S>> for ValueBounds<S> {
     }
 }
 
-/// One borrowed-view bucket copied out of a bounded distribution of `S` samples counted in `C`
-/// words.
+/// Value range and sample count for one distribution bucket.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Bucket<C, S> {
     /// Inclusive values represented by this bucket.
@@ -95,9 +92,6 @@ pub struct CountBounds<C> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Quantile {
     numerator: u32,
-    // Storing `denominator - 1` keeps every bit pattern a valid non-zero denominator while
-    // avoiding a `NonZeroU32` layout niche that perturbs surrounding estimator layouts on
-    // thumbv6m.
     denominator_less_one: u32,
 }
 
@@ -116,10 +110,7 @@ impl Quantile {
         })
     }
 
-    /// Returns the zero-based order-statistic rank `floor(q * (samples - 1))`.
-    ///
-    /// Infallible because the denominator is non-zero, the product of two `u32` values fits `u64`,
-    /// and `q <= 1` keeps the rank at most `samples - 1`.
+    /// Zero-based order-statistic rank `floor(q * (samples - 1))` in `0..samples.get()`.
     pub const fn rank(self, samples: NonZeroU32) -> u32 {
         self.rank_less_one(samples.get() - 1)
     }
@@ -203,17 +194,12 @@ pub struct TailBounds<C> {
 }
 
 c0nst::c0nst! {
-    /// Borrowed, ordered buckets from a bounded distribution of `S` samples counted in `C` words.
-    ///
-    /// Implementations expose buckets in increasing value order. Exact distributions cover every
-    /// accepted sample once; a bucket may represent a value range or a single value.
+    /// Borrowed view of a bounded distribution's buckets in increasing value order.
     pub c0nst trait BucketView<C, S> {
         /// Number of stable bucket positions exposed by [`Self::bucket`].
         fn bucket_slots(&self) -> usize;
-        /// Returns the bucket at `index`, or `None` when that slot holds no representable values
-        /// (such as an empty interior linear bin or an edge slot outside the word's domain) or
-        /// when `index >= self.bucket_slots()`. Callers must scan all indices in
-        /// `0..self.bucket_slots()` because `None` can appear between populated slots.
+        /// Bucket at `index`, or `None` if out of range or the slot holds no representable values
+        /// (`None` may precede `Some`; scan all of `0..self.bucket_slots()`).
         fn bucket(&self, index: usize) -> Option<Bucket<C, S>>;
         /// Total accepted samples represented by the distribution.
         fn samples(&self) -> C;
@@ -221,17 +207,14 @@ c0nst::c0nst! {
         fn quality(&self) -> Quality;
     }
 
-    /// Marker for bucket views whose algorithmic policy is exact while quality is complete.
-    ///
-    /// Saturated arithmetic is visible in [`BucketView::quality`], and shared queries reject
-    /// bucket counts that do not sum to `samples`.
+    /// Sealed marker for exact (non-sketch) [`BucketView`]s whose bucket counts sum to
+    /// [`BucketView::samples`].
     pub c0nst trait ExactBucketView<C, S>:
         [c0nst] BucketView<C, S> + [c0nst] crate::sealed::ExactBucketView
     {
     }
 
-    /// Queries shared by exact linear, power-of-two, and categorical distributions of `S` samples
-    /// counted in `C` words.
+    /// Shared occupancy, mode, quantile, and tail queries over any [`ExactBucketView`].
     pub c0nst trait ExactDistributionQueries<C: [c0nst] CounterWord, S: [c0nst] SampleValue>:
         [c0nst] ExactBucketView<C, S>
     {
@@ -336,12 +319,8 @@ c0nst::c0nst! {
             Ok(result)
         }
 
-        /// Returns conservative inclusive tail counts around `threshold`.
-        ///
-        /// A bucket wholly on one side contributes to both bounds. A bucket straddling the
-        /// threshold contributes only to the maximum because its within-bucket ordering is not
-        /// retained. Returns [`Error::Overflow`] when [`BucketView::quality`] is saturated,
-        /// because saturated counters cannot establish a `C` upper bound on the accepted count.
+        /// Inclusive tail-count bounds (`<= threshold` and `>= threshold`): `minimum` sums buckets
+        /// wholly on that side, `maximum` adds straddling buckets, or [`Error::Overflow`] if saturated.
         #[allow(clippy::question_mark)]
         fn tail_bounds(&self, threshold: S) -> Result<TailBounds<C>, Error> {
             if self.quality().is_saturated() {
@@ -406,8 +385,7 @@ c0nst::c0nst! {
 
     /// Converts a `u64` count proven to be at most `C::MAX` into `C`.
     c0nst fn to_counter<C: [c0nst] CounterWord>(value: u64) -> C {
-        // Callers validate `value <= total == samples.to_u64() <= C::MAX.to_u64()` before
-        // converting, so `C::MAX` is unreachable.
+        // Callers validate `value <= samples.to_u64() <= C::MAX.to_u64()`, so `None` is unreachable.
         match C::from_u64(value) {
             Some(count) => count,
             None => C::MAX,

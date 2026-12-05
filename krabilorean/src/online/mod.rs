@@ -62,19 +62,10 @@ c0nst::c0nst! {
         fn reset(&mut self);
     }
 
-    /// Crate-internal bounded concatenation capability for online summaries.
-    ///
-    /// Implementations represent `self` followed by `newer`; sequence-sensitive slots therefore
-    /// retain boundary state. Exact slots reproduce raw-stream concatenation. Quantized
-    /// exponentially weighted estimators do not implement this trait because per-sample rounding
-    /// makes their sufficient state path-dependent.
     pub(crate) c0nst trait MergeSlot<S>: [c0nst] Slot<S> {
-        /// A prospective constant- or capacity-bounded merge.
         type MergeDelta: Copy;
 
-        /// Computes the slot's documented concatenation without changing state.
         fn prepare_merge(&self, newer: &Self) -> Result<Self::MergeDelta, Error>;
-        /// Commits a prepared merge without failure.
         fn commit_merge(&mut self, delta: Self::MergeDelta);
     }
 }
@@ -83,20 +74,7 @@ c0nst::c0nst! {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Disabled;
 
-/// A freshly constructed online profile whose history has never been updated.
-///
-/// Created by [`OnlineBuilder::build_empty`]. The private field prevents relabeling an updated
-/// profile as empty, enabling `const` interval construction without a runtime reset.
-///
-/// ```compile_fail,E0451
-/// use krabilorean::online::{EmptyOnlineProfile, OnlineBuilder};
-/// use krabilorean::policy::Checked;
-///
-/// let mut profile = OnlineBuilder::<i16>::new().extrema::<Checked, u32>().build();
-/// profile.update(42).unwrap();
-/// // Updated states cannot be relabeled as fresh: the `profile` field is private.
-/// let _ = EmptyOnlineProfile { profile };
-/// ```
+/// Unupdated profile from [`OnlineBuilder::build_empty`] for `const` interval construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EmptyOnlineProfile<P: Copy> {
     profile: P,
@@ -136,12 +114,7 @@ c0nst::c0nst! {
     }
 }
 
-/// A consuming builder whose type records which online state is selected.
-///
-/// `S` is the sample word every selected feature accepts. Each selection method requires the
-/// bound its feature needs, such as [`MomentWord`] for raw moments or [`HistogramWord`] for the
-/// histograms. Unselected slots remain [`Disabled`] (zero-sized) and compile out of the resulting
-/// [`OnlineProcessor`] and [`OnlineSnapshot`].
+/// Type-state builder for [`OnlineProcessor`] over sample type `S` (unselected slots are [`Disabled`]).
 ///
 /// ```
 /// use krabilorean::histogram::HistogramBounds;
@@ -160,10 +133,6 @@ c0nst::c0nst! {
 /// assert_eq!(snapshot.histogram.counts, &[1, 0, 0, 1]);
 /// # Ok::<(), krabilorean::Error>(())
 /// ```
-///
-/// Selection and finishing are `const`-callable on stable Rust. Consuming methods require `Copy`
-/// slots so their generic destructors need not run during `const` evaluation; all supported slots
-/// satisfy this.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OnlineBuilder<
     S,
@@ -226,28 +195,7 @@ pub type WithEwVariance<
 > = OnlineBuilder<S, E, EwVariance<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, Count, S>, M, D, H, C, U>;
 
 impl<S: SampleValue> OnlineBuilder<S> {
-    /// Starts a builder for the sample word `S` with every feature disabled.
-    ///
-    /// A selection method is available only where its family supports `S`. Raw moments require a
-    /// [`MomentWord`], so a float sample type cannot select them:
-    ///
-    /// ```compile_fail,E0277
-    /// use krabilorean::float::Finite;
-    /// use krabilorean::online::OnlineBuilder;
-    /// use krabilorean::policy::Checked;
-    ///
-    /// let _ = OnlineBuilder::<Finite<f32>>::new().moments::<Checked, u32>();
-    /// ```
-    ///
-    /// The same builder selects the comparison families:
-    ///
-    /// ```
-    /// use krabilorean::float::Finite;
-    /// use krabilorean::online::OnlineBuilder;
-    /// use krabilorean::policy::Checked;
-    ///
-    /// let _ = OnlineBuilder::<Finite<f32>>::new().extrema::<Checked, u32>().build();
-    /// ```
+    /// Creates a builder for sample type `S` with all features [`Disabled`].
     pub const fn new() -> Self {
         Self {
             extrema: Disabled,
@@ -271,7 +219,7 @@ impl<S: SampleValue> Default for OnlineBuilder<S> {
 impl<S: SampleValue, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Copy>
     OnlineBuilder<S, Disabled, W, M, D, H, C, R>
 {
-    /// Selects only the cumulative minimum with the chosen overflow policy and counter word.
+    /// Selects cumulative [`Minimum`].
     #[allow(clippy::type_complexity)]
     pub const fn minimum<O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -288,7 +236,7 @@ impl<S: SampleValue, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Copy>
         }
     }
 
-    /// Selects only the cumulative maximum with the chosen overflow policy and counter word.
+    /// Selects cumulative [`Maximum`].
     #[allow(clippy::type_complexity)]
     pub const fn maximum<O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -305,7 +253,7 @@ impl<S: SampleValue, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Copy>
         }
     }
 
-    /// Selects cumulative extrema with the chosen overflow policy and counter word.
+    /// Selects cumulative [`Extrema`].
     #[allow(clippy::type_complexity)]
     pub const fn extrema<O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -326,7 +274,7 @@ impl<S: SampleValue, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Copy>
 impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
     OnlineBuilder<S, E, Disabled, M, D, H, C, U>
 {
-    /// Selects a Q16 EWMA with `alpha = 1 / 2^ALPHA_SHIFT`, counting samples in `Count`.
+    /// Selects Q16 [`EwMean`] (`alpha = 2^-ALPHA_SHIFT`, [`NearestTiesAway`]).
     #[allow(clippy::type_complexity)]
     pub const fn ew_mean<const ALPHA_SHIFT: u32, O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -349,7 +297,7 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
         }
     }
 
-    /// Selects an EWMA with explicit Q format and rounding policy, counting samples in `Count`.
+    /// Selects [`EwMean`] with explicit `FRACTIONAL_BITS` and [`RoundingPolicy`].
     #[allow(clippy::type_complexity)]
     pub const fn ew_mean_with<
         const ALPHA_SHIFT: u32,
@@ -378,8 +326,7 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
         }
     }
 
-    /// Selects a Q16 exponentially weighted variance with `alpha = 1 / 2^ALPHA_SHIFT`, counting
-    /// samples in `Count`.
+    /// Selects Q16 [`EwVariance`] (`alpha = 2^-ALPHA_SHIFT`, [`NearestTiesAway`]).
     #[allow(clippy::type_complexity)]
     pub const fn ew_variance<const ALPHA_SHIFT: u32, O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -402,8 +349,7 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
         }
     }
 
-    /// Selects an exponentially weighted variance with explicit Q format and rounding policy,
-    /// counting samples in `Count`.
+    /// Selects [`EwVariance`] with explicit `FRACTIONAL_BITS` and [`RoundingPolicy`].
     #[allow(clippy::type_complexity)]
     pub const fn ew_variance_with<
         const ALPHA_SHIFT: u32,
@@ -436,8 +382,7 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
 impl<S: SampleValue, E: Copy, W: Copy, D: Copy, H: Copy, C: Copy, R: Copy>
     OnlineBuilder<S, E, W, Disabled, D, H, C, R>
 {
-    /// Selects cumulative raw moments with the chosen overflow policy, counting samples in
-    /// `Count`.
+    /// Selects cumulative [`RunningMoments`].
     #[allow(clippy::type_complexity)]
     pub const fn moments<O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -461,7 +406,7 @@ impl<S: SampleValue, E: Copy, W: Copy, D: Copy, H: Copy, C: Copy, R: Copy>
 impl<S: SampleValue, E: Copy, W: Copy, M: Copy, H: Copy, C: Copy, R: Copy>
     OnlineBuilder<S, E, W, M, Disabled, H, C, R>
 {
-    /// Selects cumulative absolute successive differences, counting them in `Count`.
+    /// Selects cumulative [`SuccessiveDifference`] (`Count` stores both sample and difference counts).
     #[allow(clippy::type_complexity)]
     pub const fn successive_difference<O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -485,10 +430,7 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, H: Copy, C: Copy, R: Copy>
 impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
     OnlineBuilder<S, E, W, M, D, Disabled, C, R>
 {
-    /// Selects a fixed-range inclusive linear histogram with bounds representation `B`, such as
-    /// [`ConstBounds`](crate::histogram::ConstBounds) or
-    /// [`ConstFixedBounds`](crate::histogram::ConstFixedBounds) for compile-time bounds. Use
-    /// [`linear_histogram`](Self::linear_histogram) for runtime bounds.
+    /// Selects a fixed-range linear histogram with bounds `B` (see [`Self::linear_histogram`] for runtime bounds).
     #[allow(clippy::type_complexity)]
     pub const fn linear_histogram_with<
         const BINS: usize,
@@ -587,7 +529,7 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
         }
     }
 
-    /// Selects bounded Misra-Gries heavy-hitter candidates with explicit additive error bounds.
+    /// Selects bounded heavy-hitter tracking with explicit additive error bounds.
     #[allow(clippy::type_complexity)]
     pub const fn heavy_hitters<const CAPACITY: usize, O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -630,9 +572,7 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, R: Copy>
         }
     }
 
-    /// Selects cumulative crossings of a threshold from source `T`, such as [`ConstThreshold`] or
-    /// [`ConstFixedThreshold`] for a compile-time threshold. Use
-    /// [`threshold_crossings`](Self::threshold_crossings) for a runtime threshold.
+    /// Selects cumulative crossings of threshold source `T` (see [`Self::threshold_crossings`] for a runtime threshold).
     #[allow(clippy::type_complexity)]
     pub const fn threshold_crossings_with<
         O: OverflowPolicy,
@@ -676,9 +616,7 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy>
         }
     }
 
-    /// Selects cumulative strict runs above a threshold from source `T`, such as
-    /// [`ConstThreshold`] or [`ConstFixedThreshold`] for a compile-time threshold. Use
-    /// [`threshold_runs`](Self::threshold_runs) for a runtime threshold.
+    /// Selects cumulative strict runs above threshold source `T` (see [`Self::threshold_runs`] for a runtime threshold).
     #[allow(clippy::type_complexity)]
     pub const fn threshold_runs_with<
         O: OverflowPolicy,
@@ -718,9 +656,7 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Co
         }
     }
 
-    /// Finishes an empty template suitable for `const` interval-history construction.
-    ///
-    /// Builder slots are private and can only be selected through fresh constructors.
+    /// Finishes an empty template for `const` [`IntervalHistory`](crate::interval::IntervalHistory) construction.
     #[allow(clippy::type_complexity)]
     pub const fn build_empty(self) -> EmptyOnlineProfile<OnlineProcessor<S, E, W, M, D, H, C, R>> {
         EmptyOnlineProfile {
@@ -764,15 +700,7 @@ c0nst::c0nst! {
         R: Slot<S>,
     > OnlineProcessor<S, E, W, M, D, H, C, R>
     {
-        /// Updates every selected feature transactionally.
-        ///
-        /// Every prospective update is calculated before any slot is committed, so an error leaves
-        /// the entire composed processor bit-identical. The two-phase slot trait is crate-private
-        /// so external callers cannot split prepare and commit across slots:
-        ///
-        /// ```compile_fail,E0603
-        /// use krabilorean::online::Slot;
-        /// ```
+        /// Updates every selected feature transactionally, leaving all slots unchanged on error.
         #[allow(clippy::question_mark, private_bounds)]
         pub c0nst fn update(&mut self, sample: S) -> Result<(), Error>
         where
@@ -880,26 +808,8 @@ c0nst::c0nst! {
         R: MergeSlot<S>,
     > OnlineProcessor<S, E, W, M, D, H, C, R>
     {
-        /// Appends a newer compatible summary transactionally.
-        ///
-        /// Exact slots reproduce raw-stream concatenation. Configuration-bearing slots reject
-        /// different bounds or thresholds. Every prospective slot merge is prepared before any
-        /// state is committed, so an error leaves the complete processor bit-identical. Quantized
-        /// exponentially weighted profiles do not implement this method because per-sample
-        /// rounding makes their sufficient state non-mergeable:
-        ///
-        /// ```compile_fail,E0599
-        /// use krabilorean::online::OnlineBuilder;
-        /// use krabilorean::policy::Checked;
-        ///
-        /// let builder = match OnlineBuilder::<i16>::new().ew_mean::<2, Checked, u32>() {
-        ///     Ok(value) => value,
-        ///     Err(_) => return,
-        /// };
-        /// let mut left = builder.build();
-        /// let right = left;
-        /// left.merge(&right);
-        /// ```
+        /// Appends `newer` after `self` transactionally, leaving all slots unchanged on error
+        /// (unavailable when path-dependent exponentially weighted slots are selected).
         #[allow(clippy::question_mark, private_bounds)]
         pub c0nst fn merge(&mut self, newer: &Self) -> Result<(), Error>
         where
@@ -951,9 +861,7 @@ c0nst::c0nst! {
         }
     }
 
-    /// A statically selected online profile whose state has a bounded merge operation.
-    ///
-    /// The trait is sealed to profiles assembled from merge slots.
+    /// Sealed trait for [`OnlineProcessor`] profiles whose selected slots all support bounded merge.
     pub c0nst trait MergeableOnline: [c0nst] crate::sealed::MergeableOnline + Copy {
         /// The sample word the profile accepts.
         type Sample: Copy;

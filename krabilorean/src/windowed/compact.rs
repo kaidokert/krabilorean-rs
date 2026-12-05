@@ -11,10 +11,7 @@ use crate::sealed::{SquareSumOps, WindowLane};
 use crate::view::SampleView;
 use crate::{Error, Quality};
 
-/// Caller-owned storage containing only centered samples and selected correlation values.
-///
-/// Centered samples are [`WindowWord::Centered`]: `i32` for words of at most 16 bits and `i64`
-/// for 32-bit words.
+/// Caller-owned [`CompactProfile`] workspace (`[S::Centered; MAX_LEN]` and `[i32; LAGS]`).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CompactWorkspace<const MAX_LEN: usize, const LAGS: usize, S: WindowWord> {
     centered: [S::Centered; MAX_LEN],
@@ -22,7 +19,7 @@ pub struct CompactWorkspace<const MAX_LEN: usize, const LAGS: usize, S: WindowWo
 }
 
 impl<const N: usize, const L: usize, S: WindowWord> CompactWorkspace<N, L, S> {
-    /// Creates zeroed reusable storage without any histogram bins.
+    /// Creates a zeroed workspace.
     pub const fn new() -> Self {
         Self {
             centered: [<S::Centered as WindowLane>::ZERO; N],
@@ -37,18 +34,18 @@ impl<const N: usize, const L: usize, S: WindowWord> Default for CompactWorkspace
     }
 }
 
-/// Selected direct autocorrelations, with an explicit lag axis rather than implicit offsets.
+/// Normalized Q30 autocorrelations at caller-selected lags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SelectedAutocorrelation<'a> {
     /// Supported selected lags in increasing order; requested lags `>=` window length are omitted.
     pub lags: &'a [u8],
-    /// Values aligned with `lags`, or zero-variance undefined for the complete artifact.
+    /// Values aligned with `lags`, or [`AutocorrelationUndefined::ZeroVariance`].
     pub values_q30: Result<&'a [i32], AutocorrelationUndefined>,
     /// Q30 quantization quality, also for an undefined curve.
     pub quality: Quality,
 }
 
-/// Exact scalars and a borrowed selected-lag correlation artifact, without a distribution.
+/// Borrowed output of [`CompactProfile::evaluate`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompactResult<'a, C, S: WindowWord> {
     /// Same exact summary semantics as [`super::BasicProfile`].
@@ -57,15 +54,8 @@ pub struct CompactResult<'a, C, S: WindowWord> {
     pub autocorrelation: SelectedAutocorrelation<'a>,
 }
 
-/// Retained-window scalars and caller-selected direct autocorrelation lags.
-///
-/// `C` is the counter word of the summary's counts, which must hold `MAX_LEN`. `S` is the sample
-/// word: any [`WindowWord`], integer or fixed-point. At most [`MAX_PROVEN_BASIC_SAMPLES`]
-/// full-domain samples are accepted at every word. Arithmetic is checked; no clipping or fallback
-/// occurs. Scalars use exact rational integers; correlations truncate toward zero to Q30, matching
-/// [`super::BasicProfile`]. A one-sample window has variance zero, undefined mean successive
-/// difference, and zero-variance autocorrelation. Lags outside a shorter input are omitted. No
-/// crossing or local-minimum markers are inferred across gaps in the selected lag axis.
+/// Window profile computing [`BasicProfile`](super::BasicProfile) scalars and truncating Q30
+/// autocorrelations at selected lags, without histogram storage.
 #[derive(Debug, Eq, PartialEq)]
 pub struct CompactProfile<const MAX_LEN: usize, const LAGS: usize, C, S> {
     selected_lags: [u8; LAGS],
@@ -80,8 +70,7 @@ impl<const N: usize, const L: usize, C, S> Clone for CompactProfile<N, L, C, S> 
 impl<const N: usize, const L: usize, C, S> Copy for CompactProfile<N, L, C, S> {}
 
 impl<const N: usize, const L: usize, C: CounterWord, S: WindowWord> CompactProfile<N, L, C, S> {
-    /// Validates capacities, that `C` holds `MAX_LEN`, and strictly increasing, unique lags
-    /// smaller than `MAX_LEN`. Lag zero is optional; at least one lag must be selected.
+    /// Creates a profile if `1 <= L <= N <=` [`MAX_PROVEN_BASIC_SAMPLES`], `C` holds `N`, and `selected_lags` is strictly increasing below `N`.
     pub const fn new(selected_lags: [u8; L]) -> Result<Self, Error> {
         if N == 0 || N > MAX_PROVEN_BASIC_SAMPLES || L == 0 || L > N || !counter_holds::<C>(N) {
             return Err(Error::InvalidConfiguration);
@@ -143,10 +132,8 @@ impl<const N: usize, const L: usize, C: CounterWord, S: WindowWord> CompactProfi
 
 c0nst::c0nst! {
     impl<const N: usize, const L: usize, C: CounterWord, S: WindowWord> CompactProfile<N, L, C, S> {
-        /// Evaluates one stable view transactionally into caller workspace.
-        ///
-        /// A bounded prospective workspace is staged locally; errors preserve the entire caller
-        /// workspace. This stack cost is separate from `requirements().workspace_bytes`.
+        /// Evaluates `samples` into `workspace` transactionally, staging a local
+        /// [`CompactWorkspace`] on the stack so errors leave `workspace` unchanged.
         #[allow(clippy::question_mark)]
         pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &'a self,

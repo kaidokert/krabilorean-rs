@@ -1,4 +1,4 @@
-//! Constant-state exponentially weighted mean.
+//! Online exponentially weighted mean.
 
 use core::marker::PhantomData;
 
@@ -38,12 +38,7 @@ const _: () = assert!(
 
 type Policies<R, O, S> = PhantomData<fn() -> (R, O, S)>;
 
-/// Exponentially weighted mean with explicit smoothing, Q format, rounding, and overflow policy.
-///
-/// `C` is the counter word of the sample count, and `O` rejects or saturates an update that `C`
-/// cannot count. `S` is the sample word. The mean is held in `i64` Q format at every sample
-/// width; [`EwMean::new`] accepts only formats in which every sample, mean, and innovation
-/// difference are proven to fit `i64`.
+/// Exponentially weighted Q`FRACTIONAL_BITS` `i64` mean (`O` governs `C` only): seeded with `x_q`, then `mean' = mean + R((x_q - mean) / 2^ALPHA_SHIFT)`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EwMean<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C, S> {
     samples: C,
@@ -59,22 +54,13 @@ pub(crate) struct EwMeanDelta<C> {
     quality: Quality,
 }
 
-/// Largest accepted `ALPHA_SHIFT` at every width: the rounding policies divide the `i64` mean
-/// delta by `2^ALPHA_SHIFT` for any shift up to 62.
+/// Largest accepted `ALPHA_SHIFT` (`62`).
 pub const EW_MEAN_MAX_ALPHA_SHIFT: u32 = 62;
 
-/// Shared 31-bit ceiling on `FRACTIONAL_BITS` so 8-, 16-, and 32-bit words share the `i32`
-/// `i64` Q-headroom limit (`63 - 32 = 31`) and match [`EwVariance`](super::EwVariance)'s
-/// `Q(2 * FRACTIONAL_BITS)` bound.
 const FAMILY_MAX_FRACTIONAL_BITS: u32 = 31;
 
-/// Largest accepted `FRACTIONAL_BITS` for a word of `bits` bits: the family cap 31, or the word's
-/// `i64` Q headroom `63 - bits` when that is smaller.
-///
-/// With `bits + FRACTIONAL_BITS <= 63`, every Q-format sample, the mean, and their difference are
-/// below `2^(bits + FRACTIONAL_BITS) <= 2^63` in magnitude and fit `i64`. The rounded adjustment
-/// moves the mean toward the sample without overshooting it, so the mean stays inside
-/// `[S::MIN << FRACTIONAL_BITS, S::MAX << FRACTIONAL_BITS]`.
+/// Returns `min(31, 63 - bits)`, the largest `FRACTIONAL_BITS` keeping `i64` Q-format samples,
+/// means, and differences in range for a `bits`-bit word.
 pub const fn ew_mean_max_fractional_bits(bits: u32) -> u32 {
     let headroom = 63_u32.saturating_sub(bits);
     if headroom < FAMILY_MAX_FRACTIONAL_BITS {
@@ -90,7 +76,6 @@ const _: () = assert!(ew_mean_max_fractional_bits(32) == 31);
 const _: () = assert!(ew_mean_max_fractional_bits(32) == <i32 as SampleWord>::I64_Q_HEADROOM_BITS);
 const _: () = assert!(ew_mean_max_fractional_bits(33) < FAMILY_MAX_FRACTIONAL_BITS);
 
-/// Validator shared by the constructor and its compile-time shift proof.
 const fn validate_ew_mean(alpha_shift: u32, fractional_bits: u32, bits: u32) -> Result<(), Error> {
     if alpha_shift <= EW_MEAN_MAX_ALPHA_SHIFT
         && fractional_bits <= ew_mean_max_fractional_bits(bits)
@@ -104,16 +89,12 @@ const fn validate_ew_mean(alpha_shift: u32, fractional_bits: u32, bits: u32) -> 
 impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S: SampleWord>
     EwMean<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, C, S>
 {
-    /// `ALPHA_SHIFT` as the update's shift; see [`accepted_shift_i64`].
     const ALPHA: BitIndex<i64> = accepted_shift_i64(
         validate_ew_mean(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS),
         ALPHA_SHIFT,
     );
 
-    /// Creates an empty EWMA after validating its shift and Q-format headroom.
-    ///
-    /// `ALPHA_SHIFT` must be at most [`EW_MEAN_MAX_ALPHA_SHIFT`], and `FRACTIONAL_BITS` at most
-    /// [`ew_mean_max_fractional_bits`] of `S::BITS` (31 at every implemented word).
+    /// Creates an empty EWMA if `ALPHA_SHIFT <=` [`EW_MEAN_MAX_ALPHA_SHIFT`] and `FRACTIONAL_BITS <=` [`ew_mean_max_fractional_bits`]`(S::BITS)`.
     #[inline]
     pub const fn new() -> Result<Self, Error> {
         match validate_ew_mean(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS) {
@@ -202,8 +183,6 @@ c0nst::c0nst! {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            // `new` validated `ALPHA_SHIFT <= 62` and `S::BITS + FRACTIONAL_BITS <= 63`, so
-            // `sample_q`, `self.mean_q`, their difference, and the updated mean fit `i64`.
             let sample_q = sample.to_i64() << FRACTIONAL_BITS;
             let mean_q = if self.samples.into_nonzero().is_none() {
                 sample_q
