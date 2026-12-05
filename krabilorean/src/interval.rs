@@ -1,15 +1,16 @@
 //! Bounded history of caller-defined online-summary intervals.
 //!
 //! The caller owns clocks and scheduling and calls [`IntervalHistory::rotate`] at each boundary.
-//! Completed intervals live in a fixed-capacity oldest-replacing ring; any recent suffix of that
-//! ring can be merged into an owned profile under its selected slot contracts.
+//! Completed intervals are retained in a fixed-capacity oldest-replacing ring; any non-empty
+//! recent suffix of that ring (optionally followed by the active interval) can be merged in
+//! chronological order into an owned profile.
 
 use crate::Error;
 use crate::online::{EmptyOnlineProfile, MergeableOnline};
 use crate::policy::{Checked, CounterWord};
 
-/// Returns whether an interval-history capacity can retain at least one completed interval and hold
-/// `INTERVALS + 1` total merge steps without `usize` overflow.
+/// Returns whether `INTERVALS` is non-zero and `INTERVALS + 1` (the worst-case merge count
+/// including the active interval) fits in `usize`.
 pub const fn interval_capacity_is_valid<const INTERVALS: usize>() -> bool {
     INTERVALS > 0 && INTERVALS < usize::MAX
 }
@@ -25,7 +26,7 @@ pub struct IntervalStatus<C> {
     pub interval_capacity: usize,
 }
 
-/// Outcome of one accepted non-empty [`IntervalHistory::rotate`] call.
+/// Summary of an interval completed by [`IntervalHistory::rotate`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rotation<C: CounterWord> {
     /// Samples in the interval that became complete.
@@ -64,7 +65,8 @@ pub struct IntervalRequirements {
 /// and resets one statically sized profile in `O(profile_size)` work independent of sample count.
 /// [`Self::merged_recent`] and [`Self::merged_recent_with_active`] perform at most `INTERVALS` or
 /// `INTERVALS + 1` profile merges in chronological order; exact slots reproduce single-pass stream
-/// concatenation across interval boundaries, while approximate slots such as
+/// concatenation across interval boundaries when no arithmetic saturates (saturated accumulators
+/// may differ from a single pass), while approximate slots such as
 /// [`HeavyHitters`](crate::online::HeavyHitters) preserve their documented error bounds.
 ///
 /// `C` counts samples accepted into the active interval: an [`Self::update`] that overflows `C`
@@ -114,10 +116,10 @@ impl<'a, P: MergeableOnline, const INTERVALS: usize, C: CounterWord>
 }
 
 impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory<P, INTERVALS, C> {
-    /// Creates an empty history in `const` evaluation from a builder-proven empty profile template.
+    /// Creates an empty history from an [`EmptyOnlineProfile`] template.
     ///
-    /// Callable in `const` on stable Rust because [`EmptyOnlineProfile`] holds a freshly built
-    /// profile without calling [`MergeableOnline::reset`].
+    /// Callable in `const` on stable Rust because `template` holds a freshly built profile without
+    /// calling [`MergeableOnline::reset`].
     pub const fn from_empty(template: EmptyOnlineProfile<P>) -> Result<Self, Error> {
         if !interval_capacity_is_valid::<INTERVALS>() {
             return Err(Error::InvalidConfiguration);
@@ -643,14 +645,12 @@ mod tests {
 
             let retained: std::vec::Vec<i16> = completed.iter().flatten().copied().collect();
             let expected_with_active = [retained.as_slice(), active.as_slice()].concat();
-            if !expected_with_active.is_empty() {
-                assert_profile(
-                    &history
-                        .merged_recent_with_active(completed.len())
-                        .expect("non-empty"),
-                    &expected_with_active,
-                );
-            }
+            assert_profile(
+                &history
+                    .merged_recent_with_active(completed.len())
+                    .expect("non-empty"),
+                &expected_with_active,
+            );
         }
 
         let snap = history.snapshot();

@@ -1,4 +1,4 @@
-//! Named reusable mergeable online-profile configurations.
+//! Preset mergeable [`OnlineProcessor`] configurations.
 //!
 //! Type aliases and `const` constructors for common [`OnlineProcessor`] slot combinations in
 //! struct fields, `static`s, and [`IntervalHistory`](crate::interval::IntervalHistory)
@@ -6,10 +6,10 @@
 //!
 //! Every profile takes the sample word `S` as its final type parameter:
 //!
-//! | Profile | Supported words |
+//! | Profile | Constructor bound on `S` |
 //! |---|---|
-//! | [`CoreMergeProfile`], [`ActivityMergeProfile`], [`ExactCategoricalProfile`], [`HeavyHittersProfile`] | every integer and fixed-point word ([`MomentWord`]) |
-//! | [`FullMergeProfile`], [`PowerOfTwoDistributionProfile`] | every integer and fixed-point word ([`MomentWord`] + [`HistogramWord`]) |
+//! | [`CoreMergeProfile`], [`ActivityMergeProfile`], [`ExactCategoricalProfile`], [`HeavyHittersProfile`] | [`MomentWord`] (8-, 16-, and 32-bit integer and fixed-point words) |
+//! | [`FullMergeProfile`], [`PowerOfTwoDistributionProfile`] | [`MomentWord`] + [`HistogramWord`] (same concrete words) |
 
 use crate::Error;
 use crate::histogram::HistogramBounds;
@@ -56,7 +56,7 @@ pub const fn core_merge_empty<O: OverflowPolicy, S: MomentWord>()
         .build_empty()
 }
 
-/// Builds an empty [`CoreMergeProfile`] over the sample word `S`.
+/// Builds an empty [`CoreMergeProfile`].
 pub const fn core_merge_profile<O: OverflowPolicy, S: MomentWord>() -> CoreMergeProfile<O, S> {
     core_merge_empty::<O, S>().into_profile()
 }
@@ -106,7 +106,7 @@ pub const fn power_of_two_distribution_empty<
     }
 }
 
-/// Builds an empty [`PowerOfTwoDistributionProfile`] over the sample word `S`.
+/// Builds an empty [`PowerOfTwoDistributionProfile`].
 pub const fn power_of_two_distribution_profile<
     const N: usize,
     O: OverflowPolicy,
@@ -157,7 +157,7 @@ pub const fn exact_categorical_empty<const CAPACITY: usize, O: OverflowPolicy, S
     }
 }
 
-/// Builds an empty [`ExactCategoricalProfile`] over the sample word `S`.
+/// Builds an empty [`ExactCategoricalProfile`].
 pub const fn exact_categorical_profile<const CAPACITY: usize, O: OverflowPolicy, S: MomentWord>()
 -> Result<ExactCategoricalProfile<CAPACITY, O, S>, Error> {
     match exact_categorical_empty::<CAPACITY, O, S>() {
@@ -205,7 +205,7 @@ pub const fn heavy_hitters_empty<const CAPACITY: usize, O: OverflowPolicy, S: Mo
     }
 }
 
-/// Builds an empty [`HeavyHittersProfile`] over the sample word `S`.
+/// Builds an empty [`HeavyHittersProfile`].
 pub const fn heavy_hitters_profile<const CAPACITY: usize, O: OverflowPolicy, S: MomentWord>()
 -> Result<HeavyHittersProfile<CAPACITY, O, S>, Error> {
     match heavy_hitters_empty::<CAPACITY, O, S>() {
@@ -252,16 +252,15 @@ pub const fn activity_merge_empty<O: OverflowPolicy, S: MomentWord>(
         .build_empty()
 }
 
-/// Builds an empty [`ActivityMergeProfile`] over the sample word `S` for one shared threshold.
+/// Builds an empty [`ActivityMergeProfile`] with a threshold shared by crossings and runs.
 pub const fn activity_merge_profile<O: OverflowPolicy, S: MomentWord>(
     threshold: S,
 ) -> ActivityMergeProfile<O, S> {
     activity_merge_empty::<O, S>(threshold).into_profile()
 }
 
-/// Populates all six mergeable [`OnlineProcessor`] slot positions, pairing a fixed-range linear
-/// histogram with extrema, raw moments, successive differences, threshold crossings, and
-/// strict-high runs.
+/// [`ActivityMergeProfile`] slots plus a fixed-range linear histogram, enabling all six mergeable
+/// [`OnlineProcessor`] slots.
 pub type FullMergeProfile<const BINS: usize, O, S> = OnlineProcessor<
     S,
     Extrema<O, u32, S>,
@@ -286,7 +285,7 @@ pub type FullMergeSnapshot<'a, const BINS: usize, O, S> = OnlineSnapshot<
     ThresholdRuns<O, u32, S>,
 >;
 
-/// Parameters for [`FullMergeProfile`] over the sample word `S`.
+/// Parameters for [`FullMergeProfile`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FullMergeProfileConfig<S> {
     histogram_bounds: HistogramBounds<S>,
@@ -364,8 +363,8 @@ impl<S: MomentWord + HistogramWord> FullMergeProfileConfig<S> {
 
 #[cfg(test)]
 mod tests {
-    use const_fixed::types::extra::U8;
-    use const_fixed::{FixedI16, FixedU16};
+    use const_fixed::types::extra::{U4, U8, U16};
+    use const_fixed::{FixedI8, FixedI16, FixedI32, FixedU8, FixedU16, FixedU32};
 
     use super::{
         ActivityMergeProfile, ActivityMergeSnapshot, CoreMergeProfile, CoreMergeSnapshot,
@@ -449,13 +448,22 @@ mod tests {
             (bounds, threshold)
         );
         let mut full: FullMergeProfile<4, Checked, S> = cfg.build().expect("valid");
+        let mut full_manual = OnlineBuilder::<S>::new()
+            .extrema::<Checked, u32>()
+            .moments::<Checked, u32>()
+            .successive_difference::<Checked, u32>()
+            .linear_histogram::<4, Checked, u32>(bounds)
+            .expect("valid")
+            .threshold_crossings::<Checked, u32>(threshold)
+            .threshold_runs::<Checked, u32>(threshold)
+            .build();
         let mut full_left = cfg
             .build_empty::<4, Checked>()
             .expect("valid")
             .into_profile();
         let mut full_right = full_left;
         for &s in &stream {
-            full.update(s).expect("ok");
+            assert_eq!(full.update(s), full_manual.update(s));
         }
         for &s in &stream[..5] {
             full_left.update(s).expect("left");
@@ -466,30 +474,51 @@ mod tests {
         full_left.merge(&full_right).expect("merge");
         assert_eq!(full_left, full);
         let full_snap: FullMergeSnapshot<'_, 4, Checked, S> = full.snapshot();
-        assert_eq!(full_snap.histogram.samples, stream.len() as u32);
+        assert_eq!(full_snap, full_manual.snapshot());
 
         let mut pow: PowerOfTwoDistributionProfile<4, Checked, S> =
             power_of_two_distribution_profile().expect("valid");
+        let mut pow_manual = OnlineBuilder::<S>::new()
+            .extrema::<Checked, u32>()
+            .moments::<Checked, u32>()
+            .successive_difference::<Checked, u32>()
+            .power_of_two_histogram::<4, Checked, u32>()
+            .expect("valid")
+            .build();
         for &s in &stream {
-            pow.update(s).expect("ok");
+            assert_eq!(pow.update(s), pow_manual.update(s));
         }
         let pow_snap: PowerOfTwoDistributionSnapshot<'_, 4, Checked, S> = pow.snapshot();
-        assert_eq!(pow_snap.histogram.samples, stream.len() as u32);
+        assert_eq!(pow_snap, pow_manual.snapshot());
 
         let mut cat: ExactCategoricalProfile<8, Checked, S> =
             exact_categorical_profile().expect("valid");
+        let mut cat_manual = OnlineBuilder::<S>::new()
+            .extrema::<Checked, u32>()
+            .moments::<Checked, u32>()
+            .successive_difference::<Checked, u32>()
+            .exact_categorical::<8, Checked, u32>()
+            .expect("valid")
+            .build();
         for &s in &stream {
-            cat.update(s).expect("fits 5 distinct values");
+            assert_eq!(cat.update(s), cat_manual.update(s));
         }
         let cat_snap: ExactCategoricalProfileSnapshot<'_, 8, Checked, S> = cat.snapshot();
-        assert_eq!(cat_snap.histogram.samples, stream.len() as u32);
+        assert_eq!(cat_snap, cat_manual.snapshot());
 
         let mut hh: HeavyHittersProfile<3, Checked, S> = heavy_hitters_profile().expect("valid");
+        let mut hh_manual = OnlineBuilder::<S>::new()
+            .extrema::<Checked, u32>()
+            .moments::<Checked, u32>()
+            .successive_difference::<Checked, u32>()
+            .heavy_hitters::<3, Checked, u32>()
+            .expect("valid")
+            .build();
         for &s in &stream {
-            hh.update(s).expect("bounded");
+            assert_eq!(hh.update(s), hh_manual.update(s));
         }
         let hh_snap: HeavyHittersProfileSnapshot<'_, 3, Checked, S> = hh.snapshot();
-        assert_eq!(hh_snap.histogram.samples, stream.len() as u32);
+        assert_eq!(hh_snap, hh_manual.snapshot());
     }
 
     #[test]
@@ -500,8 +529,12 @@ mod tests {
         check_presets_at_word::<u8>();
         check_presets_at_word::<u16>();
         check_presets_at_word::<u32>();
+        check_presets_at_word::<FixedI8<U4>>();
         check_presets_at_word::<FixedI16<U8>>();
+        check_presets_at_word::<FixedI32<U16>>();
+        check_presets_at_word::<FixedU8<U4>>();
         check_presets_at_word::<FixedU16<U8>>();
+        check_presets_at_word::<FixedU32<U16>>();
     }
 
     #[test]
