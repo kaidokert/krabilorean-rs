@@ -625,6 +625,16 @@ macro_rules! sample_word {
             }
 
             c0nst impl crate::sealed::SampleWord for $word {
+                const RAW_MIN: i64 = <$word>::MIN as i64;
+                const RAW_MAX: i64 = <$word>::MAX as i64;
+                const FIXED_POINT: bool = false;
+
+                #[inline(always)]
+                fn from_raw_i64(raw: i64, _: crate::sealed::Internal) -> Self {
+                    // Caller invariant `RAW_MIN <= raw <= RAW_MAX` makes narrowing lossless.
+                    raw as $word
+                }
+
                 #[inline(always)]
                 fn absolute_difference(self, other: Self) -> u64 {
                     self.abs_diff(other) as u64
@@ -915,6 +925,17 @@ macro_rules! fixed_sample_word {
             c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::SampleWord
                 for const_fixed::$fixed<Frac>
             {
+                const RAW_MIN: i64 = <$bits as crate::sealed::SampleWord>::RAW_MIN;
+                const RAW_MAX: i64 = <$bits as crate::sealed::SampleWord>::RAW_MAX;
+                const FIXED_POINT: bool = true;
+
+                #[inline(always)]
+                fn from_raw_i64(raw: i64, internal: crate::sealed::Internal) -> Self {
+                    Self::from_bits(<$bits as crate::sealed::SampleWord>::from_raw_i64(
+                        raw, internal,
+                    ))
+                }
+
                 #[inline(always)]
                 fn absolute_difference(self, other: Self) -> u64 {
                     <$bits as crate::sealed::SampleWord>::absolute_difference(

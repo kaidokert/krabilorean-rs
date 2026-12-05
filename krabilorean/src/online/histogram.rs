@@ -5,8 +5,8 @@ use core::marker::PhantomData;
 use super::{MergeSlot, Slot};
 use crate::distribution::{Bucket, BucketView, ExactBucketView};
 use crate::histogram::{
-    HistogramBounds, HistogramClass, HistogramMode, bins_are_valid, classify, linear_bin_bounds,
-    linear_bucket, lowest_mode,
+    HistogramBounds, HistogramClass, HistogramMode, LinearBounds, bins_are_valid,
+    linear_bin_bounds, linear_bucket, lowest_mode,
 };
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
@@ -83,16 +83,17 @@ c0nst::c0nst! {
 /// Cumulative fixed-range linear histogram.
 ///
 /// `C` is the counter word (`u8`, `u16`, `u32`, or `u64`): each bin, the below and above counts,
-/// and the sample count are stored in `C`. `S` is the sample word.
+/// and the sample count are stored in `C`. `S` is the sample word. `B` selects how bounds are
+/// stored and how samples are classified ([`LinearBounds`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct LinearHistogram<const BINS: usize, O, C, S> {
-    bounds: HistogramBounds<S>,
+pub struct LinearHistogram<const BINS: usize, O, C, S, B = HistogramBounds<S>> {
+    bounds: B,
     counts: [C; BINS],
     below: C,
     above: C,
     samples: C,
     quality: Quality,
-    policy: PhantomData<fn() -> O>,
+    policy: PhantomData<fn() -> (O, S)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -118,9 +119,12 @@ pub(crate) struct HistogramMergeDelta<const BINS: usize, C> {
     quality: Quality,
 }
 
-impl<const BINS: usize, O, C: CounterWord, S: HistogramWord> LinearHistogram<BINS, O, C, S> {
+impl<const BINS: usize, O, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
+    LinearHistogram<BINS, O, C, S, B>
+{
     /// Creates an empty fixed histogram.
-    pub const fn new(bounds: HistogramBounds<S>) -> Result<Self, Error> {
+    pub const fn new(bounds: B) -> Result<Self, Error> {
+        let () = <B as crate::sealed::LinearBounds<S>>::VALID;
         if bins_are_valid::<BINS>() {
             Ok(Self {
                 bounds,
@@ -136,11 +140,6 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord> LinearHistogram<BIN
         }
     }
 
-    /// Returns the configured inclusive bounds.
-    pub const fn bounds(&self) -> HistogramBounds<S> {
-        self.bounds
-    }
-
     /// Clears all counts without changing bounds.
     pub const fn reset(&mut self) {
         self.counts = [C::ZERO; BINS];
@@ -151,15 +150,44 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord> LinearHistogram<BIN
     }
 }
 
+impl<const BINS: usize, O, C: CounterWord, S: HistogramWord> LinearHistogram<BINS, O, C, S> {
+    /// Returns the configured inclusive bounds.
+    pub const fn bounds(&self) -> HistogramBounds<S> {
+        self.bounds
+    }
+}
+
 c0nst::c0nst! {
-    impl<const BINS: usize, O, C: CounterWord, S: HistogramWord> LinearHistogram<BINS, O, C, S> {
+    impl<
+        const BINS: usize,
+        O,
+        C: CounterWord,
+        S: HistogramWord,
+        B: LinearBounds<S> + crate::sealed::ConstBounds,
+    > LinearHistogram<BINS, O, C, S, B>
+    {
+        /// Returns the inclusive bounds encoded in `B`.
+        pub c0nst fn bounds(&self) -> HistogramBounds<S>
+        where
+            S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
+        {
+            self.bounds.bounds()
+        }
+    }
+
+    impl<const BINS: usize, O, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
+        LinearHistogram<BINS, O, C, S, B>
+    {
         /// Borrows the current bin counts and copies scalar counters.
         pub c0nst fn snapshot(&self) -> HistogramSnapshot<'_, BINS, C, S>
         where
             C: [c0nst] CounterWord,
+            S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
         {
             HistogramSnapshot {
-                bounds: self.bounds,
+                bounds: self.bounds.bounds(),
                 counts: &self.counts,
                 below: self.below,
                 above: self.above,
@@ -170,8 +198,8 @@ c0nst::c0nst! {
         }
     }
 
-    impl<const BINS: usize, O: OverflowPolicy, C: CounterWord, S: HistogramWord>
-        LinearHistogram<BINS, O, C, S>
+    impl<const BINS: usize, O: OverflowPolicy, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
+        LinearHistogram<BINS, O, C, S, B>
     {
         /// Accepts one sample transactionally in constant time.
         #[allow(clippy::question_mark)]
@@ -180,6 +208,7 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
         {
             let delta = match self.prepare(sample) {
                 Ok(delta) => delta,
@@ -196,6 +225,7 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
         {
             let delta = match self.prepare_merge(newer) {
                 Ok(delta) => delta,
@@ -212,45 +242,47 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
         {
             let samples = match C::add::<O>(self.samples, C::ONE) {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            let (counter, counter_saturated) = match classify::<BINS, S>(self.bounds, sample) {
-                HistogramClass::Below => {
-                    let next = match C::add::<O>(self.below, C::ONE) {
-                        Ok(next) => next,
-                        Err(error) => return Err(error),
-                    };
-                    (HistogramCounter::Below(next.value), next.saturated)
-                }
-                HistogramClass::Above => {
-                    let next = match C::add::<O>(self.above, C::ONE) {
-                        Ok(next) => next,
-                        Err(error) => return Err(error),
-                    };
-                    (HistogramCounter::Above(next.value), next.saturated)
-                }
-                HistogramClass::Bin(index) => {
-                    // `split_at_checked`: LLVM cannot see `index < BINS` through classify's
-                    // division, and direct indexing would link `panic_bounds_check`.
-                    let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
-                        return Err(Error::InvalidConfiguration);
-                    };
-                    let next = match C::add::<O>(*current, C::ONE) {
-                        Ok(next) => next,
-                        Err(error) => return Err(error),
-                    };
-                    (
-                        HistogramCounter::Bin {
-                            index,
-                            value: next.value,
-                        },
-                        next.saturated,
-                    )
-                }
-            };
+            let (counter, counter_saturated) =
+                match crate::sealed::LinearBounds::classify::<BINS>(&self.bounds, sample) {
+                    HistogramClass::Below => {
+                        let next = match C::add::<O>(self.below, C::ONE) {
+                            Ok(next) => next,
+                            Err(error) => return Err(error),
+                        };
+                        (HistogramCounter::Below(next.value), next.saturated)
+                    }
+                    HistogramClass::Above => {
+                        let next = match C::add::<O>(self.above, C::ONE) {
+                            Ok(next) => next,
+                            Err(error) => return Err(error),
+                        };
+                        (HistogramCounter::Above(next.value), next.saturated)
+                    }
+                    HistogramClass::Bin(index) => {
+                        // `split_at_checked`: LLVM cannot see `index < BINS` through classify's
+                        // division, and direct indexing would link `panic_bounds_check`.
+                        let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
+                            return Err(Error::InvalidConfiguration);
+                        };
+                        let next = match C::add::<O>(*current, C::ONE) {
+                            Ok(next) => next,
+                            Err(error) => return Err(error),
+                        };
+                        (
+                            HistogramCounter::Bin {
+                                index,
+                                value: next.value,
+                            },
+                            next.saturated,
+                        )
+                    }
+                };
             Ok(HistogramDelta {
                 counter,
                 samples: samples.value,
@@ -285,8 +317,9 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
         {
-            if !self.bounds.eq_bounds(newer.bounds) {
+            if !crate::sealed::LinearBounds::matches(&self.bounds, &newer.bounds) {
                 return Err(Error::InvalidConfiguration);
             }
             let samples = match C::add::<O>(self.samples, newer.samples) {
@@ -340,7 +373,8 @@ c0nst::c0nst! {
         O: [c0nst] OverflowPolicy,
         C: [c0nst] CounterWord,
         S: [c0nst] HistogramWord,
-    > Slot<S> for LinearHistogram<BINS, O, C, S>
+        B: [c0nst] LinearBounds<S>,
+    > Slot<S> for LinearHistogram<BINS, O, C, S, B>
     {
         type Delta = HistogramDelta<C>;
         type Snapshot<'a>
@@ -370,7 +404,8 @@ c0nst::c0nst! {
         O: [c0nst] OverflowPolicy,
         C: [c0nst] CounterWord,
         S: [c0nst] HistogramWord,
-    > MergeSlot<S> for LinearHistogram<BINS, O, C, S>
+        B: [c0nst] LinearBounds<S>,
+    > MergeSlot<S> for LinearHistogram<BINS, O, C, S, B>
     {
         type MergeDelta = HistogramMergeDelta<BINS, C>;
 
@@ -746,5 +781,145 @@ mod tests {
             })
         );
         assert_eq!(BIN_0, HistogramBounds::new(-8, -5).ok());
+    }
+}
+
+#[cfg(test)]
+mod const_bounds_tests {
+    use const_fixed::FixedI16;
+    use const_fixed::types::extra::U8;
+
+    use super::LinearHistogram;
+    use crate::Error;
+    use crate::histogram::{ConstBounds, ConstFixedBounds, HistogramBounds};
+    use crate::online::OnlineBuilder;
+    use crate::policy::Checked;
+
+    type Runtime = LinearHistogram<32, Checked, u8, i16>;
+    type Constant = LinearHistogram<32, Checked, u8, i16, ConstBounds<-256, 255>>;
+
+    const RUNTIME: Runtime = match HistogramBounds::from_i16(-256, 255) {
+        Ok(bounds) => match LinearHistogram::new(bounds) {
+            Ok(histogram) => histogram,
+            Err(_) => panic!("32 bins are valid"),
+        },
+        Err(_) => panic!("the bounds are ordered"),
+    };
+    const CONSTANT: Constant = match LinearHistogram::new(ConstBounds) {
+        Ok(histogram) => histogram,
+        Err(_) => panic!("32 bins are valid"),
+    };
+    const RUNTIME_BOUNDS: HistogramBounds<i16> = RUNTIME.bounds();
+
+    #[test]
+    fn constant_bounds_count_every_i16_like_runtime_bounds() {
+        let (mut runtime, mut constant) = (RUNTIME, CONSTANT);
+        assert_eq!(constant.bounds(), RUNTIME_BOUNDS);
+        for sample in i16::MIN..=i16::MAX {
+            let expected = runtime.update(sample);
+            assert_eq!(constant.update(sample), expected, "sample {sample}");
+            if expected.is_err() {
+                assert_eq!(constant.snapshot(), runtime.snapshot());
+                runtime.reset();
+                constant.reset();
+            }
+        }
+        assert_eq!(constant.snapshot(), runtime.snapshot());
+    }
+
+    #[test]
+    fn constant_bounds_carry_no_state() {
+        assert_eq!(
+            core::mem::size_of_val(&RUNTIME) - core::mem::size_of_val(&CONSTANT),
+            core::mem::size_of::<HistogramBounds<i16>>()
+        );
+        assert_eq!(size_of::<ConstBounds<-256, 255>>(), 0);
+        assert_eq!(size_of::<ConstFixedBounds<-256, 255>>(), 0);
+    }
+
+    #[test]
+    fn constant_bounds_histograms_merge_like_runtime_bounds() {
+        let (mut runtime, mut constant) = (RUNTIME, CONSTANT);
+        let (mut newer_runtime, mut newer_constant) = (RUNTIME, CONSTANT);
+        for sample in [-300, -256, -1, 0, 17, 255, 256] {
+            runtime.update(sample).expect("update");
+            constant.update(sample).expect("update");
+            newer_runtime.update(sample / 2).expect("update");
+            newer_constant.update(sample / 2).expect("update");
+        }
+        runtime.merge(&newer_runtime).expect("merge");
+        constant.merge(&newer_constant).expect("merge");
+        assert_eq!(constant.snapshot(), runtime.snapshot());
+    }
+
+    #[test]
+    fn fixed_point_constant_bounds_count_and_merge_like_runtime_bounds() {
+        type Amps = FixedI16<U8>;
+        type Range = crate::const_fixed_bounds!(Amps, "-16", "15.99609375");
+        let bounds =
+            HistogramBounds::new(Amps::lit("-16"), Amps::lit("16") - Amps::DELTA).expect("ordered");
+        let mut runtime = LinearHistogram::<8, Checked, u32, Amps>::new(bounds).expect("valid");
+        let mut constant =
+            LinearHistogram::<8, Checked, u32, Amps, Range>::new(ConstFixedBounds).expect("valid");
+        let mut newer_runtime = runtime;
+        let mut newer_constant = constant;
+        assert_eq!(constant.bounds(), bounds);
+        for bits in i16::MIN..=0 {
+            runtime.update(Amps::from_bits(bits)).expect("update");
+            constant.update(Amps::from_bits(bits)).expect("update");
+        }
+        for bits in 1..=i16::MAX {
+            newer_runtime.update(Amps::from_bits(bits)).expect("update");
+            newer_constant
+                .update(Amps::from_bits(bits))
+                .expect("update");
+        }
+        runtime.merge(&newer_runtime).expect("merge");
+        constant.merge(&newer_constant).expect("merge");
+        assert_eq!(constant.snapshot(), runtime.snapshot());
+    }
+
+    #[test]
+    fn the_builder_selects_constant_bounds_beside_runtime_bounds() {
+        let bounds = HistogramBounds::<i16>::new(-8, 7).expect("ordered");
+        let mut runtime = OnlineBuilder::<i16>::new()
+            .extrema::<Checked, u32>()
+            .linear_histogram::<4, Checked, u32>(bounds)
+            .expect("valid")
+            .build();
+        let mut constant = OnlineBuilder::<i16>::new()
+            .extrema::<Checked, u32>()
+            .linear_histogram_with::<4, Checked, u32, _>(ConstBounds::<-8, 7>)
+            .expect("valid")
+            .build();
+        for sample in -10..10 {
+            runtime.update(sample).expect("update");
+            constant.update(sample).expect("update");
+        }
+        assert_eq!(constant.snapshot().histogram, runtime.snapshot().histogram);
+        assert_eq!(
+            OnlineBuilder::<i16>::new()
+                .linear_histogram_with::<0, Checked, u32, _>(ConstBounds::<-8, 7>)
+                .map(|_| ()),
+            Err(Error::InvalidConfiguration)
+        );
+    }
+
+    #[cfg(feature = "nightly")]
+    #[test]
+    fn c0nst_constant_bounds_histogram_is_const_evaluable_on_nightly() {
+        const BOUNDS: HistogramBounds<i16> = CONSTANT.bounds();
+        const UPDATED: Constant = {
+            let mut left = CONSTANT;
+            let mut right = CONSTANT;
+            assert!(left.update(-256).is_ok());
+            assert!(right.update(255).is_ok());
+            assert!(left.merge(&right).is_ok());
+            left
+        };
+        const SNAPSHOT: super::HistogramSnapshot<'static, 32, u8, i16> = UPDATED.snapshot();
+        assert_eq!(BOUNDS, RUNTIME_BOUNDS);
+        assert_eq!(SNAPSHOT.samples, 2);
+        assert_eq!((SNAPSHOT.counts[0], SNAPSHOT.counts[31]), (1, 1));
     }
 }

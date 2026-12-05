@@ -90,10 +90,22 @@ mod sealed {
         }
 
         /// Seal of the public `SampleWord`, with the exact operations families need from any integer
-        /// word.
+        /// or fixed-point word.
         pub c0nst trait SampleWord: [c0nst] SampleValue {
             /// Exact `|self - other|`, at most `2^BITS - 1`, widened to `u64`.
             fn absolute_difference(self, other: Self) -> u64;
+            /// Lowest raw value of the word as `i64`: the value itself for an integer word, its
+            /// bits for a fixed-point word.
+            const RAW_MIN: i64;
+            /// Highest raw value of the word as `i64`.
+            const RAW_MAX: i64;
+            /// Distinguishes fixed-point words from integer words so compile-time value markers
+            /// (`Const*`) and raw-bit markers (`ConstFixed*`) cannot be mixed, preventing integer
+            /// literals from silently acting as raw fixed-point bits.
+            const FIXED_POINT: bool;
+            /// Reconstructs the word whose raw value is `raw`. Callers must hold
+            /// `RAW_MIN <= raw <= RAW_MAX`.
+            fn from_raw_i64(raw: i64, internal: Internal) -> Self;
         }
 
         /// Seal of the public `MomentWord`.
@@ -198,6 +210,29 @@ mod sealed {
                 numerator: Self::Wide,
                 denominator: Self::Unsigned,
             ) -> Result<i32, crate::Error>;
+        }
+
+        /// Seal of `online::ThresholdSource`: threshold compatibility and compile-time validity.
+        pub c0nst trait ThresholdSource<S> {
+            /// Whether two summaries with these thresholds can merge.
+            fn matches(&self, other: &Self) -> bool;
+            /// Fails compilation when evaluated for a representation invalid for `S`.
+            const VALID: ();
+        }
+
+        /// Marker for bounds representations carried in the type, allowing `LinearHistogram` to
+        /// provide `bounds()` alongside the stable `const fn` accessor on runtime bounds.
+        pub trait ConstBounds {}
+
+        /// Seal of `histogram::LinearBounds`: sample classification, compatibility, and validity.
+        pub c0nst trait LinearBounds<S> {
+            /// Maps `sample` to its linear bin among `BINS` or its out-of-range side.
+            #[allow(private_interfaces)]
+            fn classify<const BINS: usize>(&self, sample: S) -> crate::histogram::HistogramClass;
+            /// Whether two histograms with these bounds can merge.
+            fn matches(&self, other: &Self) -> bool;
+            /// Fails compilation when evaluated for a representation invalid for `S`.
+            const VALID: ();
         }
     }
 }

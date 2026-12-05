@@ -205,6 +205,10 @@ pub const fn bins_are_valid<const BINS: usize>() -> bool {
 /// | `i8`, `u8` | `bins <= 2^8` | `bins <= 2^24` | above |
 /// | `i16`, `u16` | never | `bins <= 2^16` | above |
 /// | `i32`, `u32` | never | never | always |
+///
+/// Because this selection is worst-case over every range of the word, [`classify`] rechecks the
+/// 64-bit case against [`narrow_bin_last`] and still divides in `u32` when the configured range
+/// fits.
 pub(crate) const fn bin_arithmetic_bits(word_bits: u32, bins: u64) -> u32 {
     if word_bits < 16 && bins <= 1 << (16 - word_bits) {
         16
@@ -215,13 +219,34 @@ pub(crate) const fn bin_arithmetic_bits(word_bits: u32, bins: u64) -> u32 {
     }
 }
 
+/// Largest `last = upper - lower` for which a linear bin over `bins` bins fits in `u32`
+/// arithmetic.
+///
+/// Because `offset <= last`, `offset * bins <= u32::MAX` holds when `last <= u32::MAX / bins`, and
+/// `span = last + 1 <= u32::MAX` holds when `last <= u32::MAX - 1`. Returns `0` when `bins == 0` so
+/// unreached monomorphizations gated behind a fallible `BINS` check do not fail `const` evaluation.
+pub(crate) const fn narrow_bin_last(bins: u64) -> u64 {
+    if bins == 0 {
+        return 0;
+    }
+    let product_limit = u32::MAX as u64 / bins;
+    let span_limit = u32::MAX as u64 - 1;
+    if product_limit < span_limit {
+        product_limit
+    } else {
+        span_limit
+    }
+}
+
 c0nst::c0nst! {
     /// Maps a sample to its inclusive integer-domain linear bin or out-of-range side.
     ///
     /// Callers must validate `BINS` with [`bins_are_valid`]. The bin is
     /// `floor((sample - lower) * BINS / span)`, computed in the width [`bin_arithmetic_bits`]
     /// selects for the word and `BINS`. In the 64-bit arm `offset < 2^S::BITS <= 2^32` and
-    /// `BINS <= u32::MAX`, so the product is below `2^64` and `1 <= span <= 2^32`.
+    /// `BINS <= u32::MAX`, so the product is below `2^64` and `1 <= span <= 2^32`. When
+    /// `upper - lower` is at most [`narrow_bin_last`], that arm divides in `u32` instead, skipping
+    /// the 64-bit software division call at runtime on 32-bit targets.
     #[inline]
     pub(crate) c0nst fn classify<const BINS: usize, S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
@@ -240,10 +265,10 @@ c0nst::c0nst! {
         let last = bounds
             .upper
             .offset_from(bounds.lower, crate::sealed::Internal::new());
-        // Evaluated at compile time for each word and `BINS`, so an optimized build keeps one arm.
-        // The narrowing casts are exact: `bin_arithmetic_bits` proves that `offset`, `span >= 1`,
-        // and `offset * BINS` fit the selected width, so no span saturates, and `offset < span`
-        // implies `index < BINS`.
+        // Outer width is chosen at compile time for each word and `BINS`. In the 16- and 32-bit
+        // arms, `bin_arithmetic_bits` proves that `offset`, `span >= 1`, and `offset * BINS` fit
+        // the selected width, so no span saturates; the 64-bit arm rechecks `narrow_bin_last`
+        // below. In every case `offset < span` implies `index < BINS`.
         let index = match const { bin_arithmetic_bits(S::BITS, BINS as u64) } {
             16 => {
                 let span = core::num::NonZeroU16::MIN.saturating_add(last as u16);
@@ -254,8 +279,15 @@ c0nst::c0nst! {
                 ((offset as u32 * BINS as u32) / span.get()) as usize
             }
             _ => {
-                let span = NonZeroU64::MIN.saturating_add(last);
-                ((offset * BINS as u64) / span.get()) as usize
+                if last <= const { narrow_bin_last(BINS as u64) } {
+                    // `offset <= last <= narrow_bin_last(BINS)`, so `offset`, `span`, and
+                    // `offset * BINS` fit `u32`; `bins_are_valid` caps `BINS` at `u32::MAX`.
+                    let span = core::num::NonZeroU32::MIN.saturating_add(last as u32);
+                    ((offset as u32 * BINS as u32) / span.get()) as usize
+                } else {
+                    let span = NonZeroU64::MIN.saturating_add(last);
+                    ((offset * BINS as u64) / span.get()) as usize
+                }
             }
         };
         HistogramClass::Bin(index)
@@ -359,6 +391,309 @@ c0nst::c0nst! {
     }
 }
 
+c0nst::c0nst! {
+    /// Bounds storage and sample classification strategy for
+    /// [`LinearHistogram`](crate::online::LinearHistogram).
+    ///
+    /// [`HistogramBounds`] stores bounds chosen at runtime and divides each in-range sample by the
+    /// stored span. [`ConstBounds`] (for integer words) and [`ConstFixedBounds`] (for fixed-point
+    /// words) encode the bounds in the type instead. Because they occupy zero bytes, a freshly
+    /// constructed histogram is all zero bytes, allowing a `static` instance to reside in `.bss`
+    /// with no `.data` initializer image in flash. With a compile-time constant span, the optimizer
+    /// can replace runtime division with bit shifts (for power-of-two spans) or constant-reciprocal
+    /// multiplication.
+    ///
+    /// Tradeoff: each distinct constant-bounds type monomorphizes its own `update` and `merge`
+    /// code, whereas [`HistogramBounds`] histograms with identical `BINS`, overflow policy, counter
+    /// word, and sample word share one implementation. Prefer constant bounds when the eliminated
+    /// `.data` initializer (roughly `(BINS + 3) * size_of::<C>()` bytes per `static` histogram)
+    /// saves more flash than the extra monomorphization costs, or when avoiding runtime division on
+    /// the sample path matters more than code size.
+    pub c0nst trait LinearBounds<S: [c0nst] HistogramWord>:
+        [c0nst] crate::sealed::LinearBounds<S> + Copy
+    {
+        /// Returns the inclusive bounds for snapshots and bucket queries.
+        fn bounds(&self) -> HistogramBounds<S>;
+    }
+
+    c0nst impl<S: [c0nst] HistogramWord> crate::sealed::LinearBounds<S> for HistogramBounds<S> {
+        const VALID: () = ();
+
+        #[inline(always)]
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+            classify::<BINS, S>(*self, sample)
+        }
+
+        #[inline(always)]
+        fn matches(&self, other: &Self) -> bool {
+            self.eq_bounds(*other)
+        }
+    }
+
+    c0nst impl<S: [c0nst] HistogramWord> LinearBounds<S> for HistogramBounds<S> {
+        #[inline(always)]
+        fn bounds(&self) -> HistogramBounds<S> {
+            *self
+        }
+    }
+
+    c0nst impl<const LOWER: i64, const UPPER: i64, S: [c0nst] HistogramWord>
+        crate::sealed::LinearBounds<S> for ConstBounds<LOWER, UPPER>
+    {
+        const VALID: () = {
+            assert!(
+                !<S as crate::sealed::SampleWord>::FIXED_POINT,
+                "ConstBounds requires an integer sample word; use ConstFixedBounds for fixed-point words"
+            );
+            assert!(
+                raw_bounds_fit::<S>(LOWER, UPPER),
+                "ConstBounds needs LOWER <= UPPER, both within the sample word"
+            );
+        };
+
+        #[inline(always)]
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+            classify_raw::<LOWER, UPPER, BINS, S>(sample)
+        }
+
+        #[inline(always)]
+        fn matches(&self, _: &Self) -> bool {
+            true
+        }
+    }
+
+    c0nst impl<const LOWER: i64, const UPPER: i64, S: [c0nst] HistogramWord> LinearBounds<S>
+        for ConstBounds<LOWER, UPPER>
+    {
+        #[inline(always)]
+        fn bounds(&self) -> HistogramBounds<S> {
+            raw_bounds::<LOWER, UPPER, S>()
+        }
+    }
+
+    c0nst impl<const LOWER_BITS: i64, const UPPER_BITS: i64, S: [c0nst] HistogramWord>
+        crate::sealed::LinearBounds<S> for ConstFixedBounds<LOWER_BITS, UPPER_BITS>
+    {
+        const VALID: () = {
+            assert!(
+                <S as crate::sealed::SampleWord>::FIXED_POINT,
+                "ConstFixedBounds requires a fixed-point sample word; use ConstBounds for integer words"
+            );
+            assert!(
+                raw_bounds_fit::<S>(LOWER_BITS, UPPER_BITS),
+                "ConstFixedBounds needs LOWER_BITS <= UPPER_BITS, both within the sample word's bits"
+            );
+        };
+
+        #[inline(always)]
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+            classify_raw::<LOWER_BITS, UPPER_BITS, BINS, S>(sample)
+        }
+
+        #[inline(always)]
+        fn matches(&self, _: &Self) -> bool {
+            true
+        }
+    }
+
+    c0nst impl<const LOWER_BITS: i64, const UPPER_BITS: i64, S: [c0nst] HistogramWord>
+        LinearBounds<S> for ConstFixedBounds<LOWER_BITS, UPPER_BITS>
+    {
+        #[inline(always)]
+        fn bounds(&self) -> HistogramBounds<S> {
+            raw_bounds::<LOWER_BITS, UPPER_BITS, S>()
+        }
+    }
+
+    /// Caller invariant: `raw_bounds_fit::<S>(LOWER, UPPER)`.
+    #[inline(always)]
+    c0nst fn raw_bounds<const LOWER: i64, const UPPER: i64, S: [c0nst] HistogramWord>(
+    ) -> HistogramBounds<S> {
+        let internal = crate::sealed::Internal::new();
+        HistogramBounds::from_ordered(
+            <S as crate::sealed::SampleWord>::from_raw_i64(LOWER, internal),
+            <S as crate::sealed::SampleWord>::from_raw_i64(UPPER, internal),
+        )
+    }
+
+    /// Classifies `sample` against compile-time raw bounds `LOWER..=UPPER` so the span is a
+    /// compile-time constant. Callers hold [`raw_bounds_fit`] and [`bins_are_valid`].
+    ///
+    /// Because the span is at most `2^32`, `offset < 2^32`; with `BINS <= u32::MAX` the 64-bit
+    /// product stays below `2^64`. The `u32` arm uses the same [`narrow_bin_last`] limit as
+    /// [`classify`], and both divisors are nonzero constants.
+    #[inline(always)]
+    c0nst fn classify_raw<
+        const LOWER: i64,
+        const UPPER: i64,
+        const BINS: usize,
+        S: [c0nst] HistogramWord,
+    >(
+        sample: S,
+    ) -> HistogramClass {
+        let value = sample.to_i64();
+        if value < LOWER {
+            return HistogramClass::Below;
+        }
+        if value > UPPER {
+            return HistogramClass::Above;
+        }
+        let offset = (value - LOWER) as u64;
+        let index = if const { (UPPER - LOWER) as u64 <= narrow_bin_last(BINS as u64) } {
+            // Both arms' `const` blocks are evaluated for every monomorphization; spans above
+            // `u32::MAX` take the `u64` arm, so clamping here avoids compile-time `u32` overflow
+            // without changing any runtime division.
+            let span = const {
+                let span = (UPPER - LOWER) as u64 + 1;
+                if span > u32::MAX as u64 { u32::MAX } else { span as u32 }
+            };
+            (offset as u32 * BINS as u32) / span
+        } else {
+            ((offset * BINS as u64) / const { (UPPER - LOWER) as u64 + 1 }) as u32
+        };
+        HistogramClass::Bin(index as usize)
+    }
+}
+
+const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
+    lower <= upper
+        && lower >= <S as crate::sealed::SampleWord>::RAW_MIN
+        && upper <= <S as crate::sealed::SampleWord>::RAW_MAX
+}
+
+/// Inclusive bounds `LOWER..=UPPER` of an integer sample word, encoded in the type.
+///
+/// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Constructing a
+/// histogram fails to compile unless `LOWER <= UPPER` and both fit the sample word. Because this
+/// check runs during monomorphization and `const` evaluation, `cargo check` alone does not report
+/// it on runtime call sites.
+///
+/// ```
+/// use krabilorean::histogram::ConstBounds;
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// let mut histogram =
+///     LinearHistogram::<32, Checked, u32, i16, ConstBounds<-256, 255>>::new(ConstBounds)
+///         .expect("32 bins are valid");
+/// histogram.update(-1).expect("no counter is full");
+/// assert_eq!(histogram.snapshot().counts[15], 1);
+/// ```
+///
+/// Fixed-point sample words require [`ConstFixedBounds`]:
+///
+/// ```compile_fail
+/// use const_fixed::{FixedI16, types::extra::U8};
+/// use krabilorean::histogram::ConstBounds;
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// let _ = LinearHistogram::<4, Checked, u32, FixedI16<U8>, ConstBounds<-256, 255>>::new(ConstBounds);
+/// ```
+///
+/// Bounds outside the sample word fail to compile:
+///
+/// ```compile_fail
+/// use krabilorean::histogram::ConstBounds;
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// let _ = LinearHistogram::<4, Checked, u32, i8, ConstBounds<-200, 7>>::new(ConstBounds);
+/// ```
+///
+/// Reversed bounds fail to compile:
+///
+/// ```compile_fail
+/// use krabilorean::histogram::ConstBounds;
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// let _ = LinearHistogram::<4, Checked, u32, i16, ConstBounds<7, -8>>::new(ConstBounds);
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConstBounds<const LOWER: i64, const UPPER: i64>;
+
+impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBounds<LOWER, UPPER> {}
+
+/// Inclusive bounds of a fixed-point sample word, encoded in the type as raw bits.
+///
+/// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Use
+/// [`const_fixed_bounds!`](crate::const_fixed_bounds) to write this type from bounds in sample
+/// units. Because Rust const generics cannot be fixed-point types, bounds are encoded as raw bits
+/// so fractional endpoints (such as one `<Word>::DELTA` below a power of two, keeping the raw span
+/// a power of two) remain representable. Constructing a histogram fails to compile unless
+/// `LOWER_BITS <= UPPER_BITS` and both fit the word; because this check runs during
+/// monomorphization and `const` evaluation, `cargo check` alone does not report it on runtime call
+/// sites.
+///
+/// ```
+/// use const_fixed::{FixedI16, types::extra::U8};
+/// use krabilorean::histogram::ConstFixedBounds;
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// type Amps = FixedI16<U8>;
+/// // -16.0 ..= 16.0 - DELTA spans 2^13 raw values.
+/// type Range = krabilorean::const_fixed_bounds!(Amps, "-16", "15.99609375");
+/// let histogram = LinearHistogram::<8, Checked, u32, Amps, Range>::new(ConstFixedBounds)
+///     .expect("8 bins are valid");
+/// assert_eq!(histogram.bounds().lower(), Amps::lit("-16"));
+/// ```
+///
+/// Integer sample words require [`ConstBounds`]:
+///
+/// ```compile_fail
+/// use krabilorean::histogram::ConstFixedBounds;
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// let _ = LinearHistogram::<4, Checked, u32, i16, ConstFixedBounds<-8, 7>>::new(ConstFixedBounds);
+/// ```
+///
+/// Raw bits outside the word fail to compile:
+///
+/// ```compile_fail
+/// use const_fixed::{FixedU8, types::extra::U4};
+/// use krabilorean::histogram::ConstFixedBounds;
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// let _ = LinearHistogram::<4, Checked, u32, FixedU8<U4>, ConstFixedBounds<0, 256>>::new(
+///     ConstFixedBounds,
+/// );
+/// ```
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ConstFixedBounds<const LOWER_BITS: i64, const UPPER_BITS: i64>;
+
+impl<const LOWER_BITS: i64, const UPPER_BITS: i64> crate::sealed::ConstBounds
+    for ConstFixedBounds<LOWER_BITS, UPPER_BITS>
+{
+}
+
+/// Expands to [`ConstFixedBounds`] for a fixed-point word and inclusive bounds in sample units.
+///
+/// `const_fixed_bounds!(Word, "lower", "upper")` parses each bound with `<Word>::lit` at compile
+/// time and extracts its raw bits, failing compilation if either literal is unrepresentable in
+/// `Word`.
+///
+/// ```
+/// use const_fixed::{FixedI16, types::extra::U8};
+/// use krabilorean::histogram::ConstFixedBounds;
+///
+/// type Amps = FixedI16<U8>;
+/// let _: krabilorean::const_fixed_bounds!(Amps, "-0.5", "0.49609375") =
+///     ConstFixedBounds::<-128, 127>;
+/// ```
+#[macro_export]
+macro_rules! const_fixed_bounds {
+    ($word:ty, $lower:literal, $upper:literal $(,)?) => {
+        $crate::histogram::ConstFixedBounds<
+            { <$word>::lit($lower).to_bits() as i64 },
+            { <$word>::lit($upper).to_bits() as i64 },
+        >
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use core::num::{NonZeroU8, NonZeroU32, NonZeroU64};
@@ -368,7 +703,7 @@ mod tests {
 
     use super::{
         HistogramBounds, HistogramClass, HistogramMode, bin_arithmetic_bits, bins_are_valid,
-        classify, linear_bin_bounds, linear_bucket, lowest_mode,
+        classify, linear_bin_bounds, linear_bucket, lowest_mode, narrow_bin_last,
     };
     use crate::Error;
     use crate::distribution::ValueBounds;
@@ -713,6 +1048,73 @@ mod tests {
         agrees_with_oracle::<1_000, u32>(1_000_003, 4_000_000_077);
     }
 
+    fn wide_bin(last: u64, bins: u64, offset: u64) -> usize {
+        (offset * bins / (last + 1)) as usize
+    }
+
+    fn narrow_and_wide_bins_agree<const BINS: usize, S: HistogramWord>(lower: S, last: u64) {
+        let lo = lower.to_i64();
+        let hi = lo + last as i64;
+        let upper = S::try_from_i64(hi).expect("the range fits the word");
+        let bounds = HistogramBounds::new(lower, upper).expect("valid bounds");
+        for offset in [0, 1, last.saturating_sub(1), last] {
+            let sample = S::try_from_i64(lo + offset as i64).expect("in range");
+            let expected = bin_oracle(lo, hi, BINS as u128, sample.to_i64());
+            assert_eq!(
+                expected,
+                HistogramClass::Bin(wide_bin(last, BINS as u64, offset))
+            );
+            assert_eq!(
+                classify::<BINS, S>(bounds, sample),
+                expected,
+                "bins {BINS} last {last} offset {offset}"
+            );
+        }
+    }
+
+    fn the_narrow_limit_is_exact<const BINS: usize>() {
+        let narrow = narrow_bin_last(BINS as u64);
+        for last in [narrow, narrow + 1] {
+            narrow_and_wide_bins_agree::<BINS, i32>(i32::MIN, last);
+            narrow_and_wide_bins_agree::<BINS, u32>(0, last);
+            narrow_and_wide_bins_agree::<BINS, i32>(-7, last.min(u64::from(u32::MAX) / 2));
+        }
+        narrow_and_wide_bins_agree::<BINS, i32>(i32::MIN, u64::from(u32::MAX));
+        narrow_and_wide_bins_agree::<BINS, u32>(0, u64::from(u32::MAX));
+        agrees_with_oracle::<BINS, i32>(i32::MIN, i32::MAX);
+        agrees_with_oracle::<BINS, u32>(u32::MIN, u32::MAX);
+    }
+
+    #[test]
+    fn the_narrow_limit_keeps_span_and_product_within_u32() {
+        for bins in [1_u64, 2, 3, 32, 1_000, 65_537, u64::from(u32::MAX)] {
+            let narrow = u128::from(narrow_bin_last(bins));
+            assert!(narrow < u128::from(u32::MAX), "bins {bins}");
+            assert!(
+                narrow * u128::from(bins) <= u128::from(u32::MAX),
+                "bins {bins}"
+            );
+            let next = narrow + 1;
+            assert!(
+                next + 1 > u128::from(u32::MAX) || next * u128::from(bins) > u128::from(u32::MAX),
+                "bins {bins}: {next} also fits"
+            );
+        }
+        assert_eq!(narrow_bin_last(0), 0);
+        assert_eq!(narrow_bin_last(1), u64::from(u32::MAX) - 1);
+        assert_eq!(narrow_bin_last(32), (1 << 27) - 1);
+        assert_eq!(narrow_bin_last(u64::from(u32::MAX)), 1);
+    }
+
+    #[test]
+    fn both_sides_of_the_narrow_limit_match_the_wide_oracle() {
+        the_narrow_limit_is_exact::<1>();
+        the_narrow_limit_is_exact::<2>();
+        the_narrow_limit_is_exact::<32>();
+        the_narrow_limit_is_exact::<1_000>();
+        the_narrow_limit_is_exact::<{ u32::MAX as usize }>();
+    }
+
     #[test]
     fn inclusive_extrema_map_to_edge_bins() {
         let bounds = HistogramBounds::<i16>::new(-8, 7).expect("valid test bounds");
@@ -762,5 +1164,156 @@ mod tests {
         assert_eq!((SPAN.get(), SAME), (16, true));
         assert_eq!(BIN, HistogramClass::Bin(2));
         assert_eq!(BIN_BOUNDS, HistogramBounds::new(0, 3).ok());
+    }
+}
+
+#[cfg(test)]
+mod const_bounds_tests {
+    use std::vec::Vec;
+
+    use const_fixed::types::extra::{U0, U4, U8, U16, U31};
+    use const_fixed::{FixedI8, FixedI16, FixedI32, FixedU8, FixedU16, FixedU32};
+
+    use super::{
+        ConstBounds, ConstFixedBounds, HistogramBounds, HistogramClass, LinearBounds, classify,
+        linear_bin_bounds, narrow_bin_last, raw_bounds_fit,
+    };
+    use crate::sample::HistogramWord;
+
+    fn oracle(lower: i64, upper: i64, bins: usize, value: i64) -> HistogramClass {
+        if value < lower {
+            HistogramClass::Below
+        } else if value > upper {
+            HistogramClass::Above
+        } else {
+            let offset = (value - lower) as u128;
+            let span = (upper - lower) as u128 + 1;
+            HistogramClass::Bin((offset * bins as u128 / span) as usize)
+        }
+    }
+
+    /// Exhaustive up to 16 bits; for 32-bit words, probes `+-2` neighborhoods around range and
+    /// edge-bin boundaries where floor-division rounding transitions occur.
+    fn samples<const BINS: usize, S: HistogramWord>(bounds: HistogramBounds<S>) -> Vec<S> {
+        let (min, max) = (S::MIN.to_i64(), S::MAX.to_i64());
+        if S::BITS <= 16 {
+            return (min..=max).filter_map(S::try_from_i64).collect();
+        }
+        let mut raw = Vec::new();
+        let bins = (0..BINS.min(64)).chain(BINS.saturating_sub(64)..BINS);
+        for bin in bins {
+            if let Some(edges) = linear_bin_bounds(bounds, BINS, bin) {
+                raw.extend([edges.lower().to_i64(), edges.upper().to_i64()]);
+            }
+        }
+        raw.extend([bounds.lower().to_i64(), bounds.upper().to_i64(), min, max]);
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..4096 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            raw.push(min + (state >> 16) as i64 % (max - min + 1));
+        }
+        raw.iter()
+            .flat_map(|&value| (value - 2)..=(value + 2))
+            .filter_map(S::try_from_i64)
+            .collect()
+    }
+
+    fn check<const LOWER: i64, const UPPER: i64, const BINS: usize, S, B>(marker: B)
+    where
+        S: HistogramWord,
+        B: LinearBounds<S>,
+    {
+        let runtime = HistogramBounds::new(
+            S::try_from_i64(LOWER).expect("lower fits"),
+            S::try_from_i64(UPPER).expect("upper fits"),
+        )
+        .expect("ordered");
+        assert_eq!(marker.bounds(), runtime);
+        for sample in samples::<BINS, S>(runtime) {
+            let constant = crate::sealed::LinearBounds::classify::<BINS>(&marker, sample);
+            assert_eq!(
+                constant,
+                classify::<BINS, S>(runtime, sample),
+                "{LOWER}..={UPPER}, {BINS} bins"
+            );
+            assert_eq!(constant, oracle(LOWER, UPPER, BINS, sample.to_i64()));
+        }
+    }
+
+    #[test]
+    fn raw_bounds_validator_rejects_reversed_and_out_of_word_endpoints() {
+        assert!(raw_bounds_fit::<i8>(-128, 127));
+        assert!(raw_bounds_fit::<i8>(5, 5));
+        assert!(!raw_bounds_fit::<i8>(6, 5));
+        assert!(!raw_bounds_fit::<i8>(-129, 0));
+        assert!(!raw_bounds_fit::<i8>(0, 128));
+        assert!(raw_bounds_fit::<FixedU8<U4>>(0, 255));
+        assert!(!raw_bounds_fit::<FixedU8<U4>>(-1, 255));
+        assert!(!raw_bounds_fit::<FixedU8<U4>>(0, 256));
+    }
+
+    #[test]
+    fn integer_constant_bounds_match_runtime_bounds_and_the_oracle() {
+        check::<-128, 127, 1, i8, _>(ConstBounds::<-128, 127>);
+        check::<-128, 127, 7, i8, _>(ConstBounds::<-128, 127>);
+        check::<-128, 127, 256, i8, _>(ConstBounds::<-128, 127>);
+        check::<-8, 7, 300, i8, _>(ConstBounds::<-8, 7>);
+        check::<5, 5, 3, i8, _>(ConstBounds::<5, 5>);
+        check::<0, 255, 16, u8, _>(ConstBounds::<0, 255>);
+        check::<10, 200, 7, u8, _>(ConstBounds::<10, 200>);
+        check::<-256, 255, 32, i16, _>(ConstBounds::<-256, 255>);
+        check::<0, 15_999, 32, i16, _>(ConstBounds::<0, 15_999>);
+        check::<-32_768, 32_767, 1000, i16, _>(ConstBounds::<-32_768, 32_767>);
+        check::<0, 65_535, 65_536, u16, _>(ConstBounds::<0, 65_535>);
+        check::<1, 65_534, { u32::MAX as usize }, u16, _>(ConstBounds::<1, 65_534>);
+        check::<0, 2, 8, i32, _>(ConstBounds::<0, 2>);
+        check::<-1_000_000, 1_000_000, 8, i32, _>(ConstBounds::<-1_000_000, 1_000_000>);
+        check::<{ i32::MIN as i64 }, { i32::MAX as i64 }, 32, i32, _>(
+            ConstBounds::<{ i32::MIN as i64 }, { i32::MAX as i64 }>,
+        );
+        check::<0, { u32::MAX as i64 }, 5, u32, _>(ConstBounds::<0, { u32::MAX as i64 }>);
+        check::<7, { 1 << 31 }, 1000, u32, _>(ConstBounds::<7, { 1 << 31 }>);
+        check::<0, { u32::MAX as i64 }, { u32::MAX as usize }, u32, _>(
+            ConstBounds::<0, { u32::MAX as i64 }>,
+        );
+    }
+
+    #[test]
+    fn both_sides_of_the_narrow_limit_match_the_oracle() {
+        const LAST: i64 = narrow_bin_last(32) as i64;
+        check::<0, LAST, 32, u32, _>(ConstBounds::<0, LAST>);
+        check::<0, { LAST + 1 }, 32, u32, _>(ConstBounds::<0, { LAST + 1 }>);
+        check::<-1, { LAST - 1 }, 32, i32, _>(ConstBounds::<-1, { LAST - 1 }>);
+        check::<-1, LAST, 32, i32, _>(ConstBounds::<-1, LAST>);
+    }
+
+    #[test]
+    fn fixed_point_constant_bounds_match_runtime_bounds_and_the_oracle() {
+        check::<-4096, 4095, 8, FixedI16<U8>, _>(ConstFixedBounds::<-4096, 4095>);
+        check::<-32_768, 32_767, 3, FixedI16<U8>, _>(ConstFixedBounds::<-32_768, 32_767>);
+        check::<0, 255, 16, FixedU8<U4>, _>(ConstFixedBounds::<0, 255>);
+        check::<-100, 100, 9, FixedI8<U4>, _>(ConstFixedBounds::<-100, 100>);
+        check::<3, 60_000, 64, FixedU16<U16>, _>(ConstFixedBounds::<3, 60_000>);
+        check::<{ -(1 << 20) }, { (1 << 20) - 1 }, 32, FixedI32<U16>, _>(
+            ConstFixedBounds::<{ -(1 << 20) }, { (1 << 20) - 1 }>,
+        );
+        check::<0, { u32::MAX as i64 }, 32, FixedU32<U31>, _>(
+            ConstFixedBounds::<0, { u32::MAX as i64 }>,
+        );
+        check::<-5, 5, 2, FixedI8<U0>, _>(ConstFixedBounds::<-5, 5>);
+    }
+
+    #[test]
+    fn the_fixed_bounds_macro_takes_the_bits_of_each_bound() {
+        type Amps = FixedI16<U8>;
+        let marker: crate::const_fixed_bounds!(Amps, "-16", "15.99609375") = ConstFixedBounds;
+        assert_eq!(marker, ConstFixedBounds::<-4096, 4095>);
+        let bounds: HistogramBounds<Amps> = marker.bounds();
+        assert_eq!(bounds.lower(), Amps::lit("-16"));
+        assert_eq!(bounds.upper(), Amps::lit("16") - Amps::DELTA);
+        let _: crate::const_fixed_bounds!(FixedU32<U16>, "0", "65535.5",) =
+            ConstFixedBounds::<0, { 65_535 * 65_536 + 32_768 }>;
     }
 }
