@@ -834,7 +834,7 @@ mod const_bounds_tests {
             core::mem::size_of::<HistogramBounds<i16>>()
         );
         assert_eq!(size_of::<ConstBounds<-256, 255>>(), 0);
-        assert_eq!(size_of::<ConstFixedBounds<-256, 255>>(), 0);
+        assert_eq!(size_of::<ConstFixedBounds<FixedI16<U8>, -256, 255>>(), 0);
     }
 
     #[test]
@@ -860,7 +860,7 @@ mod const_bounds_tests {
             HistogramBounds::new(Amps::lit("-16"), Amps::lit("16") - Amps::DELTA).expect("ordered");
         let mut runtime = LinearHistogram::<8, Checked, u32, Amps>::new(bounds).expect("valid");
         let mut constant =
-            LinearHistogram::<8, Checked, u32, Amps, Range>::new(ConstFixedBounds).expect("valid");
+            LinearHistogram::<8, Checked, u32, Amps, Range>::new(Range::NEW).expect("valid");
         let mut newer_runtime = runtime;
         let mut newer_constant = constant;
         assert_eq!(constant.bounds(), bounds);

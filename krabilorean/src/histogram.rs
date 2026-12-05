@@ -1,5 +1,6 @@
 //! Shared fixed-range linear histogram semantics.
 
+use core::marker::PhantomData;
 use core::num::NonZeroU64;
 
 use crate::Error;
@@ -453,11 +454,13 @@ c0nst::c0nst! {
 
         #[inline(always)]
         fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+            let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             classify_raw::<LOWER, UPPER, BINS, S>(sample)
         }
 
         #[inline(always)]
         fn matches(&self, _: &Self) -> bool {
+            let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             true
         }
     }
@@ -467,12 +470,13 @@ c0nst::c0nst! {
     {
         #[inline(always)]
         fn bounds(&self) -> HistogramBounds<S> {
+            let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             raw_bounds::<LOWER, UPPER, S>()
         }
     }
 
-    c0nst impl<const LOWER_BITS: i64, const UPPER_BITS: i64, S: [c0nst] HistogramWord>
-        crate::sealed::LinearBounds<S> for ConstFixedBounds<LOWER_BITS, UPPER_BITS>
+    c0nst impl<S: [c0nst] HistogramWord, const LOWER_BITS: i64, const UPPER_BITS: i64>
+        crate::sealed::LinearBounds<S> for ConstFixedBounds<S, LOWER_BITS, UPPER_BITS>
     {
         const VALID: () = {
             assert!(
@@ -487,20 +491,23 @@ c0nst::c0nst! {
 
         #[inline(always)]
         fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+            let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             classify_raw::<LOWER_BITS, UPPER_BITS, BINS, S>(sample)
         }
 
         #[inline(always)]
         fn matches(&self, _: &Self) -> bool {
+            let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             true
         }
     }
 
-    c0nst impl<const LOWER_BITS: i64, const UPPER_BITS: i64, S: [c0nst] HistogramWord>
-        LinearBounds<S> for ConstFixedBounds<LOWER_BITS, UPPER_BITS>
+    c0nst impl<S: [c0nst] HistogramWord, const LOWER_BITS: i64, const UPPER_BITS: i64>
+        LinearBounds<S> for ConstFixedBounds<S, LOWER_BITS, UPPER_BITS>
     {
         #[inline(always)]
         fn bounds(&self) -> HistogramBounds<S> {
+            let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             raw_bounds::<LOWER_BITS, UPPER_BITS, S>()
         }
     }
@@ -564,9 +571,9 @@ const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
 /// Inclusive bounds `LOWER..=UPPER` of an integer sample word, encoded in the type.
 ///
 /// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Constructing a
-/// histogram fails to compile unless `LOWER <= UPPER` and both fit the sample word. Because this
-/// check runs during monomorphization and `const` evaluation, `cargo check` alone does not report
-/// it on runtime call sites.
+/// histogram or reading [`LinearBounds::bounds`] fails to compile unless `LOWER <= UPPER` and both
+/// fit the sample word. Because this check runs during monomorphization and `const` evaluation,
+/// `cargo check` alone does not report it on runtime call sites.
 ///
 /// ```
 /// use krabilorean::histogram::ConstBounds;
@@ -601,7 +608,8 @@ const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
 /// let _ = LinearHistogram::<4, Checked, u32, i8, ConstBounds<-200, 7>>::new(ConstBounds);
 /// ```
 ///
-/// Reversed bounds fail to compile:
+/// Reversed bounds fail to compile, both at histogram construction and via direct
+/// [`LinearBounds::bounds`]:
 ///
 /// ```compile_fail
 /// use krabilorean::histogram::ConstBounds;
@@ -610,32 +618,40 @@ const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
 ///
 /// let _ = LinearHistogram::<4, Checked, u32, i16, ConstBounds<7, -8>>::new(ConstBounds);
 /// ```
+///
+/// ```compile_fail
+/// use krabilorean::histogram::{ConstBounds, HistogramBounds, LinearBounds};
+///
+/// let _: HistogramBounds<i16> = ConstBounds::<7, -8>.bounds();
+/// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ConstBounds<const LOWER: i64, const UPPER: i64>;
 
 impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBounds<LOWER, UPPER> {}
 
-/// Inclusive bounds of a fixed-point sample word, encoded in the type as raw bits.
+/// Inclusive bounds of a fixed-point sample word `S`, encoded in the type as raw bits.
 ///
 /// Zero-sized; see [`LinearBounds`] for `.bss` placement and flash tradeoffs. Use
 /// [`const_fixed_bounds!`](crate::const_fixed_bounds) to write this type from bounds in sample
 /// units. Because Rust const generics cannot be fixed-point types, bounds are encoded as raw bits
-/// so fractional endpoints (such as one `<Word>::DELTA` below a power of two, keeping the raw span
-/// a power of two) remain representable. Constructing a histogram fails to compile unless
-/// `LOWER_BITS <= UPPER_BITS` and both fit the word; because this check runs during
-/// monomorphization and `const` evaluation, `cargo check` alone does not report it on runtime call
-/// sites.
+/// while `S` binds the fixed-point format so fractional endpoints (such as one `<Word>::DELTA`
+/// below a power of two, keeping the raw span a power of two) remain representable without
+/// allowing raw bits from one fractional scale to be reused with another.
+///
+/// Constructing a marker or histogram fails to compile unless `S` is fixed-point,
+/// `LOWER_BITS <= UPPER_BITS`, and both fit `S` (reported immediately when referencing
+/// [`Self::NEW`] or in `const` contexts, and during monomorphization for runtime [`Self::new`]
+/// calls).
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};
-/// use krabilorean::histogram::ConstFixedBounds;
 /// use krabilorean::online::LinearHistogram;
 /// use krabilorean::policy::Checked;
 ///
 /// type Amps = FixedI16<U8>;
 /// // -16.0 ..= 16.0 - DELTA spans 2^13 raw values.
 /// type Range = krabilorean::const_fixed_bounds!(Amps, "-16", "15.99609375");
-/// let histogram = LinearHistogram::<8, Checked, u32, Amps, Range>::new(ConstFixedBounds)
+/// let histogram = LinearHistogram::<8, Checked, u32, Amps, Range>::new(Range::NEW)
 ///     .expect("8 bins are valid");
 /// assert_eq!(histogram.bounds().lower(), Amps::lit("-16"));
 /// ```
@@ -647,7 +663,9 @@ impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBou
 /// use krabilorean::online::LinearHistogram;
 /// use krabilorean::policy::Checked;
 ///
-/// let _ = LinearHistogram::<4, Checked, u32, i16, ConstFixedBounds<-8, 7>>::new(ConstFixedBounds);
+/// let _ = LinearHistogram::<4, Checked, u32, i16, ConstFixedBounds<i16, -8, 7>>::new(
+///     ConstFixedBounds::NEW,
+/// );
 /// ```
 ///
 /// Raw bits outside the word fail to compile:
@@ -658,23 +676,49 @@ impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBou
 /// use krabilorean::online::LinearHistogram;
 /// use krabilorean::policy::Checked;
 ///
-/// let _ = LinearHistogram::<4, Checked, u32, FixedU8<U4>, ConstFixedBounds<0, 256>>::new(
-///     ConstFixedBounds,
+/// type Word = FixedU8<U4>;
+/// let _ = LinearHistogram::<4, Checked, u32, Word, ConstFixedBounds<Word, 0, 256>>::new(
+///     ConstFixedBounds::NEW,
 /// );
 /// ```
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ConstFixedBounds<const LOWER_BITS: i64, const UPPER_BITS: i64>;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConstFixedBounds<S, const LOWER_BITS: i64, const UPPER_BITS: i64>(
+    PhantomData<fn() -> S>,
+);
 
-impl<const LOWER_BITS: i64, const UPPER_BITS: i64> crate::sealed::ConstBounds
-    for ConstFixedBounds<LOWER_BITS, UPPER_BITS>
+impl<S: HistogramWord, const LOWER_BITS: i64, const UPPER_BITS: i64>
+    ConstFixedBounds<S, LOWER_BITS, UPPER_BITS>
+{
+    /// Validated zero-sized bounds marker.
+    pub const NEW: Self = Self::new();
+
+    /// Returns the validated zero-sized bounds marker.
+    pub const fn new() -> Self {
+        let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
+        Self(PhantomData)
+    }
+}
+
+impl<S: HistogramWord, const LOWER_BITS: i64, const UPPER_BITS: i64> Default
+    for ConstFixedBounds<S, LOWER_BITS, UPPER_BITS>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S, const LOWER_BITS: i64, const UPPER_BITS: i64> crate::sealed::ConstBounds
+    for ConstFixedBounds<S, LOWER_BITS, UPPER_BITS>
 {
 }
 
-/// Expands to [`ConstFixedBounds`] for a fixed-point word and inclusive bounds in sample units.
+/// Expands to [`ConstFixedBounds`] bound to `Word` for inclusive bounds given in sample units.
 ///
 /// `const_fixed_bounds!(Word, "lower", "upper")` parses each bound with `<Word>::lit` at compile
-/// time and extracts its raw bits, failing compilation if either literal is unrepresentable in
-/// `Word`.
+/// time (rounding non-dyadic decimals to nearest with ties to even) and extracts its raw bits,
+/// failing compilation if either literal is invalid or overflows `Word`. The resulting type
+/// implements [`LinearBounds`] only for `Word`, so bounds parsed in one fixed-point format cannot
+/// be passed to a histogram over a different fractional scale.
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};
@@ -682,12 +726,24 @@ impl<const LOWER_BITS: i64, const UPPER_BITS: i64> crate::sealed::ConstBounds
 ///
 /// type Amps = FixedI16<U8>;
 /// let _: krabilorean::const_fixed_bounds!(Amps, "-0.5", "0.49609375") =
-///     ConstFixedBounds::<-128, 127>;
+///     ConstFixedBounds::<Amps, -128, 127>::NEW;
+/// ```
+///
+/// Bounds parsed for one fractional scale cannot be used with another:
+///
+/// ```compile_fail,E0599
+/// use const_fixed::{FixedI16, types::extra::{U4, U8}};
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// type RangeU8 = krabilorean::const_fixed_bounds!(FixedI16<U8>, "0", "1");
+/// let _ = LinearHistogram::<4, Checked, u32, FixedI16<U4>, RangeU8>::new(RangeU8::NEW);
 /// ```
 #[macro_export]
 macro_rules! const_fixed_bounds {
     ($word:ty, $lower:literal, $upper:literal $(,)?) => {
         $crate::histogram::ConstFixedBounds<
+            $word,
             { <$word>::lit($lower).to_bits() as i64 },
             { <$word>::lit($upper).to_bits() as i64 },
         >
@@ -1291,29 +1347,35 @@ mod const_bounds_tests {
 
     #[test]
     fn fixed_point_constant_bounds_match_runtime_bounds_and_the_oracle() {
-        check::<-4096, 4095, 8, FixedI16<U8>, _>(ConstFixedBounds::<-4096, 4095>);
-        check::<-32_768, 32_767, 3, FixedI16<U8>, _>(ConstFixedBounds::<-32_768, 32_767>);
-        check::<0, 255, 16, FixedU8<U4>, _>(ConstFixedBounds::<0, 255>);
-        check::<-100, 100, 9, FixedI8<U4>, _>(ConstFixedBounds::<-100, 100>);
-        check::<3, 60_000, 64, FixedU16<U16>, _>(ConstFixedBounds::<3, 60_000>);
+        check::<-4096, 4095, 8, FixedI16<U8>, _>(
+            ConstFixedBounds::<FixedI16<U8>, -4096, 4095>::NEW,
+        );
+        check::<-32_768, 32_767, 3, FixedI16<U8>, _>(
+            ConstFixedBounds::<FixedI16<U8>, -32_768, 32_767>::NEW,
+        );
+        check::<0, 255, 16, FixedU8<U4>, _>(ConstFixedBounds::<FixedU8<U4>, 0, 255>::NEW);
+        check::<-100, 100, 9, FixedI8<U4>, _>(ConstFixedBounds::<FixedI8<U4>, -100, 100>::NEW);
+        check::<3, 60_000, 64, FixedU16<U16>, _>(ConstFixedBounds::<FixedU16<U16>, 3, 60_000>::NEW);
         check::<{ -(1 << 20) }, { (1 << 20) - 1 }, 32, FixedI32<U16>, _>(
-            ConstFixedBounds::<{ -(1 << 20) }, { (1 << 20) - 1 }>,
+            ConstFixedBounds::<FixedI32<U16>, { -(1 << 20) }, { (1 << 20) - 1 }>::NEW,
         );
         check::<0, { u32::MAX as i64 }, 32, FixedU32<U31>, _>(
-            ConstFixedBounds::<0, { u32::MAX as i64 }>,
+            ConstFixedBounds::<FixedU32<U31>, 0, { u32::MAX as i64 }>::NEW,
         );
-        check::<-5, 5, 2, FixedI8<U0>, _>(ConstFixedBounds::<-5, 5>);
+        check::<-5, 5, 2, FixedI8<U0>, _>(ConstFixedBounds::<FixedI8<U0>, -5, 5>::NEW);
     }
 
     #[test]
     fn the_fixed_bounds_macro_takes_the_bits_of_each_bound() {
         type Amps = FixedI16<U8>;
-        let marker: crate::const_fixed_bounds!(Amps, "-16", "15.99609375") = ConstFixedBounds;
-        assert_eq!(marker, ConstFixedBounds::<-4096, 4095>);
+        type Range = crate::const_fixed_bounds!(Amps, "-16", "15.99609375");
+        let marker: Range = Range::new();
+        assert_eq!(marker, Range::default());
+        assert_eq!(marker, ConstFixedBounds::<Amps, -4096, 4095>::NEW);
         let bounds: HistogramBounds<Amps> = marker.bounds();
         assert_eq!(bounds.lower(), Amps::lit("-16"));
         assert_eq!(bounds.upper(), Amps::lit("16") - Amps::DELTA);
         let _: crate::const_fixed_bounds!(FixedU32<U16>, "0", "65535.5",) =
-            ConstFixedBounds::<0, { 65_535 * 65_536 + 32_768 }>;
+            ConstFixedBounds::<FixedU32<U16>, 0, { 65_535 * 65_536 + 32_768 }>::NEW;
     }
 }

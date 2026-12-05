@@ -1,6 +1,8 @@
 //! Threshold storage strategies for [`ThresholdCrossings`](super::ThresholdCrossings) and
 //! [`ThresholdRuns`](super::ThresholdRuns).
 
+use core::marker::PhantomData;
+
 use crate::sample::{SampleValue, SampleWord};
 
 c0nst::c0nst! {
@@ -64,6 +66,7 @@ c0nst::c0nst! {
 
         #[inline(always)]
         fn matches(&self, _: &Self) -> bool {
+            let () = <Self as crate::sealed::ThresholdSource<S>>::VALID;
             true
         }
     }
@@ -73,12 +76,13 @@ c0nst::c0nst! {
     {
         #[inline(always)]
         fn threshold(&self) -> S {
+            let () = <Self as crate::sealed::ThresholdSource<S>>::VALID;
             <S as crate::sealed::SampleWord>::from_raw_i64(VALUE, crate::sealed::Internal::new())
         }
     }
 
-    c0nst impl<const BITS: i64, S: [c0nst] SampleWord> crate::sealed::ThresholdSource<S>
-        for ConstFixedThreshold<BITS>
+    c0nst impl<S: [c0nst] SampleWord, const BITS: i64> crate::sealed::ThresholdSource<S>
+        for ConstFixedThreshold<S, BITS>
     {
         const VALID: () = {
             assert!(
@@ -93,15 +97,17 @@ c0nst::c0nst! {
 
         #[inline(always)]
         fn matches(&self, _: &Self) -> bool {
+            let () = <Self as crate::sealed::ThresholdSource<S>>::VALID;
             true
         }
     }
 
-    c0nst impl<const BITS: i64, S: [c0nst] SampleWord> ThresholdSource<S>
-        for ConstFixedThreshold<BITS>
+    c0nst impl<S: [c0nst] SampleWord, const BITS: i64> ThresholdSource<S>
+        for ConstFixedThreshold<S, BITS>
     {
         #[inline(always)]
         fn threshold(&self) -> S {
+            let () = <Self as crate::sealed::ThresholdSource<S>>::VALID;
             <S as crate::sealed::SampleWord>::from_raw_i64(BITS, crate::sealed::Internal::new())
         }
     }
@@ -115,9 +121,9 @@ const fn raw_value_fits<S: SampleWord>(raw: i64) -> bool {
 /// Threshold `VALUE` of an integer sample word, encoded in the type.
 ///
 /// Zero-sized; see [`ThresholdSource`] for `.bss` placement and code-sharing tradeoffs.
-/// Constructing a summary fails to compile unless `VALUE` fits the sample word. Because this check
-/// runs during monomorphization and `const` evaluation, `cargo check` alone does not report it on
-/// runtime call sites.
+/// Constructing a summary or reading [`ThresholdSource::threshold`] fails to compile unless
+/// `VALUE` fits the sample word. Because this check runs during monomorphization and `const`
+/// evaluation, `cargo check` alone does not report it on runtime call sites.
 ///
 /// ```
 /// use krabilorean::online::{ConstThreshold, ThresholdCrossings};
@@ -142,7 +148,8 @@ const fn raw_value_fits<S: SampleWord>(raw: i64) -> bool {
 /// let _ = ThresholdCrossings::<Checked, u32, FixedI16<U8>, ConstThreshold<256>>::new(ConstThreshold);
 /// ```
 ///
-/// Thresholds outside the sample word fail to compile:
+/// Thresholds outside the sample word fail to compile, both at summary construction and via direct
+/// [`ThresholdSource::threshold`]:
 ///
 /// ```compile_fail
 /// use krabilorean::online::{ConstThreshold, ThresholdRuns};
@@ -150,25 +157,34 @@ const fn raw_value_fits<S: SampleWord>(raw: i64) -> bool {
 ///
 /// let _ = ThresholdRuns::<Checked, u32, u8, ConstThreshold<256>>::new(ConstThreshold);
 /// ```
+///
+/// ```compile_fail
+/// use krabilorean::online::{ConstThreshold, ThresholdSource};
+///
+/// let _: u8 = ThresholdSource::threshold(&ConstThreshold::<256>);
+/// ```
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ConstThreshold<const VALUE: i64>;
 
-/// Threshold of a fixed-point sample word, encoded in the type as raw bits.
+/// Threshold of a fixed-point sample word `S`, encoded in the type as raw bits.
 ///
 /// Zero-sized; see [`ThresholdSource`] for `.bss` placement and code-sharing tradeoffs. Use
 /// [`const_fixed_threshold!`](crate::const_fixed_threshold) to write this type from a threshold in
-/// sample units. Constructing a summary fails to compile unless `BITS` fits the word; because this
-/// check runs during monomorphization and `const` evaluation, `cargo check` alone does not report
-/// it on runtime call sites.
+/// sample units. `S` binds the fixed-point format so raw bits parsed in one fractional scale
+/// cannot be reused with another.
+///
+/// Constructing a marker or summary fails to compile unless `S` is fixed-point and `BITS` fits `S`
+/// (reported immediately when referencing [`Self::NEW`] or in `const` contexts, and during
+/// monomorphization for runtime [`Self::new`] calls).
 ///
 /// ```
 /// use const_fixed::{FixedI32, types::extra::U16};
-/// use krabilorean::online::{ConstFixedThreshold, ThresholdRuns};
+/// use krabilorean::online::ThresholdRuns;
 /// use krabilorean::policy::Checked;
 ///
 /// type Accel = FixedI32<U16>;
 /// type Limit = krabilorean::const_fixed_threshold!(Accel, "9.81");
-/// let mut over = ThresholdRuns::<Checked, u32, Accel, Limit>::new(ConstFixedThreshold);
+/// let mut over = ThresholdRuns::<Checked, u32, Accel, Limit>::new(Limit::NEW);
 /// over.update(Accel::lit("10.5"))?;
 /// assert_eq!(over.snapshot().expect("one sample").threshold, Accel::lit("9.81"));
 /// # Ok::<(), krabilorean::Error>(())
@@ -180,7 +196,9 @@ pub struct ConstThreshold<const VALUE: i64>;
 /// use krabilorean::online::{ConstFixedThreshold, ThresholdRuns};
 /// use krabilorean::policy::Checked;
 ///
-/// let _ = ThresholdRuns::<Checked, u32, i16, ConstFixedThreshold<7>>::new(ConstFixedThreshold);
+/// let _ = ThresholdRuns::<Checked, u32, i16, ConstFixedThreshold<i16, 7>>::new(
+///     ConstFixedThreshold::NEW,
+/// );
 /// ```
 ///
 /// Raw bits outside the word fail to compile:
@@ -190,30 +208,65 @@ pub struct ConstThreshold<const VALUE: i64>;
 /// use krabilorean::online::{ConstFixedThreshold, ThresholdCrossings};
 /// use krabilorean::policy::Checked;
 ///
-/// let _ = ThresholdCrossings::<Checked, u32, FixedU8<U4>, ConstFixedThreshold<-1>>::new(
-///     ConstFixedThreshold,
+/// type Word = FixedU8<U4>;
+/// let _ = ThresholdCrossings::<Checked, u32, Word, ConstFixedThreshold<Word, -1>>::new(
+///     ConstFixedThreshold::NEW,
 /// );
 /// ```
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct ConstFixedThreshold<const BITS: i64>;
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConstFixedThreshold<S, const BITS: i64>(PhantomData<fn() -> S>);
 
-/// Expands to [`ConstFixedThreshold`] for a fixed-point word and a threshold in sample units.
+impl<S: SampleWord, const BITS: i64> ConstFixedThreshold<S, BITS> {
+    /// Validated zero-sized threshold marker.
+    pub const NEW: Self = Self::new();
+
+    /// Returns the validated zero-sized threshold marker.
+    pub const fn new() -> Self {
+        let () = <Self as crate::sealed::ThresholdSource<S>>::VALID;
+        Self(PhantomData)
+    }
+}
+
+impl<S: SampleWord, const BITS: i64> Default for ConstFixedThreshold<S, BITS> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Expands to [`ConstFixedThreshold`] bound to `Word` for a threshold given in sample units.
 ///
 /// `const_fixed_threshold!(Word, "threshold")` parses the literal with `<Word>::lit` at compile
-/// time and extracts its raw bits, failing compilation if the literal is unrepresentable in
-/// `Word`.
+/// time (rounding non-dyadic decimals to nearest with ties to even) and extracts its raw bits,
+/// failing compilation if the literal is invalid or overflows `Word`. The resulting type
+/// implements [`ThresholdSource`] only for `Word`, so a threshold parsed in one fixed-point format
+/// cannot be passed to a summary over a different fractional scale.
 ///
 /// ```
 /// use const_fixed::{FixedI16, types::extra::U8};
 /// use krabilorean::online::ConstFixedThreshold;
 ///
 /// type Amps = FixedI16<U8>;
-/// let _: krabilorean::const_fixed_threshold!(Amps, "-0.5") = ConstFixedThreshold::<-128>;
+/// let _: krabilorean::const_fixed_threshold!(Amps, "-0.5") =
+///     ConstFixedThreshold::<Amps, -128>::NEW;
+/// ```
+///
+/// Thresholds parsed for one fractional scale cannot be used with another:
+///
+/// ```compile_fail,E0599
+/// use const_fixed::{FixedI16, types::extra::{U4, U8}};
+/// use krabilorean::online::ThresholdCrossings;
+/// use krabilorean::policy::Checked;
+///
+/// type LimitU8 = krabilorean::const_fixed_threshold!(FixedI16<U8>, "1");
+/// let _ = ThresholdCrossings::<Checked, u32, FixedI16<U4>, LimitU8>::new(LimitU8::NEW);
 /// ```
 #[macro_export]
 macro_rules! const_fixed_threshold {
     ($word:ty, $threshold:literal $(,)?) => {
-        $crate::online::ConstFixedThreshold<{ <$word>::lit($threshold).to_bits() as i64 }>
+        $crate::online::ConstFixedThreshold<
+            $word,
+            { <$word>::lit($threshold).to_bits() as i64 },
+        >
     };
 }
 
@@ -324,27 +377,36 @@ mod tests {
 
     #[test]
     fn fixed_point_constant_thresholds_count_like_runtime_thresholds() {
-        check::<FixedI8<U4>, _>(ConstFixedThreshold::<-128>, -128);
-        check::<FixedI8<U4>, _>(ConstFixedThreshold::<127>, 127);
-        check::<FixedU8<U4>, _>(ConstFixedThreshold::<40>, 40);
-        check::<FixedI8<U0>, _>(ConstFixedThreshold::<5>, 5);
-        check::<FixedI16<U8>, _>(ConstFixedThreshold::<-32_768>, -32_768);
-        check::<FixedI16<U8>, _>(ConstFixedThreshold::<2560>, 2560);
-        check::<FixedU16<U16>, _>(ConstFixedThreshold::<65_535>, 65_535);
-        check::<FixedI32<U16>, _>(ConstFixedThreshold::<{ i32::MIN as i64 }>, i32::MIN.into());
-        check::<FixedI32<U16>, _>(ConstFixedThreshold::<642_908>, 642_908);
-        check::<FixedU32<U31>, _>(ConstFixedThreshold::<{ u32::MAX as i64 }>, u32::MAX.into());
+        check::<FixedI8<U4>, _>(ConstFixedThreshold::<FixedI8<U4>, -128>::NEW, -128);
+        check::<FixedI8<U4>, _>(ConstFixedThreshold::<FixedI8<U4>, 127>::NEW, 127);
+        check::<FixedU8<U4>, _>(ConstFixedThreshold::<FixedU8<U4>, 40>::NEW, 40);
+        check::<FixedI8<U0>, _>(ConstFixedThreshold::<FixedI8<U0>, 5>::NEW, 5);
+        check::<FixedI16<U8>, _>(ConstFixedThreshold::<FixedI16<U8>, -32_768>::NEW, -32_768);
+        check::<FixedI16<U8>, _>(ConstFixedThreshold::<FixedI16<U8>, 2560>::NEW, 2560);
+        check::<FixedU16<U16>, _>(ConstFixedThreshold::<FixedU16<U16>, 65_535>::NEW, 65_535);
+        check::<FixedI32<U16>, _>(
+            ConstFixedThreshold::<FixedI32<U16>, { i32::MIN as i64 }>::NEW,
+            i32::MIN.into(),
+        );
+        check::<FixedI32<U16>, _>(ConstFixedThreshold::<FixedI32<U16>, 642_908>::NEW, 642_908);
+        check::<FixedU32<U31>, _>(
+            ConstFixedThreshold::<FixedU32<U31>, { u32::MAX as i64 }>::NEW,
+            u32::MAX.into(),
+        );
     }
 
     #[test]
     fn the_fixed_threshold_macro_takes_the_bits_of_the_threshold() {
         type Accel = FixedI32<U16>;
-        let marker: crate::const_fixed_threshold!(Accel, "9.81") = ConstFixedThreshold;
+        type Limit = crate::const_fixed_threshold!(Accel, "9.81");
+        let marker: Limit = Limit::new();
+        assert_eq!(marker, Limit::default());
         assert_eq!(
             ThresholdSource::<Accel>::threshold(&marker),
             Accel::lit("9.81")
         );
-        let _: crate::const_fixed_threshold!(FixedU8<U4>, "15.9375",) = ConstFixedThreshold::<255>;
+        let _: crate::const_fixed_threshold!(FixedU8<U4>, "15.9375",) =
+            ConstFixedThreshold::<FixedU8<U4>, 255>::NEW;
     }
 
     #[test]
@@ -357,7 +419,7 @@ mod tests {
             size_of::<i16>().next_multiple_of(align_of::<u32>())
         );
         assert_eq!(size_of::<ConstThreshold<4000>>(), 0);
-        assert_eq!(size_of::<ConstFixedThreshold<4000>>(), 0);
+        assert_eq!(size_of::<ConstFixedThreshold<FixedI16<U8>, 4000>>(), 0);
     }
 
     #[test]
