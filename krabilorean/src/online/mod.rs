@@ -11,6 +11,7 @@ mod moments;
 mod power_of_two;
 mod runs;
 mod successive_difference;
+mod threshold;
 
 pub use categorical::{Category, ExactCategoricalSnapshot, ExactCategoricalTable};
 pub use crossings::{ThresholdCrossings, ThresholdCrossingsSnapshot};
@@ -31,6 +32,7 @@ pub use runs::{ThresholdRuns, ThresholdRunsSnapshot};
 pub use successive_difference::{
     SuccessiveDifference, SuccessiveDifferenceSnapshot, successive_difference_holds,
 };
+pub use threshold::{ConstFixedThreshold, ConstThreshold, ThresholdSource};
 
 use core::marker::PhantomData;
 
@@ -483,7 +485,39 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, H: Copy, C: Copy, R: Copy>
 impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
     OnlineBuilder<S, E, W, M, D, Disabled, C, R>
 {
-    /// Selects a fixed-range inclusive linear histogram.
+    /// Selects a fixed-range inclusive linear histogram with bounds representation `B`, such as
+    /// [`ConstBounds`](crate::histogram::ConstBounds) or
+    /// [`ConstFixedBounds`](crate::histogram::ConstFixedBounds) for compile-time bounds. Use
+    /// [`linear_histogram`](Self::linear_histogram) for runtime bounds.
+    #[allow(clippy::type_complexity)]
+    pub const fn linear_histogram_with<
+        const BINS: usize,
+        O: OverflowPolicy,
+        Count: CounterWord,
+        B: crate::histogram::LinearBounds<S>,
+    >(
+        self,
+        bounds: B,
+    ) -> Result<OnlineBuilder<S, E, W, M, D, LinearHistogram<BINS, O, Count, S, B>, C, R>, Error>
+    where
+        S: HistogramWord,
+    {
+        match LinearHistogram::new(bounds) {
+            Ok(histogram) => Ok(OnlineBuilder {
+                extrema: self.extrema,
+                ew_mean: self.ew_mean,
+                moments: self.moments,
+                difference: self.difference,
+                histogram,
+                crossings: self.crossings,
+                runs: self.runs,
+                word: PhantomData,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Selects a fixed-range inclusive linear histogram with runtime bounds.
     #[allow(clippy::type_complexity)]
     pub const fn linear_histogram<const BINS: usize, O: OverflowPolicy, Count: CounterWord>(
         self,
@@ -595,6 +629,30 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, R: Copy>
             word: PhantomData,
         }
     }
+
+    /// Selects cumulative crossings of a threshold from source `T`, such as [`ConstThreshold`] or
+    /// [`ConstFixedThreshold`] for a compile-time threshold. Use
+    /// [`threshold_crossings`](Self::threshold_crossings) for a runtime threshold.
+    #[allow(clippy::type_complexity)]
+    pub const fn threshold_crossings_with<
+        O: OverflowPolicy,
+        Count: CounterWord,
+        T: ThresholdSource<S>,
+    >(
+        self,
+        threshold: T,
+    ) -> OnlineBuilder<S, E, W, M, D, H, ThresholdCrossings<O, Count, S, T>, R> {
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: self.ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: self.histogram,
+            crossings: ThresholdCrossings::new(threshold),
+            runs: self.runs,
+            word: PhantomData,
+        }
+    }
 }
 
 impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy>
@@ -606,6 +664,30 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy>
         self,
         threshold: S,
     ) -> OnlineBuilder<S, E, W, M, D, H, C, ThresholdRuns<O, Count, S>> {
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: self.ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: self.histogram,
+            crossings: self.crossings,
+            runs: ThresholdRuns::new(threshold),
+            word: PhantomData,
+        }
+    }
+
+    /// Selects cumulative strict runs above a threshold from source `T`, such as
+    /// [`ConstThreshold`] or [`ConstFixedThreshold`] for a compile-time threshold. Use
+    /// [`threshold_runs`](Self::threshold_runs) for a runtime threshold.
+    #[allow(clippy::type_complexity)]
+    pub const fn threshold_runs_with<
+        O: OverflowPolicy,
+        Count: CounterWord,
+        T: ThresholdSource<S>,
+    >(
+        self,
+        threshold: T,
+    ) -> OnlineBuilder<S, E, W, M, D, H, C, ThresholdRuns<O, Count, S, T>> {
         OnlineBuilder {
             extrema: self.extrema,
             ew_mean: self.ew_mean,

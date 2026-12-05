@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use super::ThresholdSource;
 use super::{MergeSlot, Slot};
 use crate::policy::{Arithmetic, CounterWord, OverflowPolicy};
 use crate::sample::SampleValue;
@@ -12,7 +13,7 @@ use crate::{Error, Quality};
 pub struct ThresholdCrossingsSnapshot<C, S> {
     /// Accepted sample count.
     pub samples: C,
-    /// Runtime threshold; equality belongs to the high side.
+    /// Threshold; equality belongs to the high side.
     pub threshold: S,
     /// Total low-to-high and high-to-low transitions.
     pub crossings: C,
@@ -28,20 +29,21 @@ pub struct ThresholdCrossingsSnapshot<C, S> {
     pub quality: Quality,
 }
 
-/// Cumulative crossings of one runtime threshold.
+/// Cumulative crossings of one threshold.
 ///
-/// `C` is the counter word (`u8`, `u16`, `u32`, or `u64`) and `S` is the sample value type.
+/// `C` is the counter word (`u8`, `u16`, `u32`, or `u64`) and `S` is the sample value type. `T`
+/// selects how the threshold is stored ([`ThresholdSource`]).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ThresholdCrossings<O, C, S> {
+pub struct ThresholdCrossings<O, C, S, T = S> {
     samples: C,
-    threshold: S,
+    threshold: T,
     crossings: C,
     rising: C,
     falling: C,
     first_high: bool,
     previous_high: bool,
     quality: Quality,
-    policy: PhantomData<fn() -> O>,
+    policy: PhantomData<fn() -> (O, S)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,9 +57,10 @@ pub(crate) struct ThresholdCrossingsDelta<C> {
     quality: Quality,
 }
 
-impl<O, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
+impl<O, C: CounterWord, S: SampleValue, T: ThresholdSource<S>> ThresholdCrossings<O, C, S, T> {
     /// Creates an empty crossing summary for one threshold.
-    pub const fn new(threshold: S) -> Self {
+    pub const fn new(threshold: T) -> Self {
+        let () = <T as crate::sealed::ThresholdSource<S>>::VALID;
         Self {
             samples: C::ZERO,
             threshold,
@@ -69,11 +72,6 @@ impl<O, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
             quality: Quality::Complete,
             policy: PhantomData,
         }
-    }
-
-    /// Returns the configured threshold.
-    pub const fn threshold(&self) -> S {
-        self.threshold
     }
 
     /// Clears counts while retaining the configured threshold.
@@ -88,8 +86,17 @@ impl<O, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
     }
 }
 
+impl<O, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
+    /// Returns the configured threshold.
+    pub const fn threshold(&self) -> S {
+        self.threshold
+    }
+}
+
 c0nst::c0nst! {
-    impl<O: OverflowPolicy, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
+    impl<O: OverflowPolicy, C: CounterWord, S: SampleValue, T: ThresholdSource<S>>
+        ThresholdCrossings<O, C, S, T>
+    {
         /// Accepts one sample transactionally.
         #[allow(clippy::question_mark)]
         pub c0nst fn update(&mut self, sample: S) -> Result<(), Error>
@@ -97,6 +104,7 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
+            T: [c0nst] ThresholdSource<S>,
         {
             let delta = match self.prepare_word(sample) {
                 Ok(delta) => delta,
@@ -110,13 +118,15 @@ c0nst::c0nst! {
         pub c0nst fn snapshot(&self) -> Option<ThresholdCrossingsSnapshot<C, S>>
         where
             C: [c0nst] CounterWord,
+            S: [c0nst] SampleValue,
+            T: [c0nst] ThresholdSource<S>,
         {
             if self.samples.to_u64() == 0 {
                 None
             } else {
                 Some(ThresholdCrossingsSnapshot {
                     samples: self.samples,
-                    threshold: self.threshold,
+                    threshold: ThresholdSource::threshold(&self.threshold),
                     crossings: self.crossings,
                     rising: self.rising,
                     falling: self.falling,
@@ -134,6 +144,7 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
+            T: [c0nst] ThresholdSource<S>,
         {
             let delta = match self.prepare_merge_word(newer) {
                 Ok(delta) => delta,
@@ -149,12 +160,16 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
+            T: [c0nst] ThresholdSource<S>,
         {
             let samples = match C::add::<O>(self.samples, C::ONE) {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            let current_high = crate::sealed::SampleValue::at_or_above(sample, self.threshold);
+            let current_high = crate::sealed::SampleValue::at_or_above(
+                sample,
+                ThresholdSource::threshold(&self.threshold),
+            );
             let empty = self.samples.to_u64() == 0;
             let (crossings, rising, falling) = if empty || current_high == self.previous_high {
                 (
@@ -240,10 +255,9 @@ c0nst::c0nst! {
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
+            T: [c0nst] ThresholdSource<S>,
         {
-            if crate::sealed::SampleValue::above(self.threshold, newer.threshold)
-                || crate::sealed::SampleValue::above(newer.threshold, self.threshold)
-            {
+            if !crate::sealed::ThresholdSource::matches(&self.threshold, &newer.threshold) {
                 return Err(Error::InvalidConfiguration);
             }
             if newer.samples.to_u64() == 0 {
@@ -333,8 +347,12 @@ c0nst::c0nst! {
         }
     }
 
-    c0nst impl<O: [c0nst] OverflowPolicy, C: [c0nst] CounterWord, S: [c0nst] SampleValue> Slot<S>
-        for ThresholdCrossings<O, C, S>
+    c0nst impl<
+        O: [c0nst] OverflowPolicy,
+        C: [c0nst] CounterWord,
+        S: [c0nst] SampleValue,
+        T: [c0nst] ThresholdSource<S>,
+    > Slot<S> for ThresholdCrossings<O, C, S, T>
     {
         type Delta = ThresholdCrossingsDelta<C>;
         type Snapshot<'a>
@@ -359,8 +377,12 @@ c0nst::c0nst! {
         }
     }
 
-    c0nst impl<O: [c0nst] OverflowPolicy, C: [c0nst] CounterWord, S: [c0nst] SampleValue>
-        MergeSlot<S> for ThresholdCrossings<O, C, S>
+    c0nst impl<
+        O: [c0nst] OverflowPolicy,
+        C: [c0nst] CounterWord,
+        S: [c0nst] SampleValue,
+        T: [c0nst] ThresholdSource<S>,
+    > MergeSlot<S> for ThresholdCrossings<O, C, S, T>
     {
         type MergeDelta = ThresholdCrossingsDelta<C>;
 
