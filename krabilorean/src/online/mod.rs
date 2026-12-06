@@ -1,19 +1,23 @@
 //! Bounded processors that update once for each arriving sample.
 
 mod categorical;
+mod centroid;
 mod crossings;
 mod ew_variance;
 mod ewma;
 mod extrema;
 mod heavy_hitters;
 mod histogram;
+mod lag_correlation;
 mod moments;
+mod ordinal_drift;
 mod power_of_two;
 mod runs;
 mod successive_difference;
 mod threshold;
 
 pub use categorical::{Category, ExactCategoricalSnapshot, ExactCategoricalTable};
+pub use centroid::{Centroid, CentroidHistogram, CentroidHistogramSnapshot};
 pub use crossings::{ThresholdCrossings, ThresholdCrossingsSnapshot};
 pub use ew_variance::{
     EW_VARIANCE_MAX_ALPHA_SHIFT, EwVariance, EwVarianceSnapshot, ew_variance_max_fractional_bits,
@@ -24,7 +28,9 @@ pub use heavy_hitters::{
     HeavyHitterCandidate, HeavyHitterMode, HeavyHitters, HeavyHittersSnapshot,
 };
 pub use histogram::{HistogramSnapshot, LinearHistogram};
+pub use lag_correlation::{LagCorrelationSnapshot, LagCorrelations, lag_correlations_hold};
 pub use moments::{RawMomentsSnapshot, RunningMoments, raw_moments_hold};
+pub use ordinal_drift::{OrdinalDrift, OrdinalDriftSnapshot, OrdinalHorizonSnapshot};
 pub use power_of_two::{
     PowerOfTwoHistogram, PowerOfTwoHistogramSnapshot, power_of_two_buckets_are_valid,
 };

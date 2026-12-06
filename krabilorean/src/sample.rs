@@ -1,10 +1,10 @@
 //! Sealed sample traits and accumulator width bounds.
 //! Fixed-point words delegate raw-bit operations and accumulator widths to their integer word.
 //!
-//! | Word | [`MomentWord::Sum`] | [`MomentWord::SquareSum`] | [`MomentWord::MAX_COUNTER_BITS`] |
-//! |---|---|---|---|
-//! | `i8`, `i16` / `i32` | `i64` ([`sum_bits`]) | `u64` / `u128` ([`square_sum_bits`]) | `50`, `34` / `32` |
-//! | `u8`, `u16` / `u32` | `u64` ([`unsigned_sum_bits`]) | `u64` / `u128` ([`unsigned_square_sum_bits`]) | `48`, `32` / `32` |
+//! | Word | [`MomentWord::Sum`] | [`MomentWord::SquareSum`] | [`SignedWord::ProductSum`] | [`MomentWord::MAX_COUNTER_BITS`] |
+//! |---|---|---|---|---|
+//! | `i8`, `i16` / `i32` | `i64` ([`sum_bits`]) | `u64` / `u128` ([`square_sum_bits`]) | `i64` / `i128` ([`product_sum_bits`]) | `50`, `34` / `32` |
+//! | `u8`, `u16` / `u32` | `u64` ([`unsigned_sum_bits`]) | `u64` / `u128` ([`unsigned_square_sum_bits`]) | — | `48`, `32` / `32` |
 
 use core::num::{NonZeroU32, NonZeroU64};
 
@@ -78,6 +78,23 @@ c0nst::c0nst! {
         fn to_sum(self) -> Self::Sum;
     }
 
+    /// Sealed signed sample word (`i8`, `i16`, `i32`, `FixedI8/16/32`) with bounded pair-product sums.
+    pub c0nst trait SignedWord: [c0nst] MomentWord + [c0nst] crate::sealed::SignedWord {
+        /// Signed product-sum accumulator for up to `2^MAX_PRODUCT_COUNTER_BITS - 1` pairs.
+        type ProductSum: Copy
+            + Ord
+            + core::fmt::Debug
+            + Into<i128>
+            + From<i64>
+            + [c0nst] Accumulator
+            + crate::sealed::IntegerName
+            + [c0nst] crate::sealed::ProductSumOps;
+        /// Widest counter bit width whose maximum pair count fits [`Self::ProductSum`].
+        const MAX_PRODUCT_COUNTER_BITS: u32;
+        /// Zero of [`Self::ProductSum`].
+        const ZERO_PRODUCT_SUM: Self::ProductSum;
+    }
+
     /// Sealed sample word supporting linear and power-of-two histograms.
     pub c0nst trait HistogramWord: [c0nst] SampleWord + [c0nst] crate::sealed::HistogramWord {
         /// Full-resolution base-2 cell count: `2 * BITS` signed, `BITS` unsigned (raw `0` and `1` share cell `0`).
@@ -139,6 +156,13 @@ macro_rules! window_word {
             <$centered as crate::sealed::WindowLane>::UNSIGNED_BITS
                 >= window_wide_bits(<$word as SampleWord>::BITS) - 1
         );
+        const _: () = assert!(
+            i64::BITS >= crate::windowed::shape::shape_sum_bits(<$word as SampleWord>::BITS)
+        );
+        const _: () = assert!(
+            <$centered as crate::sealed::WindowLane>::WIDE_BITS
+                >= crate::windowed::shape::shape_cube_sum_bits(<$word as SampleWord>::BITS)
+        );
         c0nst::c0nst! {
             c0nst impl crate::sealed::WindowWord for $word {}
             c0nst impl WindowWord for $word {
@@ -183,7 +207,8 @@ macro_rules! window_lane {
         $wide:ty,
         $unsigned:ty,
         $ratio:path,
-        |$sample:ident| $sample_square:expr
+        |$sample:ident| $sample_square:expr,
+        |$sum:ident, $difference:ident| $add_cube:expr
     ) => {
         c0nst::c0nst! {
             c0nst impl crate::sealed::WindowLane for $centered {
@@ -232,6 +257,11 @@ macro_rules! window_lane {
                 }
 
                 #[inline(always)]
+                fn add_cube($sum: $wide, $difference: i64) -> $wide {
+                    $add_cube
+                }
+
+                #[inline(always)]
                 #[allow(clippy::question_mark)]
                 fn variance_numerator(
                     count: u32,
@@ -277,7 +307,9 @@ window_lane!(
     i64,
     u64,
     crate::arithmetic::ratio_to_q30,
-    |sample| (sample * sample) as u64
+    |sample| (sample * sample) as u64,
+    // `|difference| < 2^16`: `difference^3 < 2^48`, and `<= 255` cubes stay below `2^56`.
+    |sum, difference| sum + (difference * difference) * difference
 );
 // 32-bit words: `|sample| < 2^32`, so the square of its magnitude fits `u64`.
 window_lane!(
@@ -288,6 +320,12 @@ window_lane!(
     |sample| {
         let magnitude = sample.unsigned_abs();
         (magnitude * magnitude) as u128
+    },
+    |sum, difference| {
+        // `|difference| < 2^32`: `magnitude^2` fits `u64`, and `<= 255` cubes stay below `2^104`.
+        let magnitude = difference.unsigned_abs();
+        let cube = (((magnitude * magnitude) as u128) * (magnitude as u128)) as i128;
+        sum + if difference < 0 { -cube } else { cube }
     }
 );
 
@@ -315,6 +353,14 @@ pub const fn unsigned_sum_bits(bits: u32, counter_bits: u32) -> u32 {
 /// unsigned `bits`-bit words.
 pub const fn unsigned_square_sum_bits(bits: u32, counter_bits: u32) -> u32 {
     bits.saturating_mul(2).saturating_add(counter_bits)
+}
+
+/// Signed bit width (`2 * bits - 1 + counter_bits`) holding the sum of `2^counter_bits - 1`
+/// products of signed `bits`-bit words (`|x * y| <= MIN^2 = 2^(2 * bits - 2)`).
+pub const fn product_sum_bits(bits: u32, counter_bits: u32) -> u32 {
+    bits.saturating_mul(2)
+        .saturating_sub(1)
+        .saturating_add(counter_bits)
 }
 
 const fn max_counter_bits(
@@ -349,6 +395,11 @@ macro_rules! sum_ops {
                 #[inline(always)]
                 fn square(self, _: crate::sealed::Internal) -> $square {
                     (self * self) as $square
+                }
+
+                #[inline(always)]
+                fn to_i128(self) -> i128 {
+                    self as i128
                 }
 
                 #[inline(always)]
@@ -428,6 +479,30 @@ c0nst::c0nst! {
         #[inline(always)]
         fn scaled(self, samples: NonZeroU32) -> Option<u128> {
             (samples.get() as u128).checked_mul(self)
+        }
+    }
+
+    c0nst impl crate::sealed::ProductSumOps for i64 {
+        #[inline(always)]
+        fn from_i64(product: i64) -> Self {
+            product
+        }
+
+        #[inline(always)]
+        fn to_i128(self) -> i128 {
+            self as i128
+        }
+    }
+
+    c0nst impl crate::sealed::ProductSumOps for i128 {
+        #[inline(always)]
+        fn from_i64(product: i64) -> Self {
+            product as i128
+        }
+
+        #[inline(always)]
+        fn to_i128(self) -> i128 {
+            self
         }
     }
 }
@@ -1009,6 +1084,52 @@ fixed_sample_word!(
     [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32]
 );
 
+macro_rules! signed_word {
+    ($word:ty => $product_sum:ty) => {
+        const _: () = assert!(<$product_sum>::BITS >= product_sum_bits(<$word>::BITS, u32::BITS));
+
+        c0nst::c0nst! {
+            c0nst impl crate::sealed::SignedWord for $word {}
+
+            c0nst impl SignedWord for $word {
+                type ProductSum = $product_sum;
+                const MAX_PRODUCT_COUNTER_BITS: u32 =
+                    (<$product_sum>::BITS).saturating_sub(product_sum_bits(<$word>::BITS, 0));
+                const ZERO_PRODUCT_SUM: $product_sum = 0;
+            }
+        }
+    };
+}
+
+signed_word!(i8 => i64);
+signed_word!(i16 => i64);
+signed_word!(i32 => i128);
+
+macro_rules! fixed_signed_word {
+    ($($fixed:ident($bits:ty, $leq:ident)),+ $(,)?) => {$(
+        c0nst::c0nst! {
+            c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::SignedWord
+                for const_fixed::$fixed<Frac>
+            {
+            }
+
+            c0nst impl<Frac: const_fixed::types::extra::$leq> SignedWord
+                for const_fixed::$fixed<Frac>
+            {
+                type ProductSum = <$bits as SignedWord>::ProductSum;
+                const MAX_PRODUCT_COUNTER_BITS: u32 = <$bits as SignedWord>::MAX_PRODUCT_COUNTER_BITS;
+                const ZERO_PRODUCT_SUM: Self::ProductSum = <$bits as SignedWord>::ZERO_PRODUCT_SUM;
+            }
+        }
+    )+};
+}
+
+fixed_signed_word!(
+    FixedI8(i8, LeEqU8),
+    FixedI16(i16, LeEqU16),
+    FixedI32(i32, LeEqU32),
+);
+
 #[cfg(test)]
 mod tests {
     use super::{HistogramWord, MomentWord, SampleValue, SampleWord};
@@ -1353,6 +1474,28 @@ mod tests {
         );
         assert_eq!(SquareSumOps::to_u128(42_u64), 42_u128);
         assert_eq!(SquareSumOps::to_u128(42_u128), 42_u128);
+        assert_eq!(<i64 as SumOps<u64, SignedRatio>>::to_i128(-42), -42_i128);
+        assert_eq!(<u64 as SumOps<u64, UnsignedRatio>>::to_i128(42), 42_i128);
+        assert_eq!(<i64 as crate::sealed::ProductSumOps>::from_i64(-9), -9_i64);
+        assert_eq!(crate::sealed::ProductSumOps::to_i128(-9_i64), -9_i128);
+        assert_eq!(
+            <i128 as crate::sealed::ProductSumOps>::from_i64(-9),
+            -9_i128
+        );
+        assert_eq!(crate::sealed::ProductSumOps::to_i128(-9_i128), -9_i128);
+        assert_eq!(super::product_sum_bits(8, 32), 47);
+        assert_eq!(super::product_sum_bits(16, 32), 63);
+        assert_eq!(super::product_sum_bits(32, 32), 95);
+        assert_eq!(<i8 as super::SignedWord>::MAX_PRODUCT_COUNTER_BITS, 49);
+        assert_eq!(<i16 as super::SignedWord>::MAX_PRODUCT_COUNTER_BITS, 33);
+        assert_eq!(<i32 as super::SignedWord>::MAX_PRODUCT_COUNTER_BITS, 65);
+        assert_eq!(
+            <const_fixed::FixedI16<const_fixed::types::extra::U8> as super::SignedWord>::ZERO_PRODUCT_SUM,
+            0
+        );
+        assert_eq!(<i32 as WindowLane>::add_cube(10, -3), -17);
+        assert_eq!(<i64 as WindowLane>::add_cube(10, -3), -17);
+        assert_eq!(<i64 as WindowLane>::add_cube(0, 1_i64 << 31), 1_i128 << 93);
     }
 
     #[test]

@@ -91,6 +91,8 @@ mod sealed {
 
         pub c0nst trait MomentWord: [c0nst] SampleWord {}
 
+        pub c0nst trait SignedWord: [c0nst] MomentWord {}
+
         /// Stored span reciprocal (`2 * BITS` bits) and multiply-shift bin lookup for `PrecomputedBounds`.
         pub c0nst trait ReciprocalWord {
             type Reciprocal: Copy + Eq + core::fmt::Debug;
@@ -110,12 +112,18 @@ mod sealed {
         pub c0nst trait SumOps<SquareSum, Mean>: Copy {
             /// `self * self`; callers must pass a single widened sample.
             fn square(self, internal: Internal) -> SquareSum;
+            fn to_i128(self) -> i128;
             /// `|self|` in `u128`.
             fn magnitude(self) -> u128;
             /// The exact mean `self / samples`.
             fn mean(self, samples: core::num::NonZeroU32) -> Mean;
             /// Narrows a window's exact `i64` sum to `Self`, or `None` if out of range.
             fn from_window_sum(sum: i64) -> Option<Self>;
+        }
+
+        pub c0nst trait ProductSumOps: Copy {
+            fn from_i64(product: i64) -> Self;
+            fn to_i128(self) -> i128;
         }
 
         pub c0nst trait SquareSumOps: Copy {
@@ -157,6 +165,8 @@ mod sealed {
             fn add_wide(left: Self::Wide, right: Self::Wide) -> Option<Self::Wide>;
             /// Checked `left + right`.
             fn add_unsigned(left: Self::Unsigned, right: Self::Unsigned) -> Option<Self::Unsigned>;
+            /// Exact `sum + difference^3` across at most 255 successive differences of this lane's words.
+            fn add_cube(sum: Self::Wide, difference: i64) -> Self::Wide;
             /// Checked `count * squares - sum^2`, the population variance numerator over `count^2`.
             fn variance_numerator(
                 count: u32,
@@ -198,6 +208,10 @@ mod sealed {
             /// Target `BINS` of a precomputed representation, or `0` when valid for any bin count.
             const BINS: usize;
         }
+
+        pub c0nst trait ShapeSlot {}
+
+        pub c0nst trait ShapeWord: [c0nst] WindowWord {}
     }
 }
 
@@ -394,6 +408,41 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0080
     //! use krabilorean::windowed::Workspace;
     //! let workspace = Workspace::<256, 8, 8, u8, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::LagCorrelations;
+    //! use krabilorean::policy::Checked;
+    //! let _ = LagCorrelations::<1, Checked, u64, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::online::LagCorrelations;
+    //! use krabilorean::policy::Checked;
+    //! let _ = LagCorrelations::<1, Checked, u32, u16>::new();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::online::CentroidHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let _ = CentroidHistogram::<4, Checked, u32, Finite<f32>>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! #[cfg(target_pointer_width = "64")]
+    //! {
+    //!     use krabilorean::online::OrdinalDrift;
+    //!     use krabilorean::policy::Checked;
+    //!     let _ = OrdinalDrift::<2, { u32::MAX as usize + 2 }, Checked, u32, u8>::new();
+    //! }
+    //! #[cfg(not(target_pointer_width = "64"))]
+    //! const _: () = panic!("64-bit only");
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::windowed::shape::ShapeBuilder;
+    //! let _ = ShapeBuilder::<8, i16>::new().run_lengths().run_lengths();
     //! ```
 }
 

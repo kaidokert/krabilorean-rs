@@ -1,6 +1,7 @@
 //! Bounded analysis of complete stable sample windows.
 
 mod compact;
+pub mod shape;
 
 pub use compact::{CompactProfile, CompactResult, CompactWorkspace, SelectedAutocorrelation};
 
