@@ -5,6 +5,7 @@ use super::{
     AutocorrelationUndefined, MAX_PROVEN_BASIC_SAMPLES, Requirements, WindowSummary, counter_holds,
     scalar_centered,
 };
+use crate::histogram::HistogramBounds;
 use crate::policy::CounterWord;
 use crate::sample::WindowWord;
 use crate::sealed::{SquareSumOps, WindowLane};
@@ -152,15 +153,10 @@ c0nst::c0nst! {
                 Err(error) => return Err(error),
             };
             let mut next = CompactWorkspace::<N, L, S>::new();
-            let mut below = C::ZERO;
-            let mut above = C::ZERO;
-            let (summary, energy) = match scalar_centered::<0, C, S, V>(
+            let (summary, energy) = match scalar_centered::<0, C, S, HistogramBounds<S>, V>(
                 samples,
                 &mut next.centered,
                 None,
-                &mut [],
-                &mut below,
-                &mut above,
             ) {
                 Ok(result) => result,
                 Err(error) => return Err(error),

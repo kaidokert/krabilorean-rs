@@ -5,8 +5,8 @@ use core::marker::PhantomData;
 use super::{MergeSlot, Slot};
 use crate::distribution::{Bucket, BucketView, ExactBucketView};
 use crate::histogram::{
-    HistogramBounds, HistogramClass, HistogramMode, LinearBounds, bins_are_valid,
-    linear_bin_bounds, linear_bucket, lowest_mode,
+    HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
+    bins_are_valid, linear_bin_bounds, linear_bucket, lowest_mode,
 };
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
@@ -115,7 +115,7 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
 {
     /// Creates an empty fixed histogram.
     pub const fn new(bounds: B) -> Result<Self, Error> {
-        let () = <B as crate::sealed::LinearBounds<S>>::VALID;
+        crate::histogram::admit_linear_bounds::<BINS, S, B>();
         if bins_are_valid::<BINS>() {
             Ok(Self {
                 bounds,
@@ -145,6 +145,15 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord> LinearHistogram<BIN
     /// Returns the configured inclusive bounds.
     pub const fn bounds(&self) -> HistogramBounds<S> {
         self.bounds
+    }
+}
+
+impl<const BINS: usize, O, C: CounterWord, S: HistogramWord>
+    LinearHistogram<BINS, O, C, S, PrecomputedBounds<BINS, S>>
+{
+    /// Returns the configured inclusive bounds.
+    pub const fn bounds(&self) -> HistogramBounds<S> {
+        self.bounds.bounds()
     }
 }
 
@@ -931,5 +940,133 @@ mod const_bounds_tests {
         assert_eq!(BOUNDS, RUNTIME_BOUNDS);
         assert_eq!(SNAPSHOT.samples, 2);
         assert_eq!((SNAPSHOT.counts[0], SNAPSHOT.counts[31]), (1, 1));
+    }
+}
+
+#[cfg(test)]
+mod precomputed_bounds_tests {
+    use core::mem::size_of;
+
+    use const_fixed::FixedI16;
+    use const_fixed::types::extra::U8;
+
+    use super::LinearHistogram;
+    use crate::Error;
+    use crate::histogram::{HistogramBounds, PrecomputedBounds};
+    use crate::online::OnlineBuilder;
+    use crate::policy::Checked;
+
+    type Runtime = LinearHistogram<32, Checked, u8, i16>;
+    type Precomputed = LinearHistogram<32, Checked, u8, i16, PrecomputedBounds<32, i16>>;
+
+    const BOUNDS: HistogramBounds<i16> = match HistogramBounds::from_i16(-300, 4_000) {
+        Ok(bounds) => bounds,
+        Err(_) => panic!("ordered"),
+    };
+    const RUNTIME: Runtime = match LinearHistogram::new(BOUNDS) {
+        Ok(histogram) => histogram,
+        Err(_) => panic!("valid"),
+    };
+    const PRECOMPUTED: Precomputed = match PrecomputedBounds::from_i16(BOUNDS) {
+        Ok(precomputed) => match LinearHistogram::new(precomputed) {
+            Ok(histogram) => histogram,
+            Err(_) => panic!("valid"),
+        },
+        Err(_) => panic!("more values than bins"),
+    };
+    const PRECOMPUTED_BOUNDS: HistogramBounds<i16> = PRECOMPUTED.bounds();
+
+    #[test]
+    fn precomputed_bounds_count_every_i16_and_merge_like_runtime_bounds() {
+        let (mut runtime, mut precomputed) = (RUNTIME, PRECOMPUTED);
+        assert_eq!(PRECOMPUTED_BOUNDS, BOUNDS);
+        assert_eq!(precomputed.bounds(), BOUNDS);
+        assert_eq!(
+            size_of::<Precomputed>() - size_of::<Runtime>(),
+            size_of::<u32>()
+        );
+        for sample in i16::MIN..=i16::MAX {
+            let expected = runtime.update(sample);
+            assert_eq!(precomputed.update(sample), expected, "sample {sample}");
+            if expected.is_err() {
+                assert_eq!(precomputed.snapshot(), runtime.snapshot());
+                runtime.reset();
+                precomputed.reset();
+            }
+        }
+        assert_eq!(precomputed.snapshot(), runtime.snapshot());
+
+        let (mut left_r, mut left_p) = (RUNTIME, PRECOMPUTED);
+        let (mut right_r, mut right_p) = (RUNTIME, PRECOMPUTED);
+        for sample in [-301, -300, -1, 0, 17, 3_999, 4_000, 4_001] {
+            left_r.update(sample).expect("update");
+            left_p.update(sample).expect("update");
+            right_r.update(sample / 2).expect("update");
+            right_p.update(sample / 2).expect("update");
+        }
+        left_r.merge(&right_r).expect("merge");
+        left_p.merge(&right_p).expect("merge");
+        assert_eq!(left_p.snapshot(), left_r.snapshot());
+
+        let other =
+            PrecomputedBounds::<32, i16>::new(HistogramBounds::new(-300, 4_001).expect("ordered"))
+                .expect("more values than bins");
+        let mut different = LinearHistogram::<32, Checked, u8, i16, _>::new(other).expect("valid");
+        different.update(0).expect("update");
+        assert_eq!(left_p.merge(&different), Err(Error::InvalidConfiguration));
+    }
+
+    #[test]
+    fn i32_fixed_point_and_builder_precomputed_bounds_match_runtime_bounds() {
+        let bounds = HistogramBounds::<i32>::new(-1_000_000, 1_000_000).expect("ordered");
+        let mut runtime = LinearHistogram::<8, Checked, u32, i32>::new(bounds).expect("valid");
+        let mut precomputed = LinearHistogram::<8, Checked, u32, i32, _>::new(
+            PrecomputedBounds::<8, i32>::new(bounds).expect("more values than bins"),
+        )
+        .expect("valid");
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..10_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            let sample = (state >> 32) as i32 / 1024;
+            runtime.update(sample).expect("update");
+            precomputed.update(sample).expect("update");
+        }
+        assert_eq!(precomputed.snapshot(), runtime.snapshot());
+
+        type Amps = FixedI16<U8>;
+        let fixed_bounds = HistogramBounds::new(Amps::lit("-16"), Amps::lit("15")).expect("valid");
+        let mut fixed_r =
+            LinearHistogram::<8, Checked, u32, Amps>::new(fixed_bounds).expect("valid");
+        let mut fixed_p = LinearHistogram::<8, Checked, u32, Amps, _>::new(
+            PrecomputedBounds::from_fixed_i16(fixed_bounds).expect("more values than bins"),
+        )
+        .expect("valid");
+        assert_eq!(fixed_p.bounds(), fixed_bounds);
+        for bits in i16::MIN..=i16::MAX {
+            fixed_r.update(Amps::from_bits(bits)).expect("update");
+            fixed_p.update(Amps::from_bits(bits)).expect("update");
+        }
+        assert_eq!(fixed_p.snapshot(), fixed_r.snapshot());
+
+        let small_bounds = HistogramBounds::<i16>::new(-8, 7).expect("ordered");
+        let mut built_r = OnlineBuilder::<i16>::new()
+            .extrema::<Checked, u32>()
+            .linear_histogram::<4, Checked, u32>(small_bounds)
+            .expect("valid")
+            .build();
+        let mut built_p = OnlineBuilder::<i16>::new()
+            .extrema::<Checked, u32>()
+            .linear_histogram_with::<4, Checked, u32, _>(
+                PrecomputedBounds::<4, i16>::new(small_bounds).expect("more values than bins"),
+            )
+            .expect("valid")
+            .build();
+        for sample in -10..10 {
+            built_r.update(sample).expect("update");
+            built_p.update(sample).expect("update");
+        }
+        assert_eq!(built_p.snapshot().histogram, built_r.snapshot().histogram);
     }
 }

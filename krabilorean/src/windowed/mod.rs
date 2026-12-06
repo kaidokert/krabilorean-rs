@@ -11,8 +11,8 @@ use core::num::{NonZeroU8, NonZeroU32};
 use crate::arithmetic::{UnsignedRatio, widen_count};
 use crate::distribution::{Bucket, BucketView, ExactBucketView};
 use crate::histogram::{
-    HistogramBounds, HistogramClass, HistogramMode, bins_are_valid, classify, linear_bin_bounds,
-    linear_bucket, lowest_mode,
+    HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
+    admit_linear_bounds, bins_are_valid, linear_bin_bounds, linear_bucket, lowest_mode,
 };
 use crate::policy::CounterWord;
 use crate::sample::{HistogramWord, WindowWord};
@@ -231,16 +231,30 @@ pub struct WindowResult<'a, C: CounterWord, S: WindowWord> {
 /// Window profile (`MAX_LEN <=` [`MAX_PROVEN_BASIC_SAMPLES`]) computing exact scalars, a
 /// [`LinearHistogram`](crate::online::LinearHistogram)-matching histogram, and Q30 autocorrelations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BasicProfile<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C, S> {
-    histogram_bounds: HistogramBounds<S>,
-    counter: PhantomData<C>,
+pub struct BasicProfile<
+    const MAX_LEN: usize,
+    const BINS: usize,
+    const LAGS: usize,
+    C,
+    S,
+    B = HistogramBounds<S>,
+> {
+    histogram_bounds: B,
+    counter: PhantomData<(C, fn() -> S)>,
 }
 
-impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
-    BasicProfile<MAX_LEN, BINS, LAGS, C, S>
+impl<
+    const MAX_LEN: usize,
+    const BINS: usize,
+    const LAGS: usize,
+    C: CounterWord,
+    S: WindowWord,
+    B: LinearBounds<S>,
+> BasicProfile<MAX_LEN, BINS, LAGS, C, S, B>
 {
     /// Creates a profile after validating capacities with [`basic_capacities_are_valid`].
-    pub const fn new(histogram_bounds: HistogramBounds<S>) -> Result<Self, Error> {
+    pub const fn new(histogram_bounds: B) -> Result<Self, Error> {
+        admit_linear_bounds::<BINS, S, B>();
         if !basic_capacities_are_valid::<MAX_LEN, BINS, LAGS, C>() {
             return Err(Error::InvalidConfiguration);
         }
@@ -248,11 +262,6 @@ impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord,
             histogram_bounds,
             counter: PhantomData,
         })
-    }
-
-    /// Returns the inclusive fixed histogram bounds.
-    pub const fn histogram_bounds(&self) -> HistogramBounds<S> {
-        self.histogram_bounds
     }
 
     /// Calculates exact work and storage requirements for a selected window length.
@@ -278,9 +287,67 @@ impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord,
     }
 }
 
+impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
+    BasicProfile<MAX_LEN, BINS, LAGS, C, S>
+{
+    /// Returns the inclusive fixed histogram bounds.
+    pub const fn histogram_bounds(&self) -> HistogramBounds<S> {
+        self.histogram_bounds
+    }
+}
+
+impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
+    BasicProfile<MAX_LEN, BINS, LAGS, C, S, PrecomputedBounds<BINS, S>>
+{
+    /// Returns the inclusive fixed histogram bounds.
+    pub const fn histogram_bounds(&self) -> HistogramBounds<S> {
+        self.histogram_bounds.bounds()
+    }
+}
+
+const fn fill_slice<T: Copy>(slice: &mut [T], value: T) {
+    let mut rest = slice;
+    while let [slot, tail @ ..] = rest {
+        *slot = value;
+        rest = tail;
+    }
+}
+
+pub(crate) struct HistogramAccum<'a, C, B> {
+    bounds: &'a B,
+    counts: &'a mut [C],
+    below: &'a mut C,
+    above: &'a mut C,
+}
+
 c0nst::c0nst! {
-    impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
-        BasicProfile<MAX_LEN, BINS, LAGS, C, S>
+    impl<
+        const MAX_LEN: usize,
+        const BINS: usize,
+        const LAGS: usize,
+        C: CounterWord,
+        S: WindowWord,
+        B: LinearBounds<S> + crate::sealed::ConstBounds,
+    > BasicProfile<MAX_LEN, BINS, LAGS, C, S, B>
+    {
+        /// Returns the inclusive fixed histogram bounds.
+        pub c0nst fn histogram_bounds(&self) -> HistogramBounds<S>
+        where
+            S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
+        {
+            self.histogram_bounds.bounds()
+        }
+    }
+
+    impl<
+        const MAX_LEN: usize,
+        const BINS: usize,
+        const LAGS: usize,
+        C: CounterWord,
+        S: WindowWord,
+        B: LinearBounds<S>,
+    > BasicProfile<MAX_LEN, BINS, LAGS, C, S, B>
     {
         /// Evaluates a complete stable sample view using only caller-owned workspace.
         #[allow(clippy::question_mark)]
@@ -292,6 +359,7 @@ c0nst::c0nst! {
         where
             C: [c0nst] CounterWord,
             S: [c0nst] WindowWord,
+            B: [c0nst] LinearBounds<S>,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
             S::Sum: [c0nst] crate::sealed::SumOps<S::SquareSum, S::Mean>,
             S::SquareSum: [c0nst] SquareSumOps,
@@ -301,18 +369,21 @@ c0nst::c0nst! {
                 Ok(requirements) => requirements,
                 Err(error) => return Err(error),
             };
-            workspace.histogram = [C::ZERO; BINS];
-            workspace.centered = [<S::Centered as WindowLane>::ZERO; MAX_LEN];
-            workspace.autocorrelation_q30 = [0; LAGS];
+            fill_slice(&mut workspace.histogram, C::ZERO);
+            fill_slice(&mut workspace.centered, <S::Centered as WindowLane>::ZERO);
+            fill_slice(&mut workspace.autocorrelation_q30, 0);
             let mut below = C::ZERO;
             let mut above = C::ZERO;
-            let (summary, energy) = match basic_scalar::<BINS, C, S, V>(
+            let mut accum = HistogramAccum {
+                bounds: &self.histogram_bounds,
+                counts: &mut workspace.histogram,
+                below: &mut below,
+                above: &mut above,
+            };
+            let (summary, energy) = match basic_scalar::<BINS, C, S, B, V>(
                 samples,
                 &mut workspace.centered,
-                self.histogram_bounds,
-                &mut workspace.histogram,
-                &mut below,
-                &mut above,
+                &mut accum,
             ) {
                 Ok(result) => result,
                 Err(error) => return Err(error),
@@ -352,7 +423,7 @@ c0nst::c0nst! {
             };
 
             let histogram = WindowHistogram {
-                bounds: self.histogram_bounds,
+                bounds: self.histogram_bounds.bounds(),
                 counts: &workspace.histogram,
                 below,
                 above,
@@ -368,26 +439,25 @@ c0nst::c0nst! {
         }
     }
 
+    // Keep at three reference arguments so `avr6` passes them in registers (`llvm#240184`).
     #[cfg_attr(target_arch = "avr", inline(never))]
     #[cfg_attr(not(target_arch = "avr"), inline(always))]
     c0nst fn basic_scalar<
         const BINS: usize,
         C: [c0nst] CounterWord,
         S: [c0nst] WindowWord,
+        B: [c0nst] LinearBounds<S>,
         V: [c0nst] SampleView<S> + ?Sized,
     >(
         samples: &V,
         centered: &mut [S::Centered],
-        bounds: HistogramBounds<S>,
-        histogram: &mut [C],
-        below: &mut C,
-        above: &mut C,
+        accum: &mut HistogramAccum<'_, C, B>,
     ) -> Result<(WindowSummary<C, S>, S::SquareSum), Error>
     where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         S::Sum: [c0nst] crate::sealed::SumOps<S::SquareSum, S::Mean>,
     {
-        scalar_centered::<BINS, C, S, V>(samples, centered, Some(bounds), histogram, below, above)
+        scalar_centered::<BINS, C, S, B, V>(samples, centered, Some(accum))
     }
 
     #[inline(always)]
@@ -396,14 +466,12 @@ c0nst::c0nst! {
         const BINS: usize,
         C: [c0nst] CounterWord,
         S: [c0nst] WindowWord,
+        B: [c0nst] LinearBounds<S>,
         V: [c0nst] SampleView<S> + ?Sized,
     >(
         samples: &V,
         centered: &mut [S::Centered],
-        bounds: Option<HistogramBounds<S>>,
-        histogram: &mut [C],
-        below: &mut C,
-        above: &mut C,
+        mut accum: Option<&mut HistogramAccum<'_, C, B>>,
     ) -> Result<(WindowSummary<C, S>, S::SquareSum), Error>
     where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
@@ -420,8 +488,8 @@ c0nst::c0nst! {
         let Some(first) = samples.sample(0) else {
             return Err(Error::ViewContractViolation);
         };
-        if let Some(bounds) = bounds {
-            match visit_histogram::<BINS, C, S>(bounds, first, histogram, below, above) {
+        if let Some(ref mut accum) = accum {
+            match visit_histogram::<BINS, C, S, B>(accum, first) {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
@@ -461,8 +529,8 @@ c0nst::c0nst! {
             };
             absolute_difference_sum = next_diff_sum;
             previous = sample;
-            if let Some(bounds) = bounds {
-                match visit_histogram::<BINS, C, S>(bounds, sample, histogram, below, above) {
+            if let Some(ref mut accum) = accum {
+                match visit_histogram::<BINS, C, S, B>(accum, sample) {
                     Ok(()) => {}
                     Err(error) => return Err(error),
                 }
@@ -547,28 +615,30 @@ c0nst::c0nst! {
     }
 
     #[inline(always)]
-    c0nst fn visit_histogram<const BINS: usize, C: [c0nst] CounterWord, S: [c0nst] WindowWord>(
-        bounds: HistogramBounds<S>,
+    c0nst fn visit_histogram<
+        const BINS: usize,
+        C: [c0nst] CounterWord,
+        S: [c0nst] WindowWord,
+        B: [c0nst] LinearBounds<S>,
+    >(
+        accum: &mut HistogramAccum<'_, C, B>,
         sample: S,
-        histogram: &mut [C],
-        below: &mut C,
-        above: &mut C,
     ) -> Result<(), Error> {
-        match classify::<BINS, S>(bounds, sample) {
+        match crate::sealed::LinearBounds::classify::<BINS>(accum.bounds, sample) {
             HistogramClass::Below => {
-                let Some(next) = below.checked_add(C::ONE) else {
+                let Some(next) = accum.below.checked_add(C::ONE) else {
                     return Err(Error::Overflow);
                 };
-                *below = next;
+                *accum.below = next;
             }
             HistogramClass::Above => {
-                let Some(next) = above.checked_add(C::ONE) else {
+                let Some(next) = accum.above.checked_add(C::ONE) else {
                     return Err(Error::Overflow);
                 };
-                *above = next;
+                *accum.above = next;
             }
             HistogramClass::Bin(bin) => {
-                let Some((_, [slot, ..])) = histogram.split_at_mut_checked(bin) else {
+                let Some((_, [slot, ..])) = accum.counts.split_at_mut_checked(bin) else {
                     return Err(Error::InvalidConfiguration);
                 };
                 let Some(next) = slot.checked_add(C::ONE) else {
@@ -1458,5 +1528,153 @@ mod counter_word_tests {
             ),
             before
         );
+    }
+}
+
+#[cfg(test)]
+mod bounds_type_tests {
+    use const_fixed::FixedI16;
+    use const_fixed::types::extra::U8;
+
+    use super::{BasicProfile, Workspace};
+    use crate::Error;
+    use crate::histogram::const_bounds_tests::samples;
+    use crate::histogram::{
+        ConstBounds, ConstFixedBounds, HistogramBounds, LinearBounds, PrecomputedBounds,
+    };
+    use crate::sample::WindowWord;
+
+    const LEN: usize = 64;
+
+    fn check<const BINS: usize, S: WindowWord, B: LinearBounds<S>>(
+        runtime: HistogramBounds<S>,
+        bounds: B,
+    ) {
+        assert_eq!(LinearBounds::bounds(&bounds), runtime);
+        let reference = BasicProfile::<LEN, BINS, 4, u8, S>::new(runtime).expect("valid");
+        let profile = BasicProfile::<LEN, BINS, 4, u8, S, B>::new(bounds).expect("valid");
+        let mut expected = Workspace::new();
+        let mut actual = Workspace::new();
+        for window in samples::<BINS, S>(runtime).chunks(LEN) {
+            assert_eq!(
+                profile.evaluate(window, &mut actual),
+                reference.evaluate(window, &mut expected),
+            );
+        }
+        let empty: [S; 0] = [];
+        assert_eq!(
+            profile.evaluate(&empty[..], &mut actual).map(|_| ()),
+            Err(Error::EmptyInput)
+        );
+        let long = [runtime.lower(); LEN + 1];
+        assert_eq!(
+            profile.evaluate(&long[..], &mut actual).map(|_| ()),
+            Err(Error::CapacityExceeded)
+        );
+    }
+
+    fn runtime<S: WindowWord>(lower: S, upper: S) -> HistogramBounds<S> {
+        HistogramBounds::new(lower, upper).expect("ordered")
+    }
+
+    #[test]
+    fn every_bounds_type_gives_the_runtime_bounds_results() {
+        let supply = runtime::<i16>(0, 15_999);
+        check::<32, i16, _>(
+            supply,
+            PrecomputedBounds::<32, i16>::new(supply).expect("valid"),
+        );
+        check::<32, i16, _>(supply, ConstBounds::<0, 15_999>);
+        let power = runtime::<i16>(-256, 255);
+        check::<32, i16, _>(
+            power,
+            PrecomputedBounds::<32, i16>::new(power).expect("valid"),
+        );
+        check::<32, i16, _>(power, ConstBounds::<-256, 255>);
+        let narrow = runtime::<i32>(-1_000_000, 1_000_000);
+        check::<8, i32, _>(
+            narrow,
+            PrecomputedBounds::<8, i32>::new(narrow).expect("valid"),
+        );
+        check::<8, i32, _>(narrow, ConstBounds::<-1_000_000, 1_000_000>);
+        let full = runtime(i32::MIN, i32::MAX);
+        check::<32, i32, _>(
+            full,
+            PrecomputedBounds::<32, i32>::new(full).expect("valid"),
+        );
+        check::<32, i32, _>(
+            full,
+            ConstBounds::<{ i32::MIN as i64 }, { i32::MAX as i64 }>,
+        );
+        let amps = runtime(
+            FixedI16::<U8>::from_bits(-4096),
+            FixedI16::<U8>::from_bits(4095),
+        );
+        check::<8, FixedI16<U8>, _>(
+            amps,
+            PrecomputedBounds::<8, FixedI16<U8>>::new(amps).expect("valid"),
+        );
+        check::<8, FixedI16<U8>, _>(amps, ConstFixedBounds::<FixedI16<U8>, -4096, 4095>::NEW);
+    }
+
+    #[test]
+    fn accessors_and_const_items_work_for_every_bounds_type() {
+        const SUPPLY: HistogramBounds<i16> = match HistogramBounds::from_i16(0, 15_999) {
+            Ok(bounds) => bounds,
+            Err(_) => panic!("ordered"),
+        };
+        const PRECOMPUTED: BasicProfile<LEN, 32, 4, u8, i16, PrecomputedBounds<32, i16>> =
+            match PrecomputedBounds::from_i16(SUPPLY) {
+                Ok(bounds) => match BasicProfile::new(bounds) {
+                    Ok(profile) => profile,
+                    Err(_) => panic!("valid"),
+                },
+                Err(_) => panic!("valid"),
+            };
+        const CONSTANT: BasicProfile<LEN, 32, 4, u8, i16, ConstBounds<0, 15_999>> =
+            match BasicProfile::new(ConstBounds) {
+                Ok(profile) => profile,
+                Err(_) => panic!("valid"),
+            };
+        const BOUNDS: HistogramBounds<i16> = PRECOMPUTED.histogram_bounds();
+        assert_eq!(BOUNDS, SUPPLY);
+        assert_eq!(PRECOMPUTED.histogram_bounds(), SUPPLY);
+        assert_eq!(CONSTANT.histogram_bounds(), SUPPLY);
+    }
+
+    #[cfg(feature = "nightly")]
+    #[test]
+    fn c0nst_basic_profile_evaluates_const_and_precomputed_bounds() {
+        const SUMS: (i64, i64, HistogramBounds<i16>) = {
+            let const_profile =
+                match BasicProfile::<8, 4, 3, u8, i16, ConstBounds<-20, 20>>::new(ConstBounds) {
+                    Ok(profile) => profile,
+                    Err(_) => panic!("valid"),
+                };
+            let bounds = const_profile.histogram_bounds();
+            let precomputed = match PrecomputedBounds::<4, i16>::new(bounds) {
+                Ok(p) => p,
+                Err(_) => panic!("valid"),
+            };
+            let pre_profile = match BasicProfile::<8, 4, 3, u8, i16, _>::new(precomputed) {
+                Ok(profile) => profile,
+                Err(_) => panic!("valid"),
+            };
+            let mut ws_a = Workspace::<8, 4, 3, u8, i16>::new();
+            let mut ws_b = Workspace::<8, 4, 3, u8, i16>::new();
+            let samples = [-10_i16, 4, 12, -2, 8];
+            let a = match const_profile.evaluate(&samples, &mut ws_a) {
+                Ok(r) => r.summary.sum,
+                Err(_) => 0,
+            };
+            let b = match pre_profile.evaluate(&samples, &mut ws_b) {
+                Ok(r) => r.summary.sum,
+                Err(_) => 0,
+            };
+            (a, b, bounds)
+        };
+        assert_eq!(SUMS.0, 12);
+        assert_eq!(SUMS.1, 12);
+        assert_eq!(SUMS.2, HistogramBounds::new(-20, 20).expect("valid"));
     }
 }

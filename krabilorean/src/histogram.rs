@@ -182,6 +182,17 @@ pub const fn bins_are_valid<const BINS: usize>() -> bool {
     BINS > 0 && BINS <= u32::MAX as usize && BINS <= usize::MAX - 2
 }
 
+pub(crate) const fn admit_linear_bounds<const BINS: usize, S: HistogramWord, B: LinearBounds<S>>() {
+    let () = <B as crate::sealed::LinearBounds<S>>::VALID;
+    const {
+        let built_for = <B as crate::sealed::LinearBounds<S>>::BINS;
+        assert!(
+            built_for == 0 || built_for == BINS,
+            "PrecomputedBounds<BINS, S> needs the histogram's BINS"
+        );
+    }
+}
+
 /// Narrowest width in `{16, 32, 64}` where `span <= 2^word_bits` and `offset * bins` fit
 /// (`word_bits < n` and `bins <= 2^(n - word_bits)`).
 pub(crate) const fn bin_arithmetic_bits(word_bits: u32, bins: u64) -> u32 {
@@ -341,10 +352,9 @@ c0nst::c0nst! {
 }
 
 c0nst::c0nst! {
-    /// Inclusive bounds representation for [`LinearHistogram`](crate::online::LinearHistogram):
-    /// runtime [`HistogramBounds`], [`ConstBounds`], or [`ConstFixedBounds`].
+    /// Inclusive bounds representation for linear histograms.
     pub c0nst trait LinearBounds<S: [c0nst] HistogramWord>:
-        [c0nst] crate::sealed::LinearBounds<S> + Copy
+        [c0nst] crate::sealed::LinearBounds<S> + Copy + Eq + core::fmt::Debug + 'static
     {
         /// Returns the inclusive bounds for snapshots and bucket queries.
         fn bounds(&self) -> HistogramBounds<S>;
@@ -352,6 +362,7 @@ c0nst::c0nst! {
 
     c0nst impl<S: [c0nst] HistogramWord> crate::sealed::LinearBounds<S> for HistogramBounds<S> {
         const VALID: () = ();
+        const BINS: usize = 0;
 
         #[inline(always)]
         fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
@@ -384,6 +395,7 @@ c0nst::c0nst! {
                 "ConstBounds needs LOWER <= UPPER, both within the sample word"
             );
         };
+        const BINS: usize = 0;
 
         #[inline(always)]
         fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
@@ -421,6 +433,7 @@ c0nst::c0nst! {
                 "ConstFixedBounds needs LOWER_BITS <= UPPER_BITS, both within the sample word's bits"
             );
         };
+        const BINS: usize = 0;
 
         #[inline(always)]
         fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
@@ -456,6 +469,40 @@ c0nst::c0nst! {
         )
     }
 
+    #[cfg(any(krabilorean_narrow_multiply, test))]
+    #[inline(always)]
+    c0nst fn classify_raw_reciprocal<
+        const LOWER: i64,
+        const UPPER: i64,
+        const BINS: usize,
+        S: [c0nst] HistogramWord,
+    >(
+        offset: u64,
+    ) -> Option<usize> {
+        if const { !((UPPER - LOWER) as u64 + 1).is_power_of_two() } {
+            if let Some((m, shift)) =
+                const { narrow_reciprocal(BINS as u64, (UPPER - LOWER) as u64 + 1) }
+            {
+                return Some(((offset as u32 * m) >> shift) as usize);
+            }
+            if let Some(m) = const {
+                reciprocal(
+                    BINS as u64,
+                    NonZeroU64::MIN.saturating_add((UPPER - LOWER) as u64),
+                    2 * S::BITS,
+                )
+            } {
+                let internal = crate::sealed::Internal::new();
+                return Some(<S as crate::sealed::ReciprocalWord>::reciprocal_bin(
+                    offset,
+                    <S as crate::sealed::ReciprocalWord>::reciprocal_from_u64(m, internal),
+                    internal,
+                ));
+            }
+        }
+        None
+    }
+
     /// Compile-time-bounds counterpart of [`classify`] (callers hold [`raw_bounds_fit`] and [`bins_are_valid`]).
     #[inline(always)]
     c0nst fn classify_raw<
@@ -474,6 +521,10 @@ c0nst::c0nst! {
             return HistogramClass::Above;
         }
         let offset = (value - LOWER) as u64;
+        #[cfg(krabilorean_narrow_multiply)]
+        if let Some(bin) = classify_raw_reciprocal::<LOWER, UPPER, BINS, S>(offset) {
+            return HistogramClass::Bin(bin);
+        }
         let index = if const { (UPPER - LOWER) as u64 <= narrow_bin_last(BINS as u64) } {
             // Unreached when `span > u32::MAX`, but `const {}` evaluates in every instantiation.
             let span = const {
@@ -579,6 +630,221 @@ macro_rules! const_fixed_bounds {
             { <$word>::lit($upper).to_bits() as i64 },
         >
     };
+}
+
+/// Runtime [`HistogramBounds`] with a `2 * S::BITS`-bit reciprocal for multiply-shift bin lookup (`BINS` < [`HistogramBounds::span`]).
+///
+/// ```
+/// use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
+/// use krabilorean::online::LinearHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// const BOUNDS: PrecomputedBounds<32, i16> =
+///     match HistogramBounds::from_i16(0, 15_999) {
+///         Ok(bounds) => match PrecomputedBounds::from_i16(bounds) {
+///             Ok(precomputed) => precomputed,
+///             Err(_) => panic!("more values than bins"),
+///         },
+///         Err(_) => panic!("ordered bounds"),
+///     };
+/// let mut supply = LinearHistogram::<32, Checked, u32, i16, _>::new(BOUNDS)?;
+/// supply.update(4_100)?;
+/// assert_eq!(supply.snapshot().counts[8], 1);
+/// # Ok::<(), krabilorean::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PrecomputedBounds<const BINS: usize, S: HistogramWord> {
+    bounds: HistogramBounds<S>,
+    reciprocal: <S as crate::sealed::ReciprocalWord>::Reciprocal,
+}
+
+#[cfg(any(krabilorean_narrow_multiply, test))]
+const fn narrow_reciprocal(bins: u64, span: u64) -> Option<(u32, u32)> {
+    if span == 0 {
+        return None;
+    }
+    let (mut a, mut b) = (bins, span);
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    let (p, q) = ((bins / a) as u128, (span / a) as u128);
+    let span = span as u128;
+    let mut shift: u32 = 31;
+    loop {
+        let scaled = (1_u128 << shift) * p;
+        let m = scaled.div_ceil(q);
+        let excess = m * q - scaled;
+        if (span - 1) * m <= u32::MAX as u128 && (span - 1) * excess < 1_u128 << shift {
+            return Some((m as u32, shift));
+        }
+        if shift == 0 {
+            return None;
+        }
+        shift -= 1;
+    }
+}
+
+/// `ceil(bins * 2^w / span)` for `bins < span <= 2^(w / 2)` and `w` in `{16, 32, 64}`, avoiding wider division.
+const fn reciprocal(bins: u64, span: NonZeroU64, w: u32) -> Option<u64> {
+    let span = span.get();
+    if bins >= span {
+        return None;
+    }
+    let half = w / 2;
+    if w < 64 {
+        let (bins, span) = (bins as u32, span as u32);
+        let mut quotient = 0_u32;
+        let mut remainder = bins;
+        let mut digit = 0;
+        while digit < 2 {
+            let numerator = remainder << half;
+            quotient = (quotient << half) | (numerator / span);
+            remainder = numerator % span;
+            digit += 1;
+        }
+        Some((quotient + (remainder != 0) as u32) as u64)
+    } else {
+        let mut quotient = 0_u64;
+        let mut remainder = bins;
+        let mut digit = 0;
+        while digit < 2 {
+            let numerator = remainder << half;
+            quotient = (quotient << half) | (numerator / span);
+            remainder = numerator % span;
+            digit += 1;
+        }
+        Some(quotient + (remainder != 0) as u64)
+    }
+}
+
+c0nst::c0nst! {
+    impl<const BINS: usize, S: HistogramWord> PrecomputedBounds<BINS, S> {
+        /// Precomputes the span reciprocal for `bounds` if [`bins_are_valid`]`::<BINS>()` and `BINS < span`.
+        pub c0nst fn new(bounds: HistogramBounds<S>) -> Result<Self, Error>
+        where
+            S: [c0nst] HistogramWord,
+        {
+            if !bins_are_valid::<BINS>() {
+                return Err(Error::InvalidConfiguration);
+            }
+            match reciprocal(BINS as u64, bounds.span(), 2 * S::BITS) {
+                Some(m) => Ok(Self {
+                    bounds,
+                    reciprocal: <S as crate::sealed::ReciprocalWord>::reciprocal_from_u64(
+                        m,
+                        crate::sealed::Internal::new(),
+                    ),
+                }),
+                None => Err(Error::InvalidConfiguration),
+            }
+        }
+    }
+}
+
+impl<const BINS: usize, S: HistogramWord> PrecomputedBounds<BINS, S> {
+    /// Returns the inclusive bounds.
+    pub const fn bounds(self) -> HistogramBounds<S> {
+        self.bounds
+    }
+}
+
+macro_rules! const_precomputed_bounds {
+    ($($word:ty => $method:ident),+ $(,)?) => {$(
+        impl<const BINS: usize> PrecomputedBounds<BINS, $word> {
+            /// [`PrecomputedBounds::new`] in constant evaluation on stable Rust.
+            pub const fn $method(bounds: HistogramBounds<$word>) -> Result<Self, Error> {
+                if !bins_are_valid::<BINS>() {
+                    return Err(Error::InvalidConfiguration);
+                }
+                let last = (bounds.upper as i64 - bounds.lower as i64) as u64;
+                let span = NonZeroU64::MIN.saturating_add(last);
+                match reciprocal(BINS as u64, span, 2 * <$word>::BITS) {
+                    Some(m) => Ok(Self { bounds, reciprocal: m as _ }),
+                    None => Err(Error::InvalidConfiguration),
+                }
+            }
+        }
+    )+};
+}
+
+const_precomputed_bounds!(
+    i8 => from_i8,
+    i16 => from_i16,
+    i32 => from_i32,
+    u8 => from_u8,
+    u16 => from_u16,
+    u32 => from_u32,
+);
+
+macro_rules! const_fixed_precomputed_bounds {
+    ($($fixed:ident ($bits:ty, $leq:ident) => $method:ident),+ $(,)?) => {$(
+        impl<const BINS: usize, Frac: const_fixed::types::extra::$leq>
+            PrecomputedBounds<BINS, const_fixed::$fixed<Frac>>
+        {
+            /// [`PrecomputedBounds::new`] in constant evaluation on stable Rust.
+            pub const fn $method(
+                bounds: HistogramBounds<const_fixed::$fixed<Frac>>,
+            ) -> Result<Self, Error> {
+                if !bins_are_valid::<BINS>() {
+                    return Err(Error::InvalidConfiguration);
+                }
+                let last = (bounds.upper.to_bits() as i64 - bounds.lower.to_bits() as i64) as u64;
+                let span = NonZeroU64::MIN.saturating_add(last);
+                match reciprocal(BINS as u64, span, 2 * <$bits>::BITS) {
+                    Some(m) => Ok(Self { bounds, reciprocal: m as _ }),
+                    None => Err(Error::InvalidConfiguration),
+                }
+            }
+        }
+    )+};
+}
+
+const_fixed_precomputed_bounds!(
+    FixedI8(i8, LeEqU8) => from_fixed_i8,
+    FixedI16(i16, LeEqU16) => from_fixed_i16,
+    FixedI32(i32, LeEqU32) => from_fixed_i32,
+    FixedU8(u8, LeEqU8) => from_fixed_u8,
+    FixedU16(u16, LeEqU16) => from_fixed_u16,
+    FixedU32(u32, LeEqU32) => from_fixed_u32,
+);
+
+c0nst::c0nst! {
+    c0nst impl<const PRECOMPUTED: usize, S: [c0nst] HistogramWord> crate::sealed::LinearBounds<S>
+        for PrecomputedBounds<PRECOMPUTED, S>
+    {
+        const VALID: () = ();
+        const BINS: usize = PRECOMPUTED;
+
+        #[inline(always)]
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+            if !sample.at_or_above(self.bounds.lower) {
+                return HistogramClass::Below;
+            }
+            if sample.above(self.bounds.upper) {
+                return HistogramClass::Above;
+            }
+            let offset = sample.offset_from(self.bounds.lower, crate::sealed::Internal::new());
+            HistogramClass::Bin(<S as crate::sealed::ReciprocalWord>::reciprocal_bin(
+                offset,
+                self.reciprocal,
+                crate::sealed::Internal::new(),
+            ))
+        }
+
+        #[inline(always)]
+        fn matches(&self, other: &Self) -> bool {
+            self.bounds.eq_bounds(other.bounds)
+        }
+    }
+
+    c0nst impl<const PRECOMPUTED: usize, S: [c0nst] HistogramWord> LinearBounds<S>
+        for PrecomputedBounds<PRECOMPUTED, S>
+    {
+        #[inline(always)]
+        fn bounds(&self) -> HistogramBounds<S> {
+            self.bounds
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1055,7 +1321,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod const_bounds_tests {
+pub(crate) mod const_bounds_tests {
     use std::vec::Vec;
 
     use const_fixed::types::extra::{U0, U4, U8, U16, U31};
@@ -1067,7 +1333,7 @@ mod const_bounds_tests {
     };
     use crate::sample::HistogramWord;
 
-    fn oracle(lower: i64, upper: i64, bins: usize, value: i64) -> HistogramClass {
+    pub(crate) fn oracle(lower: i64, upper: i64, bins: usize, value: i64) -> HistogramClass {
         if value < lower {
             HistogramClass::Below
         } else if value > upper {
@@ -1079,9 +1345,11 @@ mod const_bounds_tests {
         }
     }
 
-    /// Exhaustive up to 16 bits; for 32-bit words, probes `+-2` neighborhoods around range and
-    /// edge-bin boundaries where floor-division rounding transitions occur.
-    fn samples<const BINS: usize, S: HistogramWord>(bounds: HistogramBounds<S>) -> Vec<S> {
+    /// Exhaustive up to 16 bits; for 32-bit words, probes `+-2` neighborhoods around range,
+    /// edge-bin, and pseudo-random points where floor-division rounding transitions occur.
+    pub(crate) fn samples<const BINS: usize, S: HistogramWord>(
+        bounds: HistogramBounds<S>,
+    ) -> Vec<S> {
         let (min, max) = (S::MIN.to_i64(), S::MAX.to_i64());
         if S::BITS <= 16 {
             return (min..=max).filter_map(S::try_from_i64).collect();
@@ -1208,5 +1476,333 @@ mod const_bounds_tests {
         assert_eq!(bounds.upper(), Amps::lit("16") - Amps::DELTA);
         let _: crate::const_fixed_bounds!(FixedU32<U16>, "0", "65535.5",) =
             ConstFixedBounds::<FixedU32<U16>, 0, { 65_535 * 65_536 + 32_768 }>::NEW;
+    }
+}
+
+#[cfg(test)]
+mod narrow_reciprocal_tests {
+    use super::{classify_raw_reciprocal, narrow_reciprocal};
+
+    fn exact(bins: u64, span: u64) -> bool {
+        let Some((m, shift)) = narrow_reciprocal(bins, span) else {
+            return false;
+        };
+        assert!(
+            u64::from(m) * (span - 1) <= u64::from(u32::MAX),
+            "{bins}/{span}"
+        );
+        for offset in 0..span {
+            assert_eq!(
+                u64::from((offset as u32 * m) >> shift),
+                offset * bins / span,
+                "{bins} bins over {span}, offset {offset}"
+            );
+        }
+        true
+    }
+
+    fn narrow_exists(bins: u64, span: u64) -> bool {
+        (0..32).any(|shift| {
+            let m = ((1_u64 << shift) * bins).div_ceil(span);
+            m * (span - 1) <= u64::from(u32::MAX)
+                && (0..span).all(|offset| (offset * m) >> shift == offset * bins / span)
+        })
+    }
+
+    #[test]
+    fn small_spans_get_a_narrow_reciprocal_whenever_one_exists() {
+        for span in 1..=300 {
+            for bins in [1, 2, 3, 5, 7, 8, 10, 32, 100, 255, 256, 1_000, 4_096] {
+                assert_eq!(
+                    exact(bins, span),
+                    narrow_exists(bins, span),
+                    "{bins}/{span}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_offset_of_word_sized_spans_gets_its_bin() {
+        for span in [301, 1_000, 1_039, 2_001, 15_999, 16_000, 65_535, 65_536] {
+            for bins in [1, 3, 7, 8, 10, 32, 100, 255, 256, 1_000, 4_096] {
+                exact(bins, span);
+            }
+        }
+        for (bins, span) in [(32, 16_000), (32, 2_001), (8, 1_000)] {
+            assert!(exact(bins, span), "{bins}/{span}");
+        }
+    }
+
+    #[test]
+    fn spans_too_wide_for_a_u32_product_and_raw_reciprocal_arms_behave_cleanly() {
+        assert_eq!(narrow_reciprocal(8, 2_000_001), None);
+        assert_eq!(narrow_reciprocal(32, u64::from(u32::MAX)), None);
+        assert_eq!(narrow_reciprocal(32, 0), None);
+
+        assert_eq!(classify_raw_reciprocal::<0, 7, 4, i16>(5), None);
+        assert_eq!(
+            classify_raw_reciprocal::<0, 15_999, 32, i16>(4_100),
+            Some(8)
+        );
+        assert_eq!(
+            classify_raw_reciprocal::<0, 2_000_000, 8, i32>(1_000_000),
+            Some(3)
+        );
+        assert_eq!(
+            classify_raw_reciprocal::<0, 2_000_000, 2_000_002, i32>(1_000_000),
+            None
+        );
+    }
+}
+
+#[cfg(test)]
+mod precomputed_bounds_tests {
+    use const_fixed::types::extra::{U0, U4, U8, U16, U31};
+    use const_fixed::{FixedI8, FixedI16, FixedI32, FixedU8, FixedU16, FixedU32};
+
+    use super::const_bounds_tests::{oracle, samples};
+    use super::{HistogramBounds, HistogramClass, LinearBounds, PrecomputedBounds, classify};
+    use crate::Error;
+    use crate::sample::HistogramWord;
+
+    fn bounds<S: HistogramWord>(lower: i64, upper: i64) -> HistogramBounds<S> {
+        HistogramBounds::new(
+            S::try_from_i64(lower).expect("lower fits"),
+            S::try_from_i64(upper).expect("upper fits"),
+        )
+        .expect("ordered")
+    }
+
+    fn classify_precomputed<const BINS: usize, S: HistogramWord>(
+        precomputed: &PrecomputedBounds<BINS, S>,
+        sample: S,
+    ) -> HistogramClass {
+        crate::sealed::LinearBounds::classify::<BINS>(precomputed, sample)
+    }
+
+    fn check<const BINS: usize, S: HistogramWord>(lower: i64, upper: i64) {
+        let runtime = bounds::<S>(lower, upper);
+        let precomputed =
+            PrecomputedBounds::<BINS, S>::new(runtime).expect("more values than bins");
+        assert_eq!(precomputed.bounds(), runtime);
+        assert_eq!(LinearBounds::bounds(&precomputed), runtime);
+        for sample in samples::<BINS, S>(runtime) {
+            let bin = classify_precomputed(&precomputed, sample);
+            assert_eq!(
+                bin,
+                classify::<BINS, S>(runtime, sample),
+                "{lower}..={upper}, {BINS} bins"
+            );
+            assert_eq!(bin, oracle(lower, upper, BINS, sample.to_i64()));
+        }
+    }
+
+    #[test]
+    fn integer_precomputed_bounds_match_runtime_bounds_and_the_oracle() {
+        check::<1, i8>(-128, 127);
+        check::<7, i8>(-128, 127);
+        check::<255, i8>(-128, 127);
+        check::<2, i8>(5, 7);
+        check::<16, u8>(0, 255);
+        check::<16, u8>(0, 16);
+        check::<7, u8>(10, 200);
+        check::<32, i16>(-256, 255);
+        check::<32, i16>(0, 15_999);
+        check::<32, i16>(0, 32);
+        check::<1000, i16>(-32_768, 32_767);
+        check::<65_535, u16>(0, 65_535);
+        check::<1, u16>(0, 65_535);
+        check::<8, i32>(-1_000_000, 1_000_000);
+        check::<32, i32>(i32::MIN.into(), i32::MAX.into());
+        check::<32, u32>(0, 32);
+        check::<5, u32>(0, u32::MAX.into());
+        check::<1000, u32>(7, 1 << 31);
+        check::<{ u32::MAX as usize }, u32>(0, u32::MAX.into());
+    }
+
+    #[test]
+    fn every_8_bit_range_matches_the_oracle_for_every_sample() {
+        fn sweep<const BINS: usize, S: HistogramWord>() {
+            let (min, max) = (S::MIN.to_i64(), S::MAX.to_i64());
+            for lower in min..=max {
+                for upper in lower..=max {
+                    let runtime = bounds::<S>(lower, upper);
+                    let Ok(precomputed) = PrecomputedBounds::<BINS, S>::new(runtime) else {
+                        assert!(upper - lower < BINS as i64, "{lower}..={upper} refused");
+                        continue;
+                    };
+                    for value in min..=max {
+                        let sample = S::try_from_i64(value).expect("in the word");
+                        assert_eq!(
+                            classify_precomputed(&precomputed, sample),
+                            oracle(lower, upper, BINS, value),
+                            "{lower}..={upper}, {BINS} bins, {value}"
+                        );
+                    }
+                }
+            }
+        }
+        sweep::<1, i8>();
+        sweep::<3, u8>();
+        sweep::<16, i8>();
+        sweep::<127, u8>();
+    }
+
+    #[test]
+    fn fixed_point_precomputed_bounds_match_runtime_bounds_and_the_oracle() {
+        check::<8, FixedI16<U8>>(-4096, 4095);
+        check::<3, FixedI16<U8>>(-32_768, 32_767);
+        check::<16, FixedU8<U4>>(0, 255);
+        check::<9, FixedI8<U4>>(-100, 100);
+        check::<64, FixedU16<U16>>(3, 60_000);
+        check::<32, FixedI32<U16>>(-(1 << 20), (1 << 20) - 1);
+        check::<32, FixedU32<U31>>(0, u32::MAX.into());
+        check::<2, FixedI8<U0>>(-5, 5);
+    }
+
+    #[test]
+    fn as_many_bins_as_values_and_zero_bins_are_refused() {
+        assert_eq!(
+            PrecomputedBounds::<1, i8>::new(bounds(5, 5)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            PrecomputedBounds::<256, i8>::new(bounds(-128, 127)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            PrecomputedBounds::<16, u8>::new(bounds(0, 15)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            PrecomputedBounds::<300, i8>::new(bounds(-8, 7)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            PrecomputedBounds::<65_536, u16>::new(bounds(0, 65_535)),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            PrecomputedBounds::<0, i16>::new(bounds(0, 100)),
+            Err(Error::InvalidConfiguration)
+        );
+    }
+
+    #[test]
+    fn stable_const_constructors_match_generic_new_and_refuse_invalid_inputs() {
+        macro_rules! check_int {
+            ($bins:literal, $word:ty, $method:ident, $lower:expr, $upper:expr) => {{
+                const BUILT: Result<PrecomputedBounds<$bins, $word>, Error> =
+                    match HistogramBounds::<$word>::$method($lower, $upper) {
+                        Ok(bounds) => PrecomputedBounds::$method(bounds),
+                        Err(error) => Err(error),
+                    };
+                let runtime = bounds::<$word>($lower.into(), $upper.into());
+                assert_eq!(BUILT, PrecomputedBounds::<$bins, $word>::$method(runtime));
+                assert_eq!(BUILT, PrecomputedBounds::<$bins, $word>::new(runtime));
+                assert!(BUILT.is_ok());
+                assert_eq!(
+                    PrecomputedBounds::<0, $word>::$method(runtime),
+                    Err(Error::InvalidConfiguration)
+                );
+                let single = bounds::<$word>(1, 1);
+                assert_eq!(
+                    PrecomputedBounds::<1, $word>::$method(single),
+                    Err(Error::InvalidConfiguration)
+                );
+            }};
+        }
+        check_int!(32, i8, from_i8, -100_i8, 100_i8);
+        check_int!(32, i16, from_i16, 0_i16, 15_999_i16);
+        check_int!(32, i32, from_i32, -1_000_000_i32, 1_000_000_i32);
+        check_int!(7, u8, from_u8, 0_u8, 255_u8);
+        check_int!(1000, u16, from_u16, 0_u16, 65_535_u16);
+        check_int!(1000, u32, from_u32, 0_u32, u32::MAX);
+
+        macro_rules! check_fixed {
+            ($bins:literal, $word:ty, $method:ident, $lower:expr, $upper:expr) => {{
+                let runtime = bounds::<$word>($lower, $upper);
+                assert_eq!(
+                    PrecomputedBounds::<$bins, $word>::$method(runtime),
+                    PrecomputedBounds::<$bins, $word>::new(runtime)
+                );
+                assert!(PrecomputedBounds::<$bins, $word>::$method(runtime).is_ok());
+                assert_eq!(
+                    PrecomputedBounds::<0, $word>::$method(runtime),
+                    Err(Error::InvalidConfiguration)
+                );
+                let single = bounds::<$word>(1, 1);
+                assert_eq!(
+                    PrecomputedBounds::<1, $word>::$method(single),
+                    Err(Error::InvalidConfiguration)
+                );
+            }};
+        }
+        check_fixed!(2, FixedI8<U0>, from_fixed_i8, -5, 5);
+        check_fixed!(8, FixedI16<U8>, from_fixed_i16, -4096, 4095);
+        check_fixed!(32, FixedI32<U16>, from_fixed_i32, -(1 << 20), (1 << 20) - 1);
+        check_fixed!(16, FixedU8<U4>, from_fixed_u8, 0, 255);
+        check_fixed!(64, FixedU16<U16>, from_fixed_u16, 3, 60_000);
+        check_fixed!(32, FixedU32<U16>, from_fixed_u32, 0, u32::MAX.into());
+    }
+
+    #[test]
+    fn reciprocal_matches_u128_ceiling() {
+        let precomputed = PrecomputedBounds::<32, i16>::new(bounds(0, 15_999)).expect("valid");
+        assert_eq!(
+            precomputed.reciprocal,
+            (32_u64 << 32).div_ceil(16_000) as u32
+        );
+        let wide = PrecomputedBounds::<32, i32>::new(bounds(i32::MIN.into(), i32::MAX.into()))
+            .expect("valid");
+        assert_eq!(wide.reciprocal, (32_u128 << 64).div_ceil(1 << 32) as u64);
+        let largest =
+            PrecomputedBounds::<{ u32::MAX as usize }, u32>::new(bounds(0, u32::MAX.into()))
+                .expect("valid");
+        assert_eq!(largest.reciprocal, u64::MAX - u64::from(u32::MAX));
+        let narrow = PrecomputedBounds::<255, u8>::new(bounds(0, 255)).expect("valid");
+        assert_eq!(narrow.reciprocal, (255_u32 << 16).div_ceil(256) as u16);
+
+        let check = |bins: u64, span: u64| {
+            let expected = (bins > 0 && bins < span)
+                .then(|| (u128::from(bins) << 64).div_ceil(u128::from(span)) as u64);
+            let span = core::num::NonZeroU64::new(span).expect("nonzero");
+            assert_eq!(super::reciprocal(bins, span, 64), expected, "{bins}/{span}");
+        };
+        for w in [16_u32, 32] {
+            for span in 1..=(1_u64 << (w / 2)) {
+                for bins in [1, 2, 3, 5, 10, 32, 255, span.max(2) - 1] {
+                    let expected = (bins < span)
+                        .then(|| (u128::from(bins) << w).div_ceil(u128::from(span)) as u64);
+                    let nonzero = core::num::NonZeroU64::new(span).expect("nonzero");
+                    assert_eq!(
+                        super::reciprocal(bins, nonzero, w),
+                        expected,
+                        "{bins}/{span}/{w}"
+                    );
+                }
+            }
+        }
+        for span in 1..=2_000 {
+            for bins in [1, 2, 3, 5, 7, 10, 32, 255, 1_000, 1_999] {
+                check(bins, span);
+            }
+        }
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for _ in 0..100_000 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let span = (state >> 31) % (1 << 32) + 1;
+            let bins = (state >> 7) % span.min(1 << 32);
+            check(bins.max(1), span);
+        }
+        for span in [(1 << 32) - 1, 1 << 32, (1 << 31) + 1] {
+            for bins in [1, 2, 10, 32, u64::from(u32::MAX) - 1] {
+                check(bins, span);
+            }
+        }
+        check(10, 185);
     }
 }
