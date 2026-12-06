@@ -2,7 +2,7 @@
 #![cfg_attr(feature = "nightly", feature(const_trait_impl))]
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
-//! Bounded time-series statistics and feature extraction for embedded systems.
+//! Bounded time-series statistics and feature extraction, suitable for embedded systems.
 //!
 //! # Online extrema
 //!
