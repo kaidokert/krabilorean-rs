@@ -21,11 +21,12 @@ use crate::policy::{Accumulator, Arithmetic, CounterWord, OverflowPolicy};
 use crate::sample::MomentWord;
 use crate::{Error, Quality};
 
-/// Maximum `samples` count (`2^14`) of [`HigherMoments`]; exceeding it returns [`Error::CapacityExceeded`].
+/// Maximum accepted sample count (`2^14`) of [`HigherMoments`]; exceeding it returns [`Error::CapacityExceeded`].
 pub const MAX_PROVEN_HIGHER_MOMENT_SAMPLES: u32 = 16_384;
 
 const SAMPLE_BITS: u32 = 14;
 const _: () = assert!(MAX_PROVEN_HIGHER_MOMENT_SAMPLES == 1 << SAMPLE_BITS);
+const _: () = assert!(MAX_PROVEN_HIGHER_MOMENT_SAMPLES <= u16::MAX as u32);
 
 /// Magnitude bit bound (`14 + power * bits`, for `bits >= 1`, `power >= 1`) on `<= 2^14` `power`-th powers.
 #[inline]
@@ -286,6 +287,7 @@ const _: () = assert!(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HigherMoments<O, C, S: HigherMomentWord> {
     samples: C,
+    accepted: u16,
     sum: i64,
     sum_of_squares: S::SquareSum,
     sum_of_cubes: S::CubeSum,
@@ -297,6 +299,7 @@ pub struct HigherMoments<O, C, S: HigherMomentWord> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct HigherMomentsDelta<C, S: HigherMomentWord> {
     samples: C,
+    accepted: u16,
     sum: i64,
     sum_of_squares: S::SquareSum,
     sum_of_cubes: S::CubeSum,
@@ -310,6 +313,7 @@ impl<O, C: CounterWord, S: HigherMomentWord> HigherMoments<O, C, S> {
         const { assert!(S::BITS <= 32) };
         Self {
             samples: C::ZERO,
+            accepted: 0,
             sum: 0,
             sum_of_squares: <S as MomentWord>::ZERO_SQUARE_SUM,
             sum_of_cubes: S::ZERO_CUBE_SUM,
@@ -322,6 +326,7 @@ impl<O, C: CounterWord, S: HigherMomentWord> HigherMoments<O, C, S> {
     /// Clears all cumulative state.
     pub const fn reset(&mut self) {
         self.samples = C::ZERO;
+        self.accepted = 0;
         self.sum = 0;
         self.sum_of_squares = <S as MomentWord>::ZERO_SQUARE_SUM;
         self.sum_of_cubes = S::ZERO_CUBE_SUM;
@@ -338,7 +343,7 @@ impl<O, C: CounterWord, S: HigherMomentWord> Default for HigherMoments<O, C, S> 
 
 c0nst::c0nst! {
     impl<O: OverflowPolicy, C: CounterWord, S: HigherMomentWord> HigherMoments<O, C, S> {
-        /// Accepts one sample transactionally; returns [`Error::CapacityExceeded`] past `2^14` `samples` even when saturating.
+        /// Accepts one sample transactionally; returns [`Error::CapacityExceeded`] past `2^14` accepted samples even when saturating.
         #[allow(clippy::question_mark)]
         pub c0nst fn update(&mut self, sample: S) -> Result<(), Error>
         where
@@ -357,7 +362,7 @@ c0nst::c0nst! {
             Ok(())
         }
 
-        /// Appends a newer summary transactionally; returns [`Error::CapacityExceeded`] past `2^14` `samples` even when saturating.
+        /// Appends a newer summary transactionally; returns [`Error::CapacityExceeded`] past `2^14` accepted samples even when saturating.
         #[allow(clippy::question_mark)]
         pub c0nst fn merge(&mut self, newer: &Self) -> Result<(), Error>
         where
@@ -391,7 +396,7 @@ c0nst::c0nst! {
             } else {
                 crate::sealed::FourthPowerSum::coefficients(
                     self.sum_of_fourth_powers,
-                    C::nonzero_get(samples).to_u64() as u32,
+                    self.accepted as u32,
                     self.sum,
                     self.sum_of_squares,
                     self.sum_of_cubes,
@@ -420,7 +425,7 @@ c0nst::c0nst! {
             S::CubeSum: [c0nst] crate::sealed::CubeSum,
             S::FourthPowerSum: [c0nst] crate::sealed::FourthPowerSum<S::SquareSum, S::CubeSum>,
         {
-            if self.samples.to_u64() >= MAX_PROVEN_HIGHER_MOMENT_SAMPLES as u64 {
+            if self.accepted as u32 >= MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
                 return Err(Error::CapacityExceeded);
             }
             let samples = match C::add::<O>(self.samples, C::ONE) {
@@ -460,6 +465,7 @@ c0nst::c0nst! {
                 || fourth.saturated;
             Ok(HigherMomentsDelta {
                 samples: samples.value,
+                accepted: self.accepted + 1,
                 sum: sum.value,
                 sum_of_squares: squares.value,
                 sum_of_cubes: cubes.value,
@@ -470,6 +476,7 @@ c0nst::c0nst! {
 
         pub(crate) const fn commit(&mut self, delta: HigherMomentsDelta<C, S>) {
             self.samples = delta.samples;
+            self.accepted = delta.accepted;
             self.sum = delta.sum;
             self.sum_of_squares = delta.sum_of_squares;
             self.sum_of_cubes = delta.sum_of_cubes;
@@ -488,13 +495,14 @@ c0nst::c0nst! {
             S::CubeSum: [c0nst] crate::sealed::CubeSum,
             S::FourthPowerSum: [c0nst] crate::sealed::FourthPowerSum<S::SquareSum, S::CubeSum>,
         {
+            let accepted = (self.accepted as u32).saturating_add(newer.accepted as u32);
+            if accepted > MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
+                return Err(Error::CapacityExceeded);
+            }
             let samples = match C::add::<O>(self.samples, newer.samples) {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
             };
-            if samples.value.to_u64() > MAX_PROVEN_HIGHER_MOMENT_SAMPLES as u64 {
-                return Err(Error::CapacityExceeded);
-            }
             let sum = match O::add_i64(self.sum, newer.sum) {
                 Ok(sum) => sum,
                 Err(error) => return Err(error),
@@ -529,6 +537,7 @@ c0nst::c0nst! {
                 || fourth.saturated;
             Ok(HigherMomentsDelta {
                 samples: samples.value,
+                accepted: accepted as u16,
                 sum: sum.value,
                 sum_of_squares: squares.value,
                 sum_of_cubes: cubes.value,
@@ -1512,22 +1521,41 @@ mod tests {
         assert_eq!(sat_snap.skewness_q16, None);
         assert_eq!(sat_snap.excess_kurtosis_q16, None);
         assert_eq!(sat_snap.quality, Quality::ApproximateSaturated);
-        let mut fresh_sat = HigherMoments::<Saturating, u8, i16>::new();
-        fresh_sat.update(1).unwrap();
         saturating_u8.update(2).unwrap();
-        fresh_sat.merge(&saturating_u8).unwrap();
+
+        let mut capped_u8 = HigherMoments::<Saturating, u8, i16>::new();
+        for _ in 0..MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
+            capped_u8.update(1).unwrap();
+        }
+        let capped_before = capped_u8;
+        assert_eq!(capped_u8.snapshot().unwrap().samples.get(), u8::MAX);
         assert_eq!(
-            fresh_sat.snapshot().unwrap().quality,
-            Quality::ApproximateSaturated
+            capped_u8.snapshot().unwrap().sum,
+            i64::from(MAX_PROVEN_HIGHER_MOMENT_SAMPLES)
         );
-        let mut left_sat = saturating_u8;
-        let mut right_clean = HigherMoments::<Saturating, u8, i16>::new();
-        right_clean.update(2).unwrap();
-        left_sat.merge(&right_clean).unwrap();
-        assert_eq!(
-            left_sat.snapshot().unwrap().quality,
-            Quality::ApproximateSaturated
-        );
+        assert_eq!(capped_u8.update(1), Err(Error::CapacityExceeded));
+        assert_eq!(capped_u8, capped_before);
+        let mut one_sat_u8 = HigherMoments::<Saturating, u8, i16>::new();
+        one_sat_u8.update(1).unwrap();
+        assert_eq!(capped_u8.merge(&one_sat_u8), Err(Error::CapacityExceeded));
+        assert_eq!(capped_u8, capped_before);
+        let mut half_a = HigherMoments::<Saturating, u8, i16>::new();
+        let mut half_b = HigherMoments::<Saturating, u8, i16>::new();
+        for _ in 0..(MAX_PROVEN_HIGHER_MOMENT_SAMPLES / 2 + 1) {
+            half_a.update(1).unwrap();
+            half_b.update(1).unwrap();
+        }
+        let half_before = half_a;
+        assert_eq!(half_a.merge(&half_b), Err(Error::CapacityExceeded));
+        assert_eq!(half_a, half_before);
+        capped_u8.reset();
+        assert_eq!(capped_u8, HigherMoments::new());
+        capped_u8.update(4).unwrap();
+        assert_eq!(capped_u8, {
+            let mut fresh = HigherMoments::<Saturating, u8, i16>::new();
+            fresh.update(4).unwrap();
+            fresh
+        });
 
         fn run_counter<C: CounterWord>() -> (u64, Option<i32>, Option<i32>) {
             let mut m = HigherMoments::<Checked, C, i16>::new();
@@ -1548,6 +1576,7 @@ mod tests {
 
         let base_narrow = HigherMoments::<Checked, u32, i16> {
             samples: 4,
+            accepted: 4,
             sum: 0,
             sum_of_squares: 0,
             sum_of_cubes: 0,
@@ -1584,6 +1613,7 @@ mod tests {
 
         let base_wide = HigherMoments::<Checked, u32, i32> {
             samples: 4,
+            accepted: 4,
             sum: 0,
             sum_of_squares: 0,
             sum_of_cubes: I256::ZERO,
@@ -1616,6 +1646,7 @@ mod tests {
 
         let base_sat = HigherMoments::<Saturating, u32, i16> {
             samples: 4,
+            accepted: 4,
             sum: 0,
             sum_of_squares: 0,
             sum_of_cubes: 0,
@@ -1651,6 +1682,25 @@ mod tests {
             assert_eq!(m.snapshot().unwrap().quality, Quality::ApproximateSaturated);
         }
 
+        let prior_saturated = HigherMoments::<Saturating, u32, i16> {
+            quality: Quality::Saturated,
+            ..base_sat
+        };
+        let mut left_prop = prior_saturated;
+        left_prop.merge(&rhs_sat).unwrap();
+        assert_eq!(left_prop.snapshot().unwrap().samples.get(), 5);
+        assert_eq!(
+            left_prop.snapshot().unwrap().quality,
+            Quality::ApproximateSaturated
+        );
+        let mut right_prop = rhs_sat;
+        right_prop.merge(&prior_saturated).unwrap();
+        assert_eq!(right_prop.snapshot().unwrap().samples.get(), 5);
+        assert_eq!(
+            right_prop.snapshot().unwrap().quality,
+            Quality::ApproximateSaturated
+        );
+
         let mut slot = HigherMoments::<Checked, u32, i16>::new();
         let d = <HigherMoments<Checked, u32, i16> as Slot<i16>>::prepare(&slot, 5).unwrap();
         <HigherMoments<Checked, u32, i16> as Slot<i16>>::commit(&mut slot, d);
@@ -1658,15 +1708,21 @@ mod tests {
             <HigherMoments<Checked, u32, i16> as MergeSlot<i16>>::prepare_merge(&slot, &rhs_narrow)
                 .unwrap();
         <HigherMoments<Checked, u32, i16> as MergeSlot<i16>>::commit_merge(&mut slot, md);
-        assert_eq!(
-            <HigherMoments<Checked, u32, i16> as Slot<i16>>::snapshot(&slot)
-                .unwrap()
-                .samples
-                .get(),
-            2
-        );
+        let slot_snap = <HigherMoments<Checked, u32, i16> as Slot<i16>>::snapshot(&slot).unwrap();
+        assert_eq!(slot_snap.samples.get(), 2);
+        assert_eq!(slot_snap.sum, 7);
+        assert_eq!(slot_snap.sum_of_squares, 29);
+        assert_eq!(slot_snap.sum_of_cubes, 133);
+        assert_eq!(slot_snap.sum_of_fourth_powers, 641);
         <HigherMoments<Checked, u32, i16> as Slot<i16>>::reset(&mut slot);
+        assert_eq!(slot, HigherMoments::new());
         assert_eq!(slot.snapshot(), None);
+        slot.update(3).unwrap();
+        assert_eq!(slot.snapshot(), {
+            let mut fresh = HigherMoments::<Checked, u32, i16>::new();
+            fresh.update(3).unwrap();
+            fresh.snapshot()
+        });
 
         use core::mem::size_of;
         assert_eq!(
