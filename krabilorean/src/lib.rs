@@ -213,6 +213,42 @@ mod sealed {
         pub c0nst trait ShapeSlot {}
 
         pub c0nst trait ShapeWord: [c0nst] WindowWord {}
+
+        pub c0nst trait HigherMomentWord: [c0nst] MomentWord {}
+
+        pub c0nst trait CubeSum: Copy {
+            fn add_cube<O: [c0nst] crate::policy::OverflowPolicy>(
+                self,
+                cube: i128,
+            ) -> Result<crate::policy::Arithmetic<Self>, crate::Error>;
+
+            fn add_sum<O: [c0nst] crate::policy::OverflowPolicy>(
+                self,
+                other: Self,
+            ) -> Result<crate::policy::Arithmetic<Self>, crate::Error>;
+        }
+
+        pub c0nst trait FourthPowerSum<SquareSum, CubeSum>: Copy {
+            fn square_sum(square: u64) -> SquareSum;
+
+            fn add_power<O: [c0nst] crate::policy::OverflowPolicy>(
+                self,
+                fourth: u128,
+            ) -> Result<crate::policy::Arithmetic<Self>, crate::Error>;
+
+            fn add_sum<O: [c0nst] crate::policy::OverflowPolicy>(
+                self,
+                other: Self,
+            ) -> Result<crate::policy::Arithmetic<Self>, crate::Error>;
+
+            fn coefficients(
+                self,
+                samples: u32,
+                sum: i64,
+                sum_of_squares: SquareSum,
+                sum_of_cubes: CubeSum,
+            ) -> (Option<i32>, Option<i32>);
+        }
     }
 }
 
@@ -463,6 +499,13 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::policy::Checked;
     //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(2, 256).unwrap());
     //! let _ = CaptureTrigger::<4, 2, 4, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::online::HigherMoments;
+    //! use krabilorean::policy::Checked;
+    //! let _ = HigherMoments::<Checked, u32, Finite<f32>>::new();
     //! ```
 }
 

@@ -6,6 +6,11 @@ use const_num_traits::{BitIndex, BitIndexOps, Positive};
 
 use crate::Error;
 
+mod wide;
+
+pub(crate) use wide::bounded_quotient;
+pub use wide::{I256, U256};
+
 /// Exact signed `numerator / denominator` ratio.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SignedRatio<N = i64> {
