@@ -112,7 +112,7 @@ pub struct Requirements {
     pub sample_reads: usize,
     /// Adjacent sample differences evaluated across selected slots.
     pub successive_differences: usize,
-    /// Sample-to-bin classifications across selected slots.
+    /// Per-histogram sample-to-bin assignments across selected slots (`2 * samples` for [`DataRangeModes`]).
     pub histogram_classifications: usize,
     /// Persistent profile configuration size in bytes.
     pub profile_bytes: usize,

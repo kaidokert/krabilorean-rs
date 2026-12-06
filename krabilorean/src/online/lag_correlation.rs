@@ -17,17 +17,18 @@ pub struct LagCorrelationSnapshot<C, S: SignedWord> {
     pub lag: NonZeroUsize,
     /// Ordered pairs contributing to this lag.
     pub pairs: C,
-    /// Sum of older values.
+    /// Sum of older values (`2^-S::FRACTIONAL_BITS` sample units).
     pub older_sum: S::Sum,
-    /// Sum of newer values.
+    /// Sum of newer values (`2^-S::FRACTIONAL_BITS` sample units).
     pub newer_sum: S::Sum,
-    /// Sum of squared older values.
+    /// Sum of squared older values (`2^(-2 * S::FRACTIONAL_BITS)` squared sample units).
     pub older_sum_of_squares: S::SquareSum,
-    /// Sum of squared newer values.
+    /// Sum of squared newer values (`2^(-2 * S::FRACTIONAL_BITS)` squared sample units).
     pub newer_sum_of_squares: S::SquareSum,
-    /// Sum of `older * newer` products.
+    /// Sum of `older * newer` products (`2^(-2 * S::FRACTIONAL_BITS)` squared sample units).
     pub product_sum: S::ProductSum,
-    /// Mean-centered signed-Q30 Pearson correlation, or `None` if `pairs == 0`, zero-variation, or saturated.
+    /// Scale-invariant, mean-centered signed-Q30 Pearson correlation using a ceiling-Q16
+    /// square-root denominator, or `None` if `pairs == 0`, zero-variation, or saturated.
     pub correlation_q30: Option<i32>,
     /// Arithmetic and normalization quality.
     pub quality: Quality,
@@ -146,10 +147,9 @@ const fn concatenated_suffix<const L: usize, S: SignedWord>(
     if let (Some((dst_left, dst_rest)), Some((left_valid, _))) = (
         result.split_at_mut_checked(from_left),
         left_suffix.split_at_checked(left_len),
-    ) {
-        if let Some((_, src_left)) = left_valid.split_at_checked(left_len - from_left) {
-            copy_slice(dst_left, src_left);
-        }
+    ) && let Some((_, src_left)) = left_valid.split_at_checked(left_len - from_left)
+    {
+        copy_slice(dst_left, src_left);
         if let Some((right_valid, _)) = right_suffix.split_at_checked(right_len)
             && let Some((_, src_right)) = right_valid.split_at_checked(right_len - from_right)
         {
@@ -1002,7 +1002,7 @@ mod tests {
         let win_imp = profile
             .evaluate(&FunctionView::new(32, |i| impulse.get(i).copied()), &mut ws)
             .unwrap();
-        assert!(win_imp.autocorrelation.values_q30.is_ok());
+        assert_eq!(win_imp.autocorrelation.values_q30, Ok(&[-1_082_401][..]));
 
         let const_win = profile
             .evaluate(&FunctionView::new(16, |_| Some(5_i16)), &mut ws)

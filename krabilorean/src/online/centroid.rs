@@ -120,7 +120,8 @@ c0nst::c0nst! {
             Ok(best)
         }
 
-        /// Centroid containing the nearest-rank `quantile`, or [`Error::Overflow`] when saturated.
+        /// Centroid covering zero-based [`Quantile::rank`] (`floor(q * (samples - 1))`), or
+        /// [`Error::Overflow`] when saturated.
         pub c0nst fn quantile(&self, quantile: Quantile) -> Result<Option<Centroid<C>>, Error>
         where
             C: [c0nst] CounterWord,
@@ -156,7 +157,21 @@ c0nst::c0nst! {
     }
 }
 
-/// Bounded closest-pair Q16 centroid histogram with exact extrema.
+/// Bounded closest-pair Q16 centroid histogram with exact extrema (`O(CAPACITY)` update, `O(CAPACITY^2)` merge).
+///
+/// ```
+/// use krabilorean::online::CentroidHistogram;
+/// use krabilorean::policy::Checked;
+///
+/// let mut h = CentroidHistogram::<3, Checked, u32, i16>::new()?;
+/// for sample in [0_i16, 2, 10, 1] {
+///     h.update(sample)?;
+/// }
+/// let snap = h.snapshot();
+/// assert_eq!((snap.minimum, snap.maximum), (Some(0), Some(10)));
+/// assert_eq!(snap.mode()?.map(|m| (m.center_q16, m.count.get())), Some((1 << 16, 3)));
+/// # Ok::<(), krabilorean::Error>(())
+/// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CentroidHistogram<const CAPACITY: usize, O, C, S> {
     centers_q16: [i64; CAPACITY],
@@ -341,14 +356,28 @@ c0nst::c0nst! {
                 self.compressed = true;
             }
             let mut insertion = 0_usize;
-            if let Some((active, _)) = self.centers_q16.split_at_checked(self.occupied) {
-                let mut rest = active;
-                while let [existing, tail @ ..] = rest {
+            if let (Some((active_centers, _)), Some((active_counts, _))) = (
+                self.centers_q16.split_at_checked(self.occupied),
+                self.counts.split_at_mut_checked(self.occupied),
+            ) {
+                let mut c_rest = active_centers;
+                let mut n_rest = active_counts;
+                while let ([existing, c_tail @ ..], [slot_count, n_tail @ ..]) = (c_rest, n_rest) {
                     if *existing >= center_q16 {
+                        if *existing == center_q16 {
+                            let combined = match C::add::<O>(*slot_count, count) {
+                                Ok(value) => value,
+                                Err(error) => return Err(error),
+                            };
+                            *slot_count = combined.value;
+                            self.samples = samples.value;
+                            return Ok(saturated || combined.saturated);
+                        }
                         break;
                     }
                     insertion += 1;
-                    rest = tail;
+                    c_rest = c_tail;
+                    n_rest = n_tail;
                 }
             }
             let new_occupied = self.occupied + 1;
@@ -644,6 +673,10 @@ mod tests {
                 self.centers[index] = (divide_nearest_away(weighted, i128::from(total)), total);
                 self.centers.remove(index + 1);
                 self.compressed = true;
+                if let Some(existing) = self.centers.iter_mut().find(|(c, _)| *c == center) {
+                    existing.1 += count;
+                    return;
+                }
             }
             let at = self
                 .centers
@@ -688,6 +721,7 @@ mod tests {
             })
             .collect();
         assert_eq!(found, model.centers);
+        assert!(found.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!(snapshot.centroid(snapshot.occupied), Ok(None));
         assert_eq!(snapshot.minimum.map(raw), model.minimum);
         assert_eq!(snapshot.maximum.map(raw), model.maximum);
@@ -849,6 +883,60 @@ mod tests {
         let before_comp = comp_overflow;
         assert_eq!(comp_overflow.update(20), Err(Error::Overflow));
         assert_eq!(comp_overflow, before_comp);
+
+        // Closest pair `(0, 2)` compresses to midpoint `1`, colliding with incoming `1` so it coalesces in place.
+        let mut coalesced = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        for sample in [0_i16, 2, 10, 10, 10] {
+            coalesced.update(sample).expect("seed");
+        }
+        let mut via_merge = coalesced;
+        coalesced.update(1).expect("coalesce after compress");
+        let mut rhs = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        rhs.update(1).expect("rhs");
+        via_merge.merge(&rhs).expect("coalesce in merge");
+        assert_eq!(coalesced, via_merge);
+        let coal_snap = coalesced.snapshot();
+        assert_eq!(coal_snap.occupied, 2);
+        assert_eq!(
+            (
+                coal_snap.centroid(0).unwrap(),
+                coal_snap.centroid(1).unwrap()
+            ),
+            (
+                Some(Centroid {
+                    center_q16: 1 << 16,
+                    count: NonZeroU32::new(3).unwrap(),
+                }),
+                Some(Centroid {
+                    center_q16: 10 << 16,
+                    count: NonZeroU32::new(3).unwrap(),
+                }),
+            )
+        );
+        assert_eq!(
+            coal_snap.mode(),
+            Ok(Some(Centroid {
+                center_q16: 1 << 16,
+                count: NonZeroU32::new(3).unwrap(),
+            }))
+        );
+        let mut coal_model = CentroidModel::new(3);
+        for s in [0, 2, 10, 10, 10, 1] {
+            coal_model.update(s);
+        }
+        assert_centroids(&coalesced, &coal_model);
+
+        let mut coal_overflow = CentroidHistogram::<3, Checked, u8, i16>::new().expect("valid");
+        coal_overflow.centers_q16 = [0, 2 << 16, 10 << 16];
+        coal_overflow.counts = [127, 127, 1];
+        coal_overflow.occupied = 3;
+        coal_overflow.samples = 10;
+        let mut two_ones = CentroidHistogram::<3, Checked, u8, i16>::new().expect("valid");
+        two_ones.update(1).expect("first");
+        two_ones.update(1).expect("second");
+        let before_coal = coal_overflow;
+        assert_eq!(coal_overflow.merge(&two_ones), Err(Error::Overflow));
+        assert_eq!(coal_overflow, before_coal);
 
         let mut saturating = CentroidHistogram::<3, Saturating, u8, i16>::new().expect("valid");
         for (sample, repeats) in [(100_i16, 150), (101, 150), (110, 1), (200, 1)] {
