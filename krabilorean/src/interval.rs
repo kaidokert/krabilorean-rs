@@ -216,8 +216,9 @@ c0nst::c0nst! {
                     self.oldest,
                 )
             };
+            // `swap` avoids the `memmove` call emitted for `*slot = self.active`.
             if let Some((_, [slot, ..])) = self.completed.split_at_mut_checked(target) {
-                *slot = self.active;
+                core::mem::swap(slot, &mut self.active);
             }
             self.active.reset();
             self.active_samples = C::ZERO;

@@ -68,7 +68,7 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
-            len: usize,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
@@ -92,7 +92,7 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             _samples: &V,
-            _len: usize,
+            _expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
@@ -234,16 +234,21 @@ const fn lowest_mode_u8(counts: &[u16]) -> HistogramMode<u16, u8> {
     }
 }
 
+#[inline(always)]
 const fn increment_slot(counts: &mut [u16], index: usize) -> Result<(), Error> {
-    let Some((_, [count, ..])) = counts.split_at_mut_checked(index) else {
-        return Err(Error::InvalidConfiguration);
-    };
-    match count.checked_add(1) {
-        Some(next) => {
-            *count = next;
-            Ok(())
+    // `split_at_mut_checked` tests `<=`; guarding `<` folds it and `[count, ..]` into one check.
+    if index < counts.len()
+        && let Some((_, [count, ..])) = counts.split_at_mut_checked(index)
+    {
+        match count.checked_add(1) {
+            Some(next) => {
+                *count = next;
+                Ok(())
+            }
+            None => Err(Error::Overflow),
         }
-        None => Err(Error::Overflow),
+    } else {
+        Err(Error::InvalidConfiguration)
     }
 }
 
@@ -262,13 +267,13 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
-            len: usize,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_run_lengths(samples, len)
+            eval_run_lengths(samples, expected_len)
         }
     }
 
@@ -281,13 +286,13 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
-            len: usize,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_difference_threshold(samples, len, self.threshold)
+            eval_difference_threshold(samples, expected_len, self.threshold)
         }
     }
 
@@ -300,13 +305,13 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
-            len: usize,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_time_reversal(samples, len)
+            eval_time_reversal(samples, expected_len)
         }
     }
 
@@ -319,21 +324,38 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
-            len: usize,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_data_range_modes(samples, len)
+            eval_data_range_modes(samples, expected_len)
         }
+    }
+
+    #[inline(always)]
+    c0nst fn checked_view_len<S, V: [c0nst] SampleView<S> + ?Sized>(
+        samples: &V,
+        expected_len: usize,
+    ) -> Result<usize, Error> {
+        // Re-read `samples.len()` per slot so outlined loops elide slice bounds checks.
+        let len = samples.len();
+        if len != expected_len {
+            return Err(Error::ViewContractViolation);
+        }
+        Ok(len)
     }
 
     #[inline(always)]
     c0nst fn eval_run_lengths<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
-        len: usize,
+        expected_len: usize,
     ) -> Result<RunLengthsSnapshot, Error> {
+        let len = match checked_view_len(samples, expected_len) {
+            Ok(len) => len,
+            Err(error) => return Err(error),
+        };
         let count = len as i64;
         let mut sum = 0_i64;
         let mut index = 0_usize;
@@ -386,9 +408,13 @@ c0nst::c0nst! {
     #[inline(always)]
     c0nst fn eval_difference_threshold<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
-        len: usize,
+        expected_len: usize,
         threshold: u32,
     ) -> Result<DifferenceThresholdSnapshot, Error> {
+        let len = match checked_view_len(samples, expected_len) {
+            Ok(len) => len,
+            Err(error) => return Err(error),
+        };
         let mut previous: Option<S> = None;
         let mut differences = 0_u32;
         let mut exceeding = 0_u32;
@@ -426,11 +452,15 @@ c0nst::c0nst! {
     #[inline(always)]
     c0nst fn eval_time_reversal<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
-        len: usize,
+        expected_len: usize,
     ) -> Result<TimeReversalSnapshot<ShapeCubeSum<S>>, Error>
     where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
     {
+        let len = match checked_view_len(samples, expected_len) {
+            Ok(len) => len,
+            Err(error) => return Err(error),
+        };
         let mut previous: Option<S> = None;
         let mut differences = 0_u32;
         let mut sum_cubed_differences = <S::Centered as WindowLane>::ZERO_WIDE;
@@ -532,8 +562,12 @@ c0nst::c0nst! {
     #[allow(clippy::question_mark)]
     c0nst fn eval_data_range_modes<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
-        len: usize,
+        expected_len: usize,
     ) -> Result<DataRangeModesSnapshot<S>, Error> {
+        let len = match checked_view_len(samples, expected_len) {
+            Ok(len) => len,
+            Err(error) => return Err(error),
+        };
         let Some(first) = samples.sample(0) else {
             return Err(Error::ViewContractViolation);
         };
@@ -1204,6 +1238,57 @@ mod tests {
             modes_only.evaluate(&broken_mid),
             Err(Error::ViewContractViolation)
         );
+
+        struct MutatingLenView {
+            calls: Cell<usize>,
+            second_len: usize,
+        }
+        impl SampleView<i16> for MutatingLenView {
+            fn len(&self) -> usize {
+                let c = self.calls.get();
+                self.calls.set(c + 1);
+                if c == 0 { 2 } else { self.second_len }
+            }
+            fn sample(&self, _index: usize) -> Option<i16> {
+                Some(1)
+            }
+        }
+        for bad_len in [0_usize, 3, 9, MAX_PROVEN_SHAPE_SAMPLES + 1] {
+            let view = || MutatingLenView {
+                calls: Cell::new(0),
+                second_len: bad_len,
+            };
+            assert_eq!(view().sample(0), Some(1));
+            assert_eq!(
+                ShapeBuilder::<8, i16>::new()
+                    .run_lengths()
+                    .build()
+                    .unwrap()
+                    .evaluate(&view()),
+                Err(Error::ViewContractViolation)
+            );
+            assert_eq!(
+                ShapeBuilder::<8, i16>::new()
+                    .difference_threshold(4)
+                    .unwrap()
+                    .build()
+                    .unwrap()
+                    .evaluate(&view()),
+                Err(Error::ViewContractViolation)
+            );
+            assert_eq!(
+                ShapeBuilder::<8, i16>::new()
+                    .time_reversal_asymmetry()
+                    .build()
+                    .unwrap()
+                    .evaluate(&view()),
+                Err(Error::ViewContractViolation)
+            );
+            assert_eq!(
+                modes_only.evaluate(&view()),
+                Err(Error::ViewContractViolation)
+            );
+        }
 
         // Pass-2 failures on `run_lengths` and `data_range_modes` (both `<= 10` span and `> 10` span).
         let calls = Cell::new(0_usize);

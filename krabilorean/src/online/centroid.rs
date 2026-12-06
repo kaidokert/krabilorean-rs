@@ -172,7 +172,7 @@ c0nst::c0nst! {
 /// assert_eq!(snap.mode()?.map(|m| (m.center_q16, m.count.get())), Some((1 << 16, 3)));
 /// # Ok::<(), krabilorean::Error>(())
 /// ```
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub struct CentroidHistogram<const CAPACITY: usize, O, C, S> {
     centers_q16: [i64; CAPACITY],
     counts: [C; CAPACITY],
@@ -183,6 +183,24 @@ pub struct CentroidHistogram<const CAPACITY: usize, O, C, S> {
     compressed: bool,
     quality: Quality,
     policy: PhantomData<fn() -> O>,
+}
+
+impl<const CAPACITY: usize, O, C: Copy, S: Copy> Copy for CentroidHistogram<CAPACITY, O, C, S> {}
+
+impl<const CAPACITY: usize, O, C: Clone, S: Clone> Clone for CentroidHistogram<CAPACITY, O, C, S> {
+    fn clone(&self) -> Self {
+        Self {
+            centers_q16: self.centers_q16,
+            counts: self.counts.clone(),
+            occupied: self.occupied,
+            samples: self.samples.clone(),
+            minimum: self.minimum.clone(),
+            maximum: self.maximum.clone(),
+            compressed: self.compressed,
+            quality: self.quality,
+            policy: PhantomData,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1083,6 +1101,19 @@ mod tests {
             mismatch_sum.quantile(Quantile::new(1, 2).unwrap()),
             Err(Error::ViewContractViolation)
         );
+
+        struct NonCopyPolicy;
+        #[derive(Clone)]
+        struct CloneOnly;
+        fn assert_copy_clone<T: Copy + Clone>() {}
+        fn assert_clone<T: Clone>() {}
+        assert_copy_clone::<CentroidHistogram<4, NonCopyPolicy, u32, i16>>();
+        assert_clone::<CentroidHistogram<4, NonCopyPolicy, CloneOnly, CloneOnly>>();
+        let mut hist = CentroidHistogram::<3, Checked, u32, i16>::new().unwrap();
+        for sample in [-5_i16, 4, 12, 20] {
+            hist.update(sample).unwrap();
+        }
+        assert_eq!(Clone::clone(&hist), hist);
     }
 
     #[cfg(feature = "nightly")]
