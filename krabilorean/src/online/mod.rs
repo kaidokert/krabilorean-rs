@@ -7,6 +7,7 @@ mod ew_variance;
 mod ewma;
 mod extrema;
 mod heavy_hitters;
+mod higher_moments;
 mod histogram;
 mod lag_correlation;
 mod moments;
@@ -27,6 +28,10 @@ pub use ewma::{EW_MEAN_MAX_ALPHA_SHIFT, EwMean, EwMeanSnapshot, ew_mean_max_frac
 pub use extrema::{Extrema, ExtremaSnapshot, Maximum, MaximumSnapshot, Minimum, MinimumSnapshot};
 pub use heavy_hitters::{
     HeavyHitterCandidate, HeavyHitterMode, HeavyHitters, HeavyHittersSnapshot,
+};
+pub use higher_moments::{
+    HigherMomentWord, HigherMoments, HigherMomentsSnapshot, MAX_PROVEN_HIGHER_MOMENT_SAMPLES,
+    higher_moment_power_sum_bits,
 };
 pub use histogram::{HistogramSnapshot, LinearHistogram};
 pub use lag_correlation::{LagCorrelationSnapshot, LagCorrelations, lag_correlations_hold};
