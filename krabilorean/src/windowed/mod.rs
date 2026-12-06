@@ -1556,10 +1556,11 @@ mod bounds_type_tests {
         let mut expected = Workspace::new();
         let mut actual = Workspace::new();
         for window in samples::<BINS, S>(runtime).chunks(LEN) {
-            assert_eq!(
-                profile.evaluate(window, &mut actual),
-                reference.evaluate(window, &mut expected),
-            );
+            let actual_result = profile.evaluate(window, &mut actual).expect("evaluates");
+            let expected_result = reference
+                .evaluate(window, &mut expected)
+                .expect("evaluates");
+            assert_eq!(actual_result, expected_result);
         }
         let empty: [S; 0] = [];
         assert_eq!(

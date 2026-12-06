@@ -1524,12 +1524,24 @@ mod narrow_reciprocal_tests {
 
     #[test]
     fn every_offset_of_word_sized_spans_gets_its_bin() {
+        let mut matched = 0_usize;
         for span in [301, 1_000, 1_039, 2_001, 15_999, 16_000, 65_535, 65_536] {
             for bins in [1, 3, 7, 8, 10, 32, 100, 255, 256, 1_000, 4_096] {
-                exact(bins, span);
+                let is_exact = exact(bins, span);
+                if span <= 2_001 && bins <= 256 {
+                    assert!(is_exact, "{bins}/{span}");
+                }
+                matched += usize::from(is_exact);
             }
         }
-        for (bins, span) in [(32, 16_000), (32, 2_001), (8, 1_000)] {
+        assert!(matched >= 50, "only {matched} word-sized pairs matched");
+        for (bins, span) in [
+            (32, 16_000),
+            (32, 2_001),
+            (8, 1_000),
+            (1, 65_535),
+            (256, 65_536),
+        ] {
             assert!(exact(bins, span), "{bins}/{span}");
         }
     }
@@ -1565,6 +1577,12 @@ mod precomputed_bounds_tests {
     use super::{HistogramBounds, HistogramClass, LinearBounds, PrecomputedBounds, classify};
     use crate::Error;
     use crate::sample::HistogramWord;
+
+    const MAX_BINS: usize = if (u32::MAX as u64) < (usize::MAX - 2) as u64 {
+        u32::MAX as usize
+    } else {
+        usize::MAX - 2
+    };
 
     fn bounds<S: HistogramWord>(lower: i64, upper: i64) -> HistogramBounds<S> {
         HistogramBounds::new(
@@ -1618,7 +1636,7 @@ mod precomputed_bounds_tests {
         check::<32, u32>(0, 32);
         check::<5, u32>(0, u32::MAX.into());
         check::<1000, u32>(7, 1 << 31);
-        check::<{ u32::MAX as usize }, u32>(0, u32::MAX.into());
+        check::<MAX_BINS, u32>(0, u32::MAX.into());
     }
 
     #[test]
@@ -1628,10 +1646,16 @@ mod precomputed_bounds_tests {
             for lower in min..=max {
                 for upper in lower..=max {
                     let runtime = bounds::<S>(lower, upper);
-                    let Ok(precomputed) = PrecomputedBounds::<BINS, S>::new(runtime) else {
-                        assert!(upper - lower < BINS as i64, "{lower}..={upper} refused");
+                    if upper - lower < BINS as i64 {
+                        assert_eq!(
+                            PrecomputedBounds::<BINS, S>::new(runtime),
+                            Err(Error::InvalidConfiguration),
+                            "{lower}..={upper} accepted for {BINS} bins"
+                        );
                         continue;
-                    };
+                    }
+                    let precomputed =
+                        PrecomputedBounds::<BINS, S>::new(runtime).expect("more values than bins");
                     for value in min..=max {
                         let sample = S::try_from_i64(value).expect("in the word");
                         assert_eq!(
@@ -1758,9 +1782,8 @@ mod precomputed_bounds_tests {
             .expect("valid");
         assert_eq!(wide.reciprocal, (32_u128 << 64).div_ceil(1 << 32) as u64);
         let largest =
-            PrecomputedBounds::<{ u32::MAX as usize }, u32>::new(bounds(0, u32::MAX.into()))
-                .expect("valid");
-        assert_eq!(largest.reciprocal, u64::MAX - u64::from(u32::MAX));
+            PrecomputedBounds::<MAX_BINS, u32>::new(bounds(0, u32::MAX.into())).expect("valid");
+        assert_eq!(largest.reciprocal, (MAX_BINS as u64) << 32);
         let narrow = PrecomputedBounds::<255, u8>::new(bounds(0, 255)).expect("valid");
         assert_eq!(narrow.reciprocal, (255_u32 << 16).div_ceil(256) as u16);
 
