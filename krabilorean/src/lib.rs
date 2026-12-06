@@ -91,7 +91,16 @@ mod sealed {
 
         pub c0nst trait MomentWord: [c0nst] SampleWord {}
 
-        pub c0nst trait HistogramWord: [c0nst] SampleWord {
+        /// Stored span reciprocal (`2 * BITS` bits) and multiply-shift bin lookup for `PrecomputedBounds`.
+        pub c0nst trait ReciprocalWord {
+            type Reciprocal: Copy + Eq + core::fmt::Debug;
+            /// Narrows `m < 2^(2 * BITS)` to `Self::Reciprocal`.
+            fn reciprocal_from_u64(m: u64, internal: Internal) -> Self::Reciprocal;
+            /// `(offset * m) >> (2 * BITS)` for `offset < 2^BITS`.
+            fn reciprocal_bin(offset: u64, m: Self::Reciprocal, internal: Internal) -> usize;
+        }
+
+        pub c0nst trait HistogramWord: [c0nst] SampleWord + [c0nst] ReciprocalWord {
             /// `self - lower` in `u64`; callers must hold `self >= lower`.
             fn offset_from(self, lower: Self, internal: Internal) -> u64;
             /// Distinct representable values in `lower..=upper`; callers must hold `lower <= upper`.
@@ -186,6 +195,8 @@ mod sealed {
             fn matches(&self, other: &Self) -> bool;
             /// Fails compilation when evaluated for a representation invalid for `S`.
             const VALID: ();
+            /// Target `BINS` of a precomputed representation, or `0` when valid for any bin count.
+            const BINS: usize;
         }
     }
 }
@@ -281,6 +292,23 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::policy::Checked;
     //! type RangeU8 = krabilorean::const_fixed_bounds!(FixedI16<U8>, "0", "1");
     //! let _ = LinearHistogram::<4, Checked, u32, FixedI16<U4>, RangeU8>::new(RangeU8::NEW);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
+    //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("more values than bins");
+    //! let _ = LinearHistogram::<32, Checked, u32, i16, _>::new(precomputed);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
+    //! use krabilorean::windowed::BasicProfile;
+    //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
+    //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("more values than bins");
+    //! let _ = BasicProfile::<64, 32, 4, u8, i16, _>::new(precomputed);
     //! ```
     //!
     //! ```compile_fail

@@ -716,6 +716,108 @@ unsigned_histogram_word!(u8);
 unsigned_histogram_word!(u16);
 unsigned_histogram_word!(u32);
 
+macro_rules! reciprocal_word {
+    ($($word:ty),+ => $reciprocal:ty, $bin:ident) => {$(
+        c0nst::c0nst! {
+            c0nst impl crate::sealed::ReciprocalWord for $word {
+                type Reciprocal = $reciprocal;
+
+                #[inline(always)]
+                fn reciprocal_from_u64(m: u64, _: crate::sealed::Internal) -> $reciprocal {
+                    m as $reciprocal
+                }
+
+                #[inline(always)]
+                fn reciprocal_bin(offset: u64, m: $reciprocal, _: crate::sealed::Internal) -> usize {
+                    $bin(offset, m)
+                }
+            }
+        }
+    )+};
+}
+
+reciprocal_word!(i8, u8 => u16, reciprocal_bin_16);
+reciprocal_word!(i16, u16 => u32, reciprocal_bin_32);
+reciprocal_word!(i32, u32 => u64, reciprocal_bin_64);
+
+// Splits `m = hi * 2^BITS + lo` so `(offset * m) >> (2 * BITS)` uses two `BITS x BITS -> 2 * BITS`
+// widening multiplies without overflow (`offset * hi <= (2^BITS - 1)^2` and `(offset * lo) >> BITS < 2^BITS`).
+#[inline(always)]
+const fn reciprocal_bin_16(offset: u64, m: u16) -> usize {
+    let offset = offset as u8 as u16;
+    ((offset * (m >> 8) + ((offset * (m & 0xFF)) >> 8)) >> 8) as usize
+}
+
+#[inline(always)]
+const fn reciprocal_bin_32(offset: u64, m: u32) -> usize {
+    let offset = offset as u16 as u32;
+    ((offset * (m >> 16) + ((offset * (m & 0xFFFF)) >> 16)) >> 16) as usize
+}
+
+#[cfg(not(krabilorean_narrow_multiply))]
+#[inline(always)]
+const fn reciprocal_bin_64(offset: u64, m: u64) -> usize {
+    let offset = offset as u32 as u64;
+    ((offset * (m >> 32) + ((offset * (m & 0xFFFF_FFFF)) >> 32)) >> 32) as usize
+}
+
+#[cfg(krabilorean_narrow_multiply)]
+#[inline(always)]
+const fn reciprocal_bin_64(offset: u64, m: u64) -> usize {
+    reciprocal_bin_64_limbs(offset, m)
+}
+
+// Column-wise 16x16->32 multiply-high for cores without a 32x32->64 multiply instruction.
+#[cfg(any(krabilorean_narrow_multiply, test))]
+#[inline(always)]
+const fn reciprocal_bin_64_limbs(offset: u64, m: u64) -> usize {
+    const fn product(a: u64, b: u64) -> u64 {
+        (a as u16 as u32 * b as u16 as u32) as u64
+    }
+    let (o0, o1) = (offset, offset >> 16);
+    let (m0, m1, m2, m3) = (m, m >> 16, m >> 32, m >> 48);
+    let mut sum = product(o0, m0) >> 16;
+    sum = (sum + product(o0, m1) + product(o1, m0)) >> 16;
+    sum = (sum + product(o0, m2) + product(o1, m1)) >> 16;
+    sum = (sum + product(o0, m3) + product(o1, m2)) >> 16;
+    (sum + product(o1, m3)) as usize
+}
+
+macro_rules! fixed_reciprocal_word {
+    ($($fixed:ident($bits:ty, $leq:ident)),+ $(,)?) => {$(
+        c0nst::c0nst! {
+            c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::ReciprocalWord
+                for const_fixed::$fixed<Frac>
+            {
+                type Reciprocal = <$bits as crate::sealed::ReciprocalWord>::Reciprocal;
+
+                #[inline(always)]
+                fn reciprocal_from_u64(m: u64, internal: crate::sealed::Internal) -> Self::Reciprocal {
+                    <$bits as crate::sealed::ReciprocalWord>::reciprocal_from_u64(m, internal)
+                }
+
+                #[inline(always)]
+                fn reciprocal_bin(
+                    offset: u64,
+                    m: Self::Reciprocal,
+                    internal: crate::sealed::Internal,
+                ) -> usize {
+                    <$bits as crate::sealed::ReciprocalWord>::reciprocal_bin(offset, m, internal)
+                }
+            }
+        }
+    )+};
+}
+
+fixed_reciprocal_word!(
+    FixedI8(i8, LeEqU8),
+    FixedI16(i16, LeEqU16),
+    FixedI32(i32, LeEqU32),
+    FixedU8(u8, LeEqU8),
+    FixedU16(u16, LeEqU16),
+    FixedU32(u32, LeEqU32),
+);
+
 macro_rules! fixed_sample_word {
     ($fixed:ident, $bits:ty, $leq:ident, $prefix:literal, [$($frac:literal)*]) => {
         impl<Frac: const_fixed::types::extra::$leq> crate::sealed::IntegerName
@@ -1251,5 +1353,47 @@ mod tests {
         );
         assert_eq!(SquareSumOps::to_u128(42_u64), 42_u128);
         assert_eq!(SquareSumOps::to_u128(42_u128), 42_u128);
+    }
+
+    #[test]
+    fn limb_multiply_high_matches_u128() {
+        let edges = [
+            0_u64,
+            1,
+            2,
+            0xFFFF,
+            0x1_0000,
+            0x1_0001,
+            0xFFFF_FFFF,
+            0x1_0000_0000,
+            0xFFFF_0000_FFFF,
+            0x8000_0000_0000_0000,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut values = [0_u64; 64];
+        for value in &mut values {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            *value = state;
+        }
+        for &m in edges.iter().chain(values.iter()) {
+            for &offset in edges.iter().chain(values.iter()) {
+                let offset = offset & 0xFFFF_FFFF;
+                let expected = ((u128::from(offset) * u128::from(m)) >> 64) as usize;
+                assert_eq!(
+                    super::reciprocal_bin_64_limbs(offset, m),
+                    expected,
+                    "{offset} {m}"
+                );
+                assert_eq!(
+                    super::reciprocal_bin_64(offset, m),
+                    expected,
+                    "{offset} {m}"
+                );
+            }
+        }
     }
 }
