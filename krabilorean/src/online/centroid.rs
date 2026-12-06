@@ -187,9 +187,19 @@ pub struct CentroidHistogram<const CAPACITY: usize, O, C, S> {
 
 impl<const CAPACITY: usize, O, C: Copy, S: Copy> Copy for CentroidHistogram<CAPACITY, O, C, S> {}
 
-impl<const CAPACITY: usize, O, C: Copy, S: Copy> Clone for CentroidHistogram<CAPACITY, O, C, S> {
+impl<const CAPACITY: usize, O, C: Clone, S: Clone> Clone for CentroidHistogram<CAPACITY, O, C, S> {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            centers_q16: self.centers_q16,
+            counts: self.counts.clone(),
+            occupied: self.occupied,
+            samples: self.samples.clone(),
+            minimum: self.minimum.clone(),
+            maximum: self.maximum.clone(),
+            compressed: self.compressed,
+            quality: self.quality,
+            policy: PhantomData,
+        }
     }
 }
 
@@ -1093,9 +1103,16 @@ mod tests {
         );
 
         struct NonCopyPolicy;
+        #[derive(Clone)]
+        struct CloneOnly;
         fn assert_copy_clone<T: Copy + Clone>() {}
+        fn assert_clone<T: Clone>() {}
         assert_copy_clone::<CentroidHistogram<4, NonCopyPolicy, u32, i16>>();
-        let hist = CentroidHistogram::<4, Checked, u32, i16>::new().unwrap();
+        assert_clone::<CentroidHistogram<4, NonCopyPolicy, CloneOnly, CloneOnly>>();
+        let mut hist = CentroidHistogram::<3, Checked, u32, i16>::new().unwrap();
+        for sample in [-5_i16, 4, 12, 20] {
+            hist.update(sample).unwrap();
+        }
         assert_eq!(Clone::clone(&hist), hist);
     }
 

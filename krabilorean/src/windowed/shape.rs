@@ -68,6 +68,7 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
@@ -91,6 +92,7 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             _samples: &V,
+            _expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
@@ -265,12 +267,13 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_run_lengths(samples)
+            eval_run_lengths(samples, expected_len)
         }
     }
 
@@ -283,12 +286,13 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_difference_threshold(samples, self.threshold)
+            eval_difference_threshold(samples, expected_len, self.threshold)
         }
     }
 
@@ -301,12 +305,13 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_time_reversal(samples)
+            eval_time_reversal(samples, expected_len)
         }
     }
 
@@ -319,22 +324,24 @@ c0nst::c0nst! {
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
+            expected_len: usize,
         ) -> Result<Self::Output, Error>
         where
             S: [c0nst] ShapeWord,
             S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         {
-            eval_data_range_modes(samples)
+            eval_data_range_modes(samples, expected_len)
         }
     }
 
     #[inline(always)]
     c0nst fn checked_view_len<S, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
+        expected_len: usize,
     ) -> Result<usize, Error> {
         // Re-read `samples.len()` per slot so outlined loops elide slice bounds checks.
         let len = samples.len();
-        if len == 0 || len > MAX_PROVEN_SHAPE_SAMPLES {
+        if len != expected_len {
             return Err(Error::ViewContractViolation);
         }
         Ok(len)
@@ -343,8 +350,9 @@ c0nst::c0nst! {
     #[inline(always)]
     c0nst fn eval_run_lengths<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
+        expected_len: usize,
     ) -> Result<RunLengthsSnapshot, Error> {
-        let len = match checked_view_len(samples) {
+        let len = match checked_view_len(samples, expected_len) {
             Ok(len) => len,
             Err(error) => return Err(error),
         };
@@ -400,9 +408,10 @@ c0nst::c0nst! {
     #[inline(always)]
     c0nst fn eval_difference_threshold<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
+        expected_len: usize,
         threshold: u32,
     ) -> Result<DifferenceThresholdSnapshot, Error> {
-        let len = match checked_view_len(samples) {
+        let len = match checked_view_len(samples, expected_len) {
             Ok(len) => len,
             Err(error) => return Err(error),
         };
@@ -443,11 +452,12 @@ c0nst::c0nst! {
     #[inline(always)]
     c0nst fn eval_time_reversal<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
+        expected_len: usize,
     ) -> Result<TimeReversalSnapshot<ShapeCubeSum<S>>, Error>
     where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
     {
-        let len = match checked_view_len(samples) {
+        let len = match checked_view_len(samples, expected_len) {
             Ok(len) => len,
             Err(error) => return Err(error),
         };
@@ -552,8 +562,9 @@ c0nst::c0nst! {
     #[allow(clippy::question_mark)]
     c0nst fn eval_data_range_modes<S: [c0nst] ShapeWord, V: [c0nst] SampleView<S> + ?Sized>(
         samples: &V,
+        expected_len: usize,
     ) -> Result<DataRangeModesSnapshot<S>, Error> {
-        let len = match checked_view_len(samples) {
+        let len = match checked_view_len(samples, expected_len) {
             Ok(len) => len,
             Err(error) => return Err(error),
         };
@@ -845,23 +856,24 @@ c0nst::c0nst! {
             T: [c0nst] Slot<S>,
             M: [c0nst] Slot<S>,
         {
-            match self.validate_len(samples.len()) {
+            let len = samples.len();
+            match self.validate_len(len) {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
-            let run_lengths = match self.runs.evaluate(samples) {
+            let run_lengths = match self.runs.evaluate(samples, len) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            let difference_threshold = match self.difference_threshold.evaluate(samples) {
+            let difference_threshold = match self.difference_threshold.evaluate(samples, len) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            let time_reversal_asymmetry = match self.time_reversal.evaluate(samples) {
+            let time_reversal_asymmetry = match self.time_reversal.evaluate(samples, len) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
-            let data_range_modes = match self.modes.evaluate(samples) {
+            let data_range_modes = match self.modes.evaluate(samples, len) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
             };
@@ -1241,7 +1253,7 @@ mod tests {
                 Some(1)
             }
         }
-        for bad_len in [0_usize, MAX_PROVEN_SHAPE_SAMPLES + 1] {
+        for bad_len in [0_usize, 3, 9, MAX_PROVEN_SHAPE_SAMPLES + 1] {
             let view = || MutatingLenView {
                 calls: Cell::new(0),
                 second_len: bad_len,
