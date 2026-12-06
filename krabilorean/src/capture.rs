@@ -1,0 +1,557 @@
+//! Bounded capture-trigger decisions combining EW central variance, EW residual surprise, and ordinal drift.
+
+use core::num::NonZeroU128;
+
+use crate::arithmetic::{RoundingPolicy, SignedRatio, divide_u128};
+use crate::online::{EwVariance, OrdinalDrift, TransientConfig, TransientIndicator};
+use crate::policy::{CounterWord, OverflowPolicy};
+use crate::sample::SampleWord;
+use crate::{Error, Quality};
+
+/// Runtime strict thresholds for [`CaptureTrigger`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureTriggerConfig {
+    variance_threshold_q32: u128,
+    ordinal_divergence_threshold_q16: u32,
+    transient: TransientConfig,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Option<CaptureTriggerConfig>>()
+        == core::mem::size_of::<CaptureTriggerConfig>()
+);
+
+impl CaptureTriggerConfig {
+    /// Creates strict capture thresholds (`0` triggers whenever Q32 variance or truncated-Q16 ordinal distance is non-zero).
+    pub const fn new(
+        variance_threshold_q32: u128,
+        ordinal_divergence_threshold_q16: u32,
+        transient: TransientConfig,
+    ) -> Self {
+        Self {
+            variance_threshold_q32,
+            ordinal_divergence_threshold_q16,
+            transient,
+        }
+    }
+
+    /// Returns the strict EW central-variance threshold in Q32 squared raw [`SampleWord`] units (`+ 2 *` [`SampleWord::FRACTIONAL_BITS`] in squared sample units).
+    pub const fn variance_threshold_q32(self) -> u128 {
+        self.variance_threshold_q32
+    }
+
+    /// Returns the strict threshold on truncated unsigned Q16 `|short - long|` ordinal-balance distance.
+    pub const fn ordinal_divergence_threshold_q16(self) -> u32 {
+        self.ordinal_divergence_threshold_q16
+    }
+
+    /// Returns the residual-surprise configuration.
+    pub const fn transient(self) -> TransientConfig {
+        self.transient
+    }
+}
+
+/// Individual reason flags asserted on one accepted [`CaptureTrigger::update`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureReasons {
+    /// EW central variance strictly exceeded [`CaptureTriggerConfig::variance_threshold_q32`].
+    pub elevated_variance: bool,
+    /// Residual-surprise detector asserted `active`.
+    pub transient: bool,
+    /// Truncated unsigned Q16 `|short - long|` ordinal-balance distance strictly exceeded [`CaptureTriggerConfig::ordinal_divergence_threshold_q16`].
+    pub ordinal_drift: bool,
+}
+
+/// Trigger decision returned for one accepted sample.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureDecision<C> {
+    /// `true` when any field of [`Self::reasons`] is asserted.
+    pub triggered: bool,
+    /// Per-detector trigger flags.
+    pub reasons: CaptureReasons,
+    /// Cumulative false-to-true aggregate episode count.
+    pub events: C,
+    /// `true` when both this sample and the immediately preceding sample triggered.
+    pub continuing: bool,
+    /// Combined approximation and counter-saturation quality.
+    pub quality: Quality,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Option<CaptureDecision<u8>>>()
+        == core::mem::size_of::<CaptureDecision<u8>>()
+        && core::mem::size_of::<Option<CaptureDecision<u16>>>()
+            == core::mem::size_of::<CaptureDecision<u16>>()
+        && core::mem::size_of::<Option<CaptureDecision<u32>>>()
+            == core::mem::size_of::<CaptureDecision<u32>>()
+        && core::mem::size_of::<Option<CaptureDecision<u64>>>()
+            == core::mem::size_of::<CaptureDecision<u64>>()
+);
+
+/// Current [`CaptureTrigger`] state and latest decision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureTriggerSnapshot<C> {
+    /// Latest accepted sample decision, or `None` before the first sample.
+    pub latest: Option<CaptureDecision<C>>,
+    /// Total accepted sample count.
+    pub samples: C,
+    /// Active runtime configuration.
+    pub config: CaptureTriggerConfig,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Option<CaptureTriggerSnapshot<u8>>>()
+        == core::mem::size_of::<CaptureTriggerSnapshot<u8>>()
+        && core::mem::size_of::<Option<CaptureTriggerSnapshot<u16>>>()
+            == core::mem::size_of::<CaptureTriggerSnapshot<u16>>()
+        && core::mem::size_of::<Option<CaptureTriggerSnapshot<u32>>>()
+            == core::mem::size_of::<CaptureTriggerSnapshot<u32>>()
+        && core::mem::size_of::<Option<CaptureTriggerSnapshot<u64>>>()
+            == core::mem::size_of::<CaptureTriggerSnapshot<u64>>()
+);
+
+/// Composite trigger combining Q16 [`EwVariance`], Q16 [`TransientIndicator`], and [`OrdinalDrift`] (`O(LONG)` storage).
+///
+/// ```
+/// use krabilorean::arithmetic::NearestTiesAway;
+/// use krabilorean::capture::{CaptureTrigger, CaptureTriggerConfig};
+/// use krabilorean::online::TransientConfig;
+/// use krabilorean::policy::Checked;
+///
+/// let cfg = CaptureTriggerConfig::new(1 << 32, 16_384, TransientConfig::new(3, 512)?);
+/// let mut trigger = CaptureTrigger::<2, 3, 8, NearestTiesAway, Checked, u32, i16>::new(cfg)?;
+/// for x in [0_i16, 0, 0, 50] {
+///     trigger.update(x)?;
+/// }
+/// assert!(trigger.snapshot().latest.expect("decided").triggered);
+/// # Ok::<(), krabilorean::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureTrigger<const ALPHA_SHIFT: u32, const SHORT: usize, const LONG: usize, R, O, C, W>
+{
+    config: CaptureTriggerConfig,
+    variance: EwVariance<ALPHA_SHIFT, 16, R, O, C, W>,
+    transient: TransientIndicator<ALPHA_SHIFT, 16, R, O, C, W>,
+    ordinal: OrdinalDrift<SHORT, LONG, O, C, W>,
+    samples: C,
+    events: C,
+    active: bool,
+    latest: Option<CaptureDecision<C>>,
+}
+
+impl<const A: u32, const S: usize, const L: usize, R, O, C: CounterWord, W: SampleWord>
+    CaptureTrigger<A, S, L, R, O, C, W>
+{
+    /// Creates an empty trigger if `A <= 62`, `2 <= S < L`, and `config.transient()` is valid for `C` and `W`.
+    pub const fn new(config: CaptureTriggerConfig) -> Result<Self, Error> {
+        if S >= L {
+            return Err(Error::InvalidConfiguration);
+        }
+        let variance = match EwVariance::new() {
+            Ok(variance) => variance,
+            Err(error) => return Err(error),
+        };
+        let transient = match TransientIndicator::new(config.transient) {
+            Ok(transient) => transient,
+            Err(error) => return Err(error),
+        };
+        let ordinal = match OrdinalDrift::new() {
+            Ok(ordinal) => ordinal,
+            Err(error) => return Err(error),
+        };
+        Ok(Self {
+            config,
+            variance,
+            transient,
+            ordinal,
+            samples: C::ZERO,
+            events: C::ZERO,
+            active: false,
+            latest: None,
+        })
+    }
+
+    /// Returns the latest decision, sample count, and active configuration.
+    pub const fn snapshot(&self) -> CaptureTriggerSnapshot<C>
+    where
+        C: Copy,
+    {
+        CaptureTriggerSnapshot {
+            latest: self.latest,
+            samples: self.samples,
+            config: self.config,
+        }
+    }
+
+    /// Clears component histories and episode counters while preserving configuration.
+    pub const fn reset(&mut self) {
+        self.variance.reset();
+        self.transient.reset();
+        self.ordinal.reset();
+        self.samples = C::ZERO;
+        self.events = C::ZERO;
+        self.active = false;
+        self.latest = None;
+    }
+}
+
+/// Truncated unsigned Q16 `|left - right|` for ordinal balances (`|numerator| <= denominator < 2^32`, so `|left - right| <= 2` fits `u32` in Q16).
+const fn ordinal_balance_distance_q16(
+    left: Option<SignedRatio>,
+    right: Option<SignedRatio>,
+) -> Option<u32> {
+    let (Some(left), Some(right)) = (left, right) else {
+        return None;
+    };
+    let numerator = (left.numerator as i128) * (right.denominator.get() as i128)
+        - (right.numerator as i128) * (left.denominator.get() as i128);
+    let denominator = NonZeroU128::MIN
+        .saturating_add((left.denominator.get() as u128) * (right.denominator.get() as u128) - 1);
+    let (q16, _) = divide_u128(numerator.unsigned_abs() << 16, denominator);
+    Some(q16 as u32)
+}
+
+c0nst::c0nst! {
+    impl<
+        const A: u32,
+        const S: usize,
+        const L: usize,
+        R: RoundingPolicy,
+        O: OverflowPolicy,
+        C: CounterWord,
+        W: SampleWord,
+    > CaptureTrigger<A, S, L, R, O, C, W>
+    {
+        /// Accepts `sample` across all three detectors transactionally in `O(LONG)` work and returns the [`CaptureDecision`].
+        #[allow(clippy::question_mark)]
+        pub c0nst fn update(&mut self, sample: W) -> Result<CaptureDecision<C>, Error>
+        where
+            R: [c0nst] RoundingPolicy,
+            O: [c0nst] OverflowPolicy,
+            C: [c0nst] CounterWord,
+            W: [c0nst] SampleWord,
+        {
+            let mut next = *self;
+            let variance = match next.variance.prepare(sample) {
+                Ok(delta) => delta,
+                Err(error) => return Err(error),
+            };
+            let variance_q = variance.variance_q;
+            let variance_quality = variance.quality;
+            next.variance.commit(variance);
+
+            let transient = match next.transient.prepare(sample) {
+                Ok(delta) => delta,
+                Err(error) => return Err(error),
+            };
+            let transient_active = transient.active;
+            let transient_quality = transient.quality;
+            next.transient.commit(transient);
+
+            match next.ordinal.update(sample) {
+                Ok(()) => {}
+                Err(error) => return Err(error),
+            }
+            let samples = match C::add::<O>(next.samples, C::ONE) {
+                Ok(samples) => samples,
+                Err(error) => return Err(error),
+            };
+            next.samples = samples.value;
+            let mut saturated = samples.saturated;
+
+            let ordinal = next.ordinal.snapshot();
+            let ordinal_drift = match ordinal_balance_distance_q16(
+                ordinal.short.balance,
+                ordinal.long.balance,
+            ) {
+                Some(distance) => distance > next.config.ordinal_divergence_threshold_q16,
+                None => false,
+            };
+            let reasons = CaptureReasons {
+                elevated_variance: variance_q > next.config.variance_threshold_q32,
+                transient: transient_active,
+                ordinal_drift,
+            };
+            let triggered =
+                reasons.elevated_variance || reasons.transient || reasons.ordinal_drift;
+            let continuing = triggered && next.active;
+            if triggered && !next.active {
+                let events = match C::add::<O>(next.events, C::ONE) {
+                    Ok(events) => events,
+                    Err(error) => return Err(error),
+                };
+                next.events = events.value;
+                saturated |= events.saturated;
+            }
+            next.active = triggered;
+            let decision = CaptureDecision {
+                triggered,
+                reasons,
+                events: next.events,
+                continuing,
+                quality: variance_quality
+                    .combine(transient_quality)
+                    .combine(ordinal.quality)
+                    .combine(Quality::from_flags(false, saturated)),
+            };
+            next.latest = Some(decision);
+            *self = next;
+            Ok(decision)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::mem::size_of;
+    use core::num::NonZeroU32;
+    use std::vec::Vec;
+
+    use const_fixed::types::extra::{U4, U8, U16};
+    use const_fixed::{FixedI8, FixedI16, FixedI32, FixedU8, FixedU16, FixedU32};
+
+    use super::*;
+    use crate::arithmetic::NearestTiesAway;
+    use crate::online::TransientDirection;
+    use crate::policy::{Checked, Saturating};
+
+    type Trigger<O, C> = CaptureTrigger<2, 3, 8, NearestTiesAway, O, C, i16>;
+
+    fn ratio(numerator: i64, denominator: u32) -> Option<SignedRatio> {
+        Some(SignedRatio {
+            numerator,
+            denominator: NonZeroU32::new(denominator).unwrap(),
+        })
+    }
+
+    fn quiet() -> CaptureTriggerConfig {
+        let transient = TransientConfig::new(3, u16::MAX).unwrap();
+        CaptureTriggerConfig::new(u128::MAX, u32::MAX, transient)
+    }
+
+    #[test]
+    fn ordinal_balance_distances_are_exact_at_extremes_and_none() {
+        assert_eq!(ordinal_balance_distance_q16(None, ratio(0, 1)), None);
+        assert_eq!(ordinal_balance_distance_q16(ratio(0, 1), None), None);
+        assert_eq!(
+            ordinal_balance_distance_q16(ratio(1, 1), ratio(1, 1)),
+            Some(0)
+        );
+        assert_eq!(
+            ordinal_balance_distance_q16(ratio(1, 1), ratio(-1, 1)),
+            Some(2 << 16)
+        );
+        assert_eq!(
+            ordinal_balance_distance_q16(
+                ratio(i64::from(u32::MAX), u32::MAX),
+                ratio(-i64::from(u32::MAX), u32::MAX)
+            ),
+            Some(2 << 16)
+        );
+        assert_eq!(
+            ordinal_balance_distance_q16(ratio(1, 3), ratio(-1, 6)),
+            Some(32_768)
+        );
+    }
+
+    #[test]
+    fn each_reason_episode_continuing_and_reset_work_independently() {
+        let t_cfg = TransientConfig::directional(3, 512, TransientDirection::Either, 0).unwrap();
+
+        let var_cfg = CaptureTriggerConfig::new(100, u32::MAX, quiet().transient());
+        assert_eq!(var_cfg.variance_threshold_q32(), 100);
+        assert_eq!(var_cfg.ordinal_divergence_threshold_q16(), u32::MAX);
+        assert_eq!(var_cfg.transient(), quiet().transient());
+        let mut var_trig = Trigger::<Checked, u32>::new(var_cfg).unwrap();
+        assert_eq!(var_trig.snapshot().latest, None);
+        assert!(!var_trig.update(0).unwrap().triggered);
+        let d1 = var_trig.update(50).unwrap();
+        assert!(d1.triggered && d1.reasons.elevated_variance && !d1.continuing && d1.events == 1);
+        let d2 = var_trig.update(50).unwrap();
+        assert!(d2.triggered && d2.continuing && d2.events == 1);
+
+        let trans_cfg = CaptureTriggerConfig::new(u128::MAX, u32::MAX, t_cfg);
+        let mut trans_trig = Trigger::<Checked, u32>::new(trans_cfg).unwrap();
+        assert!(!trans_trig.update(0).unwrap().triggered);
+        assert!(!trans_trig.update(0).unwrap().triggered);
+        let dt = trans_trig.update(40).unwrap();
+        assert!(dt.triggered && dt.reasons.transient && !dt.reasons.elevated_variance);
+
+        let ord_cfg = CaptureTriggerConfig::new(u128::MAX, 16_384, quiet().transient());
+        let mut ord_trig = Trigger::<Checked, u32>::new(ord_cfg).unwrap();
+        for x in [50_i16, 40, 30, 20, 10, 0, 10, 20] {
+            ord_trig.update(x).unwrap();
+        }
+        let d_ord = ord_trig.snapshot().latest.unwrap();
+        assert!(d_ord.triggered && d_ord.reasons.ordinal_drift && !d_ord.reasons.transient);
+
+        ord_trig.reset();
+        assert_eq!(ord_trig.snapshot().samples, 0);
+        assert_eq!(ord_trig.snapshot().latest, None);
+    }
+
+    #[test]
+    fn invalid_configs_and_counter_bounds_are_rejected() {
+        let valid_cfg = quiet();
+        assert_eq!(
+            CaptureTrigger::<63, 3, 8, NearestTiesAway, Checked, u32, i16>::new(valid_cfg),
+            Err(Error::InvalidConfiguration)
+        );
+        let unreachable_warmup =
+            CaptureTriggerConfig::new(u128::MAX, u32::MAX, TransientConfig::new(256, 512).unwrap());
+        assert_eq!(
+            Trigger::<Checked, u8>::new(unreachable_warmup),
+            Err(Error::InvalidConfiguration)
+        );
+        assert!(Trigger::<Checked, u16>::new(unreachable_warmup).is_ok());
+        assert_eq!(
+            CaptureTrigger::<2, 8, 8, NearestTiesAway, Checked, u32, i16>::new(valid_cfg),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            CaptureTrigger::<2, 1, 8, NearestTiesAway, Checked, u32, i16>::new(valid_cfg),
+            Err(Error::InvalidConfiguration)
+        );
+    }
+
+    #[test]
+    fn checked_rollbacks_saturation_counter_widths_and_words() {
+        let mut full = Trigger::<Checked, u8>::new(quiet()).unwrap();
+        for step in 0..255_u8 {
+            full.update(i16::from(step % 7)).unwrap();
+        }
+        let before = full;
+        assert_eq!(full.update(3), Err(Error::Overflow));
+        assert_eq!(full, before);
+
+        let active_cfg = CaptureTriggerConfig::new(
+            0,
+            0,
+            TransientConfig::directional(2, 1, TransientDirection::Either, 0).unwrap(),
+        );
+        let mut base = Trigger::<Checked, u8>::new(active_cfg).unwrap();
+        base.update(0).unwrap();
+
+        let mut fail_transient = base;
+        fail_transient.transient = {
+            let mut t = TransientIndicator::new(active_cfg.transient()).unwrap();
+            for _ in 0..255 {
+                t.update(0).unwrap();
+            }
+            t
+        };
+        let snap_before = fail_transient;
+        assert_eq!(fail_transient.update(10), Err(Error::Overflow));
+        assert_eq!(fail_transient, snap_before);
+
+        let mut fail_ordinal = base;
+        fail_ordinal.ordinal = {
+            let mut o = OrdinalDrift::new().unwrap();
+            for _ in 0..255 {
+                o.update(0).unwrap();
+            }
+            o
+        };
+        let snap_before = fail_ordinal;
+        assert_eq!(fail_ordinal.update(10), Err(Error::Overflow));
+        assert_eq!(fail_ordinal, snap_before);
+
+        let mut fail_samples = base;
+        fail_samples.samples = u8::MAX;
+        let snap_before = fail_samples;
+        assert_eq!(fail_samples.update(10), Err(Error::Overflow));
+        assert_eq!(fail_samples, snap_before);
+
+        let mut fail_events = base;
+        fail_events.active = false;
+        fail_events.events = u8::MAX;
+        let snap_before = fail_events;
+        assert_eq!(fail_events.update(10), Err(Error::Overflow));
+        assert_eq!(fail_events, snap_before);
+
+        let mut sat = Trigger::<Saturating, u8>::new(active_cfg).unwrap();
+        sat.events = u8::MAX;
+        for step in 0..260_u16 {
+            let d = sat.update((step % 11) as i16).unwrap();
+            if step > 255 {
+                assert!(d.quality.is_saturated());
+            }
+        }
+        assert_eq!(sat.snapshot().samples, u8::MAX);
+
+        fn decisions<C: CounterWord>() -> Vec<(bool, u64, Quality)> {
+            let cfg = CaptureTriggerConfig::new(
+                1_u128 << 32,
+                16_384,
+                TransientConfig::new(3, 512).unwrap(),
+            );
+            let mut trigger = Trigger::<Checked, C>::new(cfg).unwrap();
+            [0_i16, 0, 0, 0, 50, 50, 0, 0, 0, -60, 0, 0]
+                .into_iter()
+                .map(|x| {
+                    let d = trigger.update(x).unwrap();
+                    (d.triggered, d.events.to_u64(), d.quality)
+                })
+                .collect()
+        }
+        let narrow = decisions::<u8>();
+        assert!(narrow.iter().any(|(t, _, _)| *t));
+        assert_eq!(narrow, decisions::<u16>());
+        assert_eq!(narrow, decisions::<u32>());
+        assert_eq!(narrow, decisions::<u64>());
+
+        let bytes = [
+            size_of::<Trigger<Checked, u8>>(),
+            size_of::<Trigger<Checked, u16>>(),
+            size_of::<Trigger<Checked, u32>>(),
+            size_of::<Trigger<Checked, u64>>(),
+        ];
+        assert!(bytes[0] <= bytes[1] && bytes[1] < bytes[2] && bytes[2] < bytes[3]);
+
+        fn check_word<W: SampleWord>() {
+            let mut trig =
+                CaptureTrigger::<2, 2, 4, NearestTiesAway, Checked, u32, W>::new(quiet()).unwrap();
+            trig.update(W::MIN).unwrap();
+            trig.update(W::MAX).unwrap();
+            assert_eq!(trig.snapshot().samples, 2);
+        }
+        check_word::<i8>();
+        check_word::<i16>();
+        check_word::<i32>();
+        check_word::<u8>();
+        check_word::<u16>();
+        check_word::<u32>();
+        check_word::<FixedI8<U4>>();
+        check_word::<FixedI16<U8>>();
+        check_word::<FixedI32<U16>>();
+        check_word::<FixedU8<U4>>();
+        check_word::<FixedU16<U8>>();
+        check_word::<FixedU32<U16>>();
+    }
+
+    #[cfg(feature = "nightly")]
+    #[test]
+    fn c0nst_capture_trigger_evaluates_at_compile_time() {
+        const DECIDED: (bool, u32) = {
+            let t = match TransientConfig::new(3, 512) {
+                Ok(t) => t,
+                Err(_) => panic!("valid"),
+            };
+            let cfg = CaptureTriggerConfig::new(1 << 32, 16_384, t);
+            let mut trigger =
+                match CaptureTrigger::<2, 3, 8, NearestTiesAway, Checked, u32, i16>::new(cfg) {
+                    Ok(trigger) => trigger,
+                    Err(_) => panic!("valid"),
+                };
+            assert!(trigger.update(0).is_ok());
+            assert!(trigger.update(0).is_ok());
+            assert!(trigger.update(0).is_ok());
+            let d = match trigger.update(50) {
+                Ok(d) => d,
+                Err(_) => panic!("valid"),
+            };
+            (d.triggered, d.events)
+        };
+        assert_eq!(DECIDED, (true, 1));
+    }
+}

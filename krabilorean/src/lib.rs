@@ -21,6 +21,7 @@
 //! ```
 
 pub mod arithmetic;
+pub mod capture;
 pub mod distribution;
 pub mod error;
 pub mod fixed_point;
@@ -443,6 +444,25 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail
     //! use krabilorean::windowed::shape::ShapeBuilder;
     //! let _ = ShapeBuilder::<8, i16>::new().run_lengths().run_lengths();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::arithmetic::NearestTiesAway;
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::online::{TransientConfig, TransientIndicator};
+    //! use krabilorean::policy::Checked;
+    //! let cfg = TransientConfig::new(2, 256).unwrap();
+    //! let _ = TransientIndicator::<4, 8, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::arithmetic::NearestTiesAway;
+    //! use krabilorean::capture::{CaptureTrigger, CaptureTriggerConfig};
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::online::TransientConfig;
+    //! use krabilorean::policy::Checked;
+    //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(2, 256).unwrap());
+    //! let _ = CaptureTrigger::<4, 2, 4, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
     //! ```
 }
 

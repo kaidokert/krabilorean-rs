@@ -15,6 +15,7 @@ mod power_of_two;
 mod runs;
 mod successive_difference;
 mod threshold;
+mod transient;
 
 pub use categorical::{Category, ExactCategoricalSnapshot, ExactCategoricalTable};
 pub use centroid::{Centroid, CentroidHistogram, CentroidHistogramSnapshot};
@@ -39,6 +40,10 @@ pub use successive_difference::{
     SuccessiveDifference, SuccessiveDifferenceSnapshot, successive_difference_holds,
 };
 pub use threshold::{ConstFixedThreshold, ConstThreshold, ThresholdSource};
+pub use transient::{
+    Q16TransientIndicator, TRANSIENT_MAX_ALPHA_SHIFT, TransientConfig, TransientDirection,
+    TransientIndicator, TransientRule, TransientSnapshot, transient_max_fractional_bits,
+};
 
 use core::marker::PhantomData;
 

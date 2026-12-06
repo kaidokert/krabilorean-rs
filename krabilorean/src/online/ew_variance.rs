@@ -56,8 +56,8 @@ pub struct EwVariance<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, 
 pub(crate) struct EwVarianceDelta<C> {
     samples: C,
     mean_q: i64,
-    variance_q: u128,
-    quality: Quality,
+    pub(crate) variance_q: u128,
+    pub(crate) quality: Quality,
 }
 
 const FAMILY_MAX_FRACTIONAL_BITS: u32 = 31;
