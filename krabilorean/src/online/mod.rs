@@ -12,6 +12,7 @@ mod histogram;
 mod lag_correlation;
 mod moments;
 mod ordinal_drift;
+mod p2_quantile;
 mod power_of_two;
 mod runs;
 mod successive_difference;
@@ -37,6 +38,7 @@ pub use histogram::{HistogramSnapshot, LinearHistogram};
 pub use lag_correlation::{LagCorrelationSnapshot, LagCorrelations, lag_correlations_hold};
 pub use moments::{RawMomentsSnapshot, RunningMoments, raw_moments_hold};
 pub use ordinal_drift::{OrdinalDrift, OrdinalDriftSnapshot, OrdinalHorizonSnapshot};
+pub use p2_quantile::{P2Markers, P2Quantile, P2QuantileSnapshot, P2Word};
 pub use power_of_two::{
     PowerOfTwoHistogram, PowerOfTwoHistogramSnapshot, power_of_two_buckets_are_valid,
 };

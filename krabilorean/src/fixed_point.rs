@@ -1,7 +1,7 @@
 //! Fixed-point sample words (`const_fixed` 8/16/32-bit) and raw-unit result conversions.
 //!
 //! Statistics operate on raw bits (`1` LSB = `2^-Frac` units), leaving moment ratios in raw (or
-//! squared-raw) units and adding `Frac` to EW `fractional_bits`; these helpers round them back.
+//! squared-raw) units and adding `Frac` to Q-scaled `fractional_bits`; these helpers round them back.
 //!
 //! ```
 //! use const_fixed::types::I16F16;
@@ -30,7 +30,7 @@ use const_num_traits::{BitIndex, BitIndexOps};
 
 use crate::Error;
 use crate::arithmetic::{UnsignedRatio, divide_u128, isqrt, widen_divisor};
-use crate::online::{EwMeanSnapshot, EwVarianceSnapshot};
+use crate::online::{EwMeanSnapshot, EwVarianceSnapshot, P2QuantileSnapshot};
 use crate::policy::CounterWord;
 use crate::sample::{MomentWord, SampleWord};
 
@@ -187,26 +187,40 @@ c0nst::c0nst! {
         }
     }
 
-    /// Rounds an [`EwMeanSnapshot`] to the nearest `S` (ties away from zero); returns
-    /// [`Error::InvalidConfiguration`] if `snapshot.fractional_bits < S::FRACTIONAL_BITS` or
-    /// [`Error::Overflow`] if out of range.
     #[allow(clippy::question_mark)]
-    pub c0nst fn ew_mean_nearest<C: CounterWord, S: [c0nst] FixedPointWord>(
-        snapshot: &EwMeanSnapshot<C>,
+    c0nst fn q_nearest<S: [c0nst] FixedPointWord>(
+        value_q: i64,
+        fractional_bits: u32,
     ) -> Result<S, Error> {
-        let shift = match raw_shift::<S>(snapshot.fractional_bits) {
+        let shift = match raw_shift::<S>(fractional_bits) {
             Ok(shift) => shift,
             Err(error) => return Err(error),
         };
-        let mean = snapshot.mean_q.unsigned_abs();
+        let abs = value_q.unsigned_abs();
         let magnitude = if let Some(shift) = BitIndex::<u64>::new(shift) {
-            mean.shr_round(shift)
+            abs.shr_round(shift)
         } else if shift == u64::BITS {
-            (mean >= (1_u64 << 63)) as u64
+            (abs >= (1_u64 << 63)) as u64
         } else {
             0
         };
-        signed_word(snapshot.mean_q < 0, magnitude)
+        signed_word(value_q < 0, magnitude)
+    }
+
+    /// Rounds `snapshot.mean_q` to the nearest `S` (ties away from zero); returns [`Error::Overflow`]
+    /// if out of range or [`Error::InvalidConfiguration`] if `fractional_bits < S::FRACTIONAL_BITS`.
+    pub c0nst fn ew_mean_nearest<C: CounterWord, S: [c0nst] FixedPointWord>(
+        snapshot: &EwMeanSnapshot<C>,
+    ) -> Result<S, Error> {
+        q_nearest(snapshot.mean_q, snapshot.fractional_bits)
+    }
+
+    /// Rounds `snapshot.estimate_q16` to the nearest `S` (ties away from zero); returns [`Error::Overflow`]
+    /// if out of range or [`Error::InvalidConfiguration`] if `fractional_bits < S::FRACTIONAL_BITS`.
+    pub c0nst fn p2_quantile_nearest<C: CounterWord, S: [c0nst] FixedPointWord>(
+        snapshot: &P2QuantileSnapshot<C>,
+    ) -> Result<S, Error> {
+        q_nearest(snapshot.estimate_q16, snapshot.fractional_bits)
     }
 
     /// Computes `floor(sqrt(variance))` of an [`EwVarianceSnapshot`] in `S::Magnitude`; returns
@@ -239,14 +253,15 @@ mod tests {
 
     use super::{
         FixedPointWord, ew_mean_nearest, ew_standard_deviation_floor, magnitude_nearest,
-        mean_nearest, standard_deviation_floor,
+        mean_nearest, p2_quantile_nearest, standard_deviation_floor,
     };
     use crate::arithmetic::{NearestTiesAway, SignedRatio, UnsignedRatio, UnsignedWideRatio};
+    use crate::distribution::Quantile;
     use crate::histogram::HistogramBounds;
     use crate::online::{
         EwMean, EwMeanSnapshot, EwVariance, EwVarianceSnapshot, Extrema, LinearHistogram,
-        PowerOfTwoHistogram, RunningMoments, SuccessiveDifference, ThresholdCrossings,
-        ThresholdRuns,
+        P2Quantile, P2QuantileSnapshot, P2Word, PowerOfTwoHistogram, RunningMoments,
+        SuccessiveDifference, ThresholdCrossings, ThresholdRuns,
     };
     use crate::policy::Checked;
     use crate::sample::{HistogramWord, MomentWord, SampleValue};
@@ -456,12 +471,22 @@ mod tests {
             EwMean::<3, 8, NearestTiesAway, Checked, u32, Amps>::new().expect("valid");
         let mut ew_variance =
             EwVariance::<3, 8, NearestTiesAway, Checked, u32, Amps>::new().expect("valid");
+        let mut p2 =
+            P2Quantile::<u32, Amps>::new(Quantile::new(1, 2).expect("valid")).expect("valid");
         ew_mean.update(Amps::from_num(1.5)).expect("update");
         ew_variance.update(Amps::from_num(1.5)).expect("update");
+        p2.update(Amps::from_num(1.5)).expect("update");
         let mean = ew_mean.snapshot().expect("sample");
         assert_eq!(mean.fractional_bits, 24);
         assert_eq!(mean.mean_q, 3 << 23);
         assert_eq!(ew_variance.snapshot().expect("sample").fractional_bits, 24);
+        let p2_snap = p2.snapshot().expect("sample");
+        assert_eq!(p2_snap.fractional_bits, 32);
+        assert_eq!(p2_snap.estimate_q16, 3 << 31);
+        assert_eq!(
+            p2_quantile_nearest::<_, Amps>(&p2_snap),
+            Ok(Amps::from_num(1.5))
+        );
     }
 
     /// Nearest integer to `numerator / denominator`, ties away from zero, by comparing the two
@@ -522,7 +547,7 @@ mod tests {
 
     fn conversions_against_oracles<S>(bits: u32)
     where
-        S: FixedPointWord,
+        S: FixedPointWord + P2Word,
         S::Magnitude: Into<MagnitudeBits>,
     {
         let signed = S::MIN.to_i64() < 0;
@@ -537,11 +562,14 @@ mod tests {
                 EwMean::<3, 8, NearestTiesAway, Checked, u32, S>::new().expect("valid");
             let mut ew_variance =
                 EwVariance::<3, 8, NearestTiesAway, Checked, u32, S>::new().expect("valid");
+            let mut p2 =
+                P2Quantile::<u32, S>::new(Quantile::new(1, 2).expect("valid")).expect("valid");
             for &sample in &samples {
                 moments.update(sample).expect("moments");
                 successive.update(sample).expect("successive");
                 ew_mean.update(sample).expect("ew mean");
                 ew_variance.update(sample).expect("ew variance");
+                p2.update(sample).expect("p2 quantile");
             }
             let n = raw.len() as i128;
             let sum: i128 = raw.iter().map(|&r| i128::from(r)).sum();
@@ -597,6 +625,14 @@ mod tests {
                 u128::from(ew_deviation.into().0),
                 oracle_floor_root(ew.variance_q, 1 << 16),
                 "{name}: ew standard deviation"
+            );
+
+            let p2_snap = p2.snapshot().expect("samples");
+            let p2_value: S = p2_quantile_nearest(&p2_snap).expect("p2 quantile");
+            assert_eq!(
+                i128::from(p2_value.to_i64()),
+                oracle_nearest(i128::from(p2_snap.estimate_q16), 1 << 16),
+                "{name}: p2 quantile"
             );
         }
     }
@@ -737,6 +773,22 @@ mod tests {
             ew_mean_nearest::<_, Amps>(&snapshot),
             Err(Error::InvalidConfiguration)
         );
+        let mut int_p2 =
+            P2Quantile::<u32, i16>::new(Quantile::new(1, 2).expect("valid")).expect("valid");
+        int_p2.update(5).expect("update");
+        let int_p2_snap = int_p2.snapshot().expect("sample");
+        assert_eq!(
+            p2_quantile_nearest::<_, FixedI32<U24>>(&int_p2_snap),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            p2_quantile_nearest::<_, FixedI8<U4>>(&P2QuantileSnapshot {
+                estimate_q16: i64::MAX,
+                fractional_bits: 20,
+                ..int_p2_snap
+            }),
+            Err(Error::Overflow)
+        );
 
         let bad_variance = EwVarianceSnapshot::<u32> {
             samples: NonZeroU32::MIN,
@@ -828,10 +880,23 @@ mod tests {
                 alpha_shift: 3,
                 quality: Quality::Approximate,
             });
+        const P2_MEDIAN: Result<Amps, Error> =
+            p2_quantile_nearest::<u32, Amps>(&P2QuantileSnapshot {
+                samples: NonZeroU32::MIN,
+                quantile: match Quantile::new(1, 2) {
+                    Ok(q) => q,
+                    Err(_) => panic!("valid"),
+                },
+                estimate_q16: 3 << 31,
+                markers: None,
+                fractional_bits: 32,
+                quality: Quality::Complete,
+            });
         assert_eq!(MEAN, Ok(Amps::from_bits(3 << 15)));
         assert_eq!(MAGNITUDE, Ok(FixedU32::<U16>::from_bits(5 << 15)));
         assert_eq!(STD_DEV, Ok(FixedU32::<U16>::from_bits(3 << 16)));
         assert_eq!(EW_MEAN, Ok(Amps::from_bits(3 << 15)));
         assert_eq!(EW_STD, Ok(FixedU32::<U16>::from_bits(3 << 16)));
+        assert_eq!(P2_MEDIAN, Ok(Amps::from_bits(3 << 15)));
     }
 }
