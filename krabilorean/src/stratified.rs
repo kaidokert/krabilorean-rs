@@ -62,11 +62,11 @@ const fn slot<const GROUPS: usize>(group: GroupId<GROUPS>) -> usize {
 pub struct StratifiedRequirements {
     /// Number of profile groups.
     pub groups: usize,
-    /// Bytes in one group profile.
+    /// Bytes in one group profile (also the max transient profile scratch held by container `merge`).
     pub profile_bytes: usize,
     /// Bytes in the complete container value.
     pub container_bytes: usize,
-    /// Profile merges performed by one container `merge`.
+    /// Profile merges performed by a successful container `merge` (`2 * GROUPS - 1`).
     pub merges: usize,
 }
 
@@ -115,7 +115,7 @@ impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord> Stratified<P, GROU
             groups: GROUPS,
             profile_bytes: core::mem::size_of::<P>(),
             container_bytes: core::mem::size_of::<Self>(),
-            merges: GROUPS,
+            merges: GROUPS.saturating_mul(2).saturating_sub(1),
         }
     }
 
@@ -175,20 +175,39 @@ c0nst::c0nst! {
             P: [c0nst] MergeableOnline,
             C: [c0nst] CounterWord,
         {
-            let mut merged = *self;
             let mut index = 0;
             while index < GROUPS {
-                merged.samples[index] =
-                    match C::add::<Checked>(self.samples[index], newer.samples[index]) {
-                        Ok(samples) => samples.value,
-                        Err(error) => return Err(error),
-                    };
-                if let Err(error) = merged.groups[index].merge(&newer.groups[index]) {
+                if let Err(error) = C::add::<Checked>(self.samples[index], newer.samples[index]) {
                     return Err(error);
                 }
                 index += 1;
             }
-            *self = merged;
+            let last = GROUPS.saturating_sub(1);
+            let mut probe_index = 0;
+            while probe_index < last {
+                let mut probe = self.groups[probe_index];
+                if let Err(error) = probe.merge(&newer.groups[probe_index]) {
+                    return Err(error);
+                }
+                probe_index += 1;
+            }
+            if let Err(error) = self.groups[last].merge(&newer.groups[last]) {
+                return Err(error);
+            }
+            let mut commit = 0;
+            while commit < last {
+                let _ = self.groups[commit].merge(&newer.groups[commit]);
+                commit += 1;
+            }
+            let mut count_index = 0;
+            while count_index < GROUPS {
+                if let Ok(samples) =
+                    C::add::<Checked>(self.samples[count_index], newer.samples[count_index])
+                {
+                    self.samples[count_index] = samples.value;
+                }
+                count_index += 1;
+            }
             Ok(())
         }
 
@@ -326,7 +345,7 @@ impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord, X: HistogramWord, 
             groups: GROUPS,
             profile_bytes: core::mem::size_of::<P>(),
             container_bytes: core::mem::size_of::<Self>(),
-            merges: GROUPS,
+            merges: GROUPS.saturating_mul(2).saturating_sub(1),
         }
     }
 
@@ -382,7 +401,8 @@ c0nst::c0nst! {
             self.bounds.bounds()
         }
 
-        /// Returns the [`Band`] `key` maps to (`floor((key - lower) * GROUPS / span)` when in range).
+        /// Returns the [`Band`] `key` maps to (`floor(offset * GROUPS / span)` when in range, where
+        /// `offset = key - lower` and `span = upper - lower + 1` are in raw representable-key steps).
         pub c0nst fn classify(&self, key: X) -> Band<GROUPS>
         where
             X: [c0nst] HistogramWord,
@@ -724,11 +744,18 @@ mod tests {
             ),
             (
                 GROUPS,
-                GROUPS,
+                2 * GROUPS - 1,
                 size_of::<FullProfile>(),
                 size_of::<Groups>()
             )
         );
+        let mut single = Stratified::<CoreProfile, 1, u32>::new(core_merge_profile()).unwrap();
+        assert_eq!(single.requirements().merges, 1);
+        let one_group = GroupId::<1>::new(0).unwrap();
+        single.update(one_group, 4).unwrap();
+        let other_single = single;
+        single.merge(&other_single).unwrap();
+        assert_eq!(single.group_samples(one_group), 2);
 
         let bands = RuntimeBanded::new(runtime_bounds(), core_merge_profile()).unwrap();
         let breq = bands.requirements();
@@ -741,7 +768,7 @@ mod tests {
             ),
             (
                 BANDS,
-                BANDS,
+                2 * BANDS - 1,
                 size_of::<CoreProfile>(),
                 size_of::<RuntimeBanded>()
             )
@@ -896,6 +923,24 @@ mod tests {
         let before_mismatch = mismatch;
         assert_eq!(mismatch.merge(&other), Err(Error::InvalidConfiguration));
         assert_eq!(mismatch, before_mismatch);
+
+        for failing_group in [1_usize, 2_usize] {
+            let mut dest = Stratified::<_, 3, u32>::new(extrema_u8).unwrap();
+            let mut src = dest;
+            for _ in 0..3 {
+                dest.update(gid(0), 5).unwrap();
+                src.update(gid(0), -5).unwrap();
+            }
+            for s in 0..200 {
+                dest.update(gid(failing_group), s).unwrap();
+            }
+            for s in 0..100 {
+                src.update(gid(failing_group), s).unwrap();
+            }
+            let before_dest = dest;
+            assert_eq!(dest.merge(&src), Err(Error::Overflow));
+            assert_eq!(dest, before_dest);
+        }
     }
 
     #[test]
