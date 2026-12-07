@@ -36,7 +36,7 @@ impl_p2_word!(
 /// Five-marker state of [`P2Quantile`] once `samples >= 5`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct P2Markers<C: CounterWord> {
-    /// Ordered marker heights in signed Q16 raw sample units (`+ S::FRACTIONAL_BITS` in sample units).
+    /// Ordered marker heights in signed `Q16` raw sample units ([`P2QuantileSnapshot::fractional_bits`] in sample units).
     pub heights_q16: [i64; 5],
     /// Strictly increasing 1-based marker positions (`1 == positions[0] < ... < positions[4] == samples`).
     pub positions: [C::NonZero; 5],
@@ -56,10 +56,12 @@ pub struct P2QuantileSnapshot<C: CounterWord> {
     pub samples: C::NonZero,
     /// Configured open-interval target quantile (`0 < quantile < 1`).
     pub quantile: Quantile,
-    /// Quantile estimate in signed Q16 raw sample units (`+ S::FRACTIONAL_BITS` in sample units).
+    /// Quantile estimate in signed Q`fractional_bits` (`Q16` raw sample units).
     pub estimate_q16: i64,
     /// Five-marker grid once `samples >= 5`, or `None` during samples `1..=4`.
     pub markers: Option<P2Markers<C>>,
+    /// Fractional bits of `estimate_q16` and [`P2Markers::heights_q16`] in sample units (`16` plus [`SampleWord::FRACTIONAL_BITS`]).
+    pub fractional_bits: u32,
     /// [`Quality::Complete`] through sample `5` and [`Quality::Approximate`] afterward.
     pub quality: Quality,
 }
@@ -95,18 +97,11 @@ pub struct P2Quantile<C: CounterWord, S> {
     samples: C,
     markers_q16: [i64; 5],
     positions: [C::NonZero; 5],
-    desired_numerators: [u64; 5],
     word: PhantomData<fn() -> S>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct P2QuantileDelta<C: CounterWord, S>(P2Quantile<C, S>);
-
-const fn initial_desired_numerators(quantile: Quantile) -> [u64; 5] {
-    let d = quantile.denominator().get() as u64;
-    let q = quantile.numerator() as u64;
-    [2 * d, 2 * d + 4 * q, 2 * d + 8 * q, 6 * d + 4 * q, 10 * d]
-}
 
 impl<C: CounterWord, S: P2Word> P2Quantile<C, S> {
     /// Creates an empty estimator for `0 < quantile < 1`, rejecting `0` or `1` with [`Error::InvalidConfiguration`].
@@ -122,7 +117,6 @@ impl<C: CounterWord, S: P2Word> P2Quantile<C, S> {
             samples: C::ZERO,
             markers_q16: [0; 5],
             positions: <C as crate::sealed::CounterWord>::ONE_TO_FIVE,
-            desired_numerators: initial_desired_numerators(quantile),
             word: PhantomData,
         })
     }
@@ -138,7 +132,6 @@ impl<C: CounterWord, S: P2Word> P2Quantile<C, S> {
         self.samples = C::ZERO;
         self.markers_q16 = [0; 5];
         self.positions = <C as crate::sealed::CounterWord>::ONE_TO_FIVE;
-        self.desired_numerators = initial_desired_numerators(self.quantile);
     }
 }
 
@@ -266,10 +259,10 @@ const fn insert_warmup(markers: &mut [i64; 5], retained: u64, sample_q16: i64) {
 
 c0nst::c0nst! {
     #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::question_mark, clippy::too_many_arguments)]
     c0nst fn step_marker<const NARROW: bool, C: [c0nst] CounterWord>(
-        desired_denominator: u64,
-        desired: u64,
+        desired_denominator: u128,
+        desired: u128,
         lower_pos: C::NonZero,
         pos: &mut C::NonZero,
         upper_pos: C::NonZero,
@@ -280,15 +273,15 @@ c0nst::c0nst! {
         let p_low = C::nonzero_get(lower_pos).to_u64();
         let p_cur = C::nonzero_get(*pos).to_u64();
         let p_high = C::nonzero_get(upper_pos).to_u64();
-        let Some(actual_scaled) = p_cur.checked_mul(desired_denominator) else {
-            return Err(Error::Overflow);
-        };
+        // `desired < 2^97` and `p_cur * desired_denominator < 2^97`, so both fit `i128`.
+        let actual_scaled = (p_cur as u128) * desired_denominator;
         let delta = (desired as i128) - (actual_scaled as i128);
+        let threshold = desired_denominator as i128;
         let spacing_up = p_high - p_cur;
         let spacing_down = p_cur - p_low;
-        let step = if delta >= desired_denominator as i128 && spacing_up > 1 {
+        let step = if delta >= threshold && spacing_up > 1 {
             Step::Up
-        } else if delta <= -(desired_denominator as i128) && spacing_down > 1 {
+        } else if delta <= -threshold && spacing_down > 1 {
             Step::Down
         } else {
             return Ok(());
@@ -322,7 +315,6 @@ c0nst::c0nst! {
         samples: &mut C,
         markers: &mut [i64; 5],
         positions: &mut [C::NonZero; 5],
-        desired_numerators: &mut [u64; 5],
         sample_q16: i64,
     ) -> Result<(), Error> {
         let Some(next_samples) = (*samples).checked_add(C::ONE) else {
@@ -335,18 +327,14 @@ c0nst::c0nst! {
             return Ok(());
         }
 
-        let [_, d1, d2, d3, d4] = desired_numerators;
-        let q = quantile.numerator() as u64;
-        let d = quantile.denominator().get() as u64;
+        // `retained <= 2^64 - 2` and `q < d < 2^32`, so `d1 < d2 < d3 < 2 * d * (retained + 1) < 2^97`.
+        let q = quantile.numerator() as u128;
+        let d = quantile.denominator().get() as u128;
         let desired_denominator = 2 * d;
-        // `d0 < d1 < d2 < d3 < d4` for all `0 < q < d`, so `d4 + 2 * d` overflows `u64` first.
-        let Some(next_d4) = (*d4).checked_add(desired_denominator) else {
-            return Err(Error::Overflow);
-        };
-        *d1 += q;
-        *d2 += 2 * q;
-        *d3 += d + q;
-        *d4 = next_d4;
+        let rq = (retained as u128) * q;
+        let d1 = desired_denominator + rq;
+        let d2 = desired_denominator + 2 * rq;
+        let d3 = ((retained as u128) + 2) * d + rq;
 
         let [m0, m1, m2, m3, m4] = markers;
         let k = if sample_q16 < *m0 {
@@ -378,15 +366,15 @@ c0nst::c0nst! {
         }
         *p4 = <C as crate::sealed::CounterWord>::step_up_bounded(*p4);
 
-        match step_marker::<NARROW, C>(desired_denominator, *d1, *p0, p1, *p2, *m0, m1, *m2) {
+        match step_marker::<NARROW, C>(desired_denominator, d1, *p0, p1, *p2, *m0, m1, *m2) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        match step_marker::<NARROW, C>(desired_denominator, *d2, *p1, p2, *p3, *m1, m2, *m3) {
+        match step_marker::<NARROW, C>(desired_denominator, d2, *p1, p2, *p3, *m1, m2, *m3) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        match step_marker::<NARROW, C>(desired_denominator, *d3, *p2, p3, *p4, *m2, m3, *m4) {
+        match step_marker::<NARROW, C>(desired_denominator, d3, *p2, p3, *p4, *m2, m3, *m4) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
@@ -401,19 +389,16 @@ c0nst::c0nst! {
         samples: &mut C,
         markers_q16: &mut [i64; 5],
         positions: &mut [C::NonZero; 5],
-        desired_numerators: &mut [u64; 5],
         sample_q16: i64,
     ) -> Result<(), Error> {
         let mut next_samples = *samples;
         let mut next_markers = *markers_q16;
         let mut next_positions = *positions;
-        let mut next_desired = *desired_numerators;
         match advance_q16::<true, C>(
             quantile,
             &mut next_samples,
             &mut next_markers,
             &mut next_positions,
-            &mut next_desired,
             sample_q16,
         ) {
             Ok(()) => {}
@@ -422,13 +407,12 @@ c0nst::c0nst! {
         *samples = next_samples;
         *markers_q16 = next_markers;
         *positions = next_positions;
-        *desired_numerators = next_desired;
         Ok(())
     }
 
     impl<C: CounterWord, S: P2Word> P2Quantile<C, S> {
-        /// Accepts one sample transactionally, stepping inner markers by `±1` via nearest-ties-away
-        /// parabolic prediction (linear fallback); returns [`Error::Overflow`] if `C`, `u64` desired positions, or `i128`/`u128` parabolic terms overflow.
+        /// Updates state transactionally (`±1` nearest-ties-away parabolic steps, linear fallback);
+        /// returns [`Error::Overflow`] if `C` or `i128`/`u128` parabolic terms overflow.
         #[inline]
         pub c0nst fn update(&mut self, sample: S) -> Result<(), Error>
         where
@@ -440,7 +424,6 @@ c0nst::c0nst! {
                 &mut self.samples,
                 &mut self.markers_q16,
                 &mut self.positions,
-                &mut self.desired_numerators,
                 sample.to_i64() << 16,
             )
         }
@@ -491,6 +474,7 @@ c0nst::c0nst! {
                 quantile: self.quantile,
                 estimate_q16,
                 markers,
+                fractional_bits: 16_u32.saturating_add(S::FRACTIONAL_BITS),
                 quality,
             })
         }
@@ -516,7 +500,6 @@ c0nst::c0nst! {
                 &mut next.samples,
                 &mut next.markers_q16,
                 &mut next.positions,
-                &mut next.desired_numerators,
                 sample.to_i64() << 16,
             ) {
                 Ok(()) => Ok(P2QuantileDelta(next)),
@@ -726,6 +709,11 @@ mod tests {
                 "{context}"
             );
             assert_eq!(snapshot.samples.get(), oracle.samples, "{context}");
+            assert_eq!(
+                snapshot.fractional_bits,
+                16 + S::FRACTIONAL_BITS,
+                "{context}"
+            );
             if snapshot.samples.get() < 5 {
                 assert_eq!(snapshot.markers, None, "{context}");
                 assert_eq!(snapshot.quality, Quality::Complete, "{context}");
@@ -793,10 +781,33 @@ mod tests {
         let i16_snaps = check_word::<i16>(&shared, (1, 2), |x| x as i16);
         assert_eq!(check_word::<i8>(&shared, (1, 2), |x| x as i8), i16_snaps);
         assert_eq!(check_word::<i32>(&shared, (1, 2), |x| x as i32), i16_snaps);
+        let fixed_snaps =
+            check_word::<FixedI8<U4>>(&shared, (1, 2), |x| FixedI8::from_bits(x as i8));
+        assert!(fixed_snaps.iter().all(|s| s.fractional_bits == 20));
         assert_eq!(
-            check_word::<FixedI8<U4>>(&shared, (1, 2), |x| FixedI8::from_bits(x as i8)),
+            fixed_snaps
+                .into_iter()
+                .map(|s| P2QuantileSnapshot {
+                    fractional_bits: 16,
+                    ..s
+                })
+                .collect::<Vec<_>>(),
             i16_snaps
         );
+
+        let unreduced_q = Quantile::new(1 << 30, 1 << 31).unwrap();
+        let unreduced_snaps = check_word::<i16>(&shared, (1 << 30, 1 << 31), |x| x as i16);
+        assert_eq!(
+            unreduced_snaps
+                .into_iter()
+                .map(|s| P2QuantileSnapshot {
+                    quantile: Quantile::new(1, 2).unwrap(),
+                    ..s
+                })
+                .collect::<Vec<_>>(),
+            i16_snaps
+        );
+        assert_eq!(unreduced_q.numerator(), 1 << 30);
     }
 
     #[test]
@@ -860,22 +871,20 @@ mod tests {
         }
     }
 
-    fn u64_median_at<S: P2Word>(positions: [u64; 5], heights_q16: [i64; 5]) -> P2Quantile<u64, S> {
-        let mut estimator =
-            P2Quantile::<u64, S>::new(Quantile::new(1, 2).expect("valid")).expect("valid");
+    fn u64_at<S: P2Word>(
+        quantile: Quantile,
+        positions: [u64; 5],
+        heights_q16: [i64; 5],
+    ) -> P2Quantile<u64, S> {
+        let mut estimator = P2Quantile::<u64, S>::new(quantile).expect("valid");
         estimator.samples = positions[4];
         estimator.positions = positions.map(|p| NonZeroU64::new(p).unwrap());
         estimator.markers_q16 = heights_q16;
-        // Median desired numerators (`2 * d == 4`) at sample `n`: `[4, n + 3, 2n + 2, 3n + 1, 4n]`.
-        let n = positions[4];
-        estimator.desired_numerators = [
-            4,
-            n.saturating_add(3),
-            n.saturating_mul(2).saturating_add(2),
-            n.saturating_mul(3).saturating_add(1),
-            n.saturating_mul(4),
-        ];
         estimator
+    }
+
+    fn u64_median_at<S: P2Word>(positions: [u64; 5], heights_q16: [i64; 5]) -> P2Quantile<u64, S> {
+        u64_at(Quantile::new(1, 2).expect("valid"), positions, heights_q16)
     }
 
     fn long_run_word<S: P2Word>(
@@ -886,30 +895,27 @@ mod tests {
     ) -> P2Quantile<u32, S> {
         let quantile = Quantile::new(numerator, denominator).expect("valid");
         let mut estimator = P2Quantile::<u32, S>::new(quantile).expect("valid");
-        let (q, d, n) = (
-            u64::from(numerator),
-            u64::from(denominator),
-            u64::from(samples),
+        let (q, d, r) = (
+            u128::from(numerator),
+            u128::from(denominator),
+            u128::from(samples - 1),
         );
-        let steps = n - 5;
-        estimator.samples = samples;
-        estimator.desired_numerators = [
+        let desired = [
             2 * d,
-            2 * d + 4 * q + steps * q,
-            2 * d + 8 * q + steps * 2 * q,
-            6 * d + 4 * q + steps * (d + q),
-            2 * d * n,
+            2 * d + r * q,
+            2 * d + 2 * r * q,
+            (r + 2) * d + r * q,
+            2 * d * (r + 1),
         ];
-        estimator.positions = estimator
-            .desired_numerators
-            .map(|desired| NonZeroU32::new((desired / (2 * d)) as u32).unwrap());
+        estimator.samples = samples;
+        estimator.positions = desired.map(|num| NonZeroU32::new((num / (2 * d)) as u32).unwrap());
         assert!(estimator.positions.is_sorted_by(|a, b| a < b));
         estimator.markers_q16 = heights.map(|value| value << 16);
         estimator
     }
 
     #[test]
-    fn invalid_quantiles_counter_limits_and_all_u64_overflow_arms_are_transactional() {
+    fn invalid_quantiles_counter_limits_and_parabolic_overflows_are_transactional() {
         assert_eq!(
             P2Quantile::<u32, i16>::new(Quantile::new(0, 4).unwrap()),
             Err(Error::InvalidConfiguration)
@@ -965,50 +971,69 @@ mod tests {
         );
 
         let denominator = 1_u32 << 31;
-        let mut at_2_31 = long_run_word::<i16>(
+        let mut reduced = long_run_word::<i16>(1, 2, u32::MAX - 1, [-32768, -10, 0, 10, 32767]);
+        let mut unreduced = long_run_word::<i16>(
             denominator / 2,
             denominator,
             u32::MAX - 1,
             [-32768, -10, 0, 10, 32767],
         );
-        at_2_31.update(0).unwrap();
-        assert_eq!(at_2_31.samples, u32::MAX);
+        reduced.positions[2] = NonZeroU32::new(reduced.positions[2].get() - 1).unwrap();
+        unreduced.positions[2] = NonZeroU32::new(unreduced.positions[2].get() - 1).unwrap();
+        reduced.update(0).unwrap();
+        unreduced.update(0).unwrap();
+        assert_eq!(unreduced.samples, u32::MAX);
+        assert_eq!(
+            P2QuantileSnapshot {
+                quantile: reduced.quantile(),
+                ..unreduced.snapshot().unwrap()
+            },
+            reduced.snapshot().unwrap()
+        );
 
         let big_denom = u32::MAX;
-        let last = u32::try_from(u64::MAX / (2 * u64::from(big_denom))).unwrap();
-        let mut denom_overflow = long_run_word::<i16>(
+        let mut max_denom = long_run_word::<i16>(
             big_denom / 2,
             big_denom,
-            last - 1,
+            u32::MAX - 1,
             [-32768, -10, 0, 10, 32767],
         );
-        denom_overflow.update(0).unwrap();
-        let before_denom = denom_overflow;
-        assert_eq!(denom_overflow.update(0), Err(Error::Overflow));
-        assert_eq!(denom_overflow, before_denom);
+        max_denom.update(0).unwrap();
+        assert_eq!(max_denom.samples, u32::MAX);
+        let before_max = max_denom;
+        assert_eq!(max_denom.update(0), Err(Error::Overflow));
+        assert_eq!(max_denom, before_max);
 
         let spacing = 1_u64 << 33;
-        let mut wide_ok = u64_median_at::<i16>(
-            [
-                1,
-                1 + spacing,
-                1 + 2 * spacing,
-                1 + 3 * spacing,
-                1 + 4 * spacing,
-            ],
-            [0, 1 << 16, 2 << 16, 3 << 16, 4 << 16],
+        let wide_positions = [
+            1,
+            1 + spacing,
+            1 + 2 * spacing - 1,
+            1 + 3 * spacing,
+            1 + 4 * spacing,
+        ];
+        let wide_heights = [0, 1 << 16, 2 << 16, 3 << 16, 4 << 16];
+        let mut wide_ok = u64_median_at::<i16>(wide_positions, wide_heights);
+        let mut wide_unreduced = u64_at::<i16>(
+            Quantile::new(1 << 30, 1 << 31).unwrap(),
+            wide_positions,
+            wide_heights,
         );
         wide_ok.update(2).unwrap();
-        assert!(wide_ok.snapshot().unwrap().samples.get() > u64::from(u32::MAX));
-
-        let mut actual_scaled_ovf = u64_median_at::<i16>(
-            [1, 1 << 62, (1 << 62) + 2, (1 << 62) + 4, (1 << 62) + 8],
-            [0, 1 << 16, 2 << 16, 3 << 16, 4 << 16],
+        wide_unreduced.update(2).unwrap();
+        let wide_snap = wide_ok.snapshot().unwrap();
+        assert!(wide_snap.samples.get() > u64::from(u32::MAX));
+        assert_eq!(
+            wide_snap.markers.unwrap().positions[2].get(),
+            1 + 2 * spacing
         );
-        actual_scaled_ovf.desired_numerators = [4, 10, 20, 30, 40];
-        let before = actual_scaled_ovf;
-        assert_eq!(actual_scaled_ovf.update(2), Err(Error::Overflow));
-        assert_eq!(actual_scaled_ovf, before);
+        assert_eq!(
+            P2QuantileSnapshot {
+                quantile: wide_ok.quantile(),
+                ..wide_unreduced.snapshot().unwrap()
+            },
+            wide_snap
+        );
 
         let min_q16 = i64::from(i32::MIN) << 16;
         let max_q16 = i64::from(i32::MAX) << 16;
@@ -1045,6 +1070,34 @@ mod tests {
         let before = denom_ovf;
         assert_eq!(denom_ovf.update(0), Err(Error::Overflow));
         assert_eq!(denom_ovf, before);
+
+        let mut m2_ovf = u64_median_at::<i32>(
+            [
+                1,
+                (1 << 58) + 1,
+                (1 << 58) + 1 + (1 << 45),
+                (1 << 58) + 1 + (2 << 45),
+                1 << 60,
+            ],
+            [0; 5],
+        );
+        let before = m2_ovf;
+        assert_eq!(m2_ovf.update(0), Err(Error::Overflow));
+        assert_eq!(m2_ovf, before);
+
+        let mut m3_ovf = u64_median_at::<i32>(
+            [
+                1,
+                (1 << 58) + 1,
+                (1 << 59) + 1,
+                (1 << 59) + 1 + (1 << 45),
+                1 << 60,
+            ],
+            [0; 5],
+        );
+        let before = m3_ovf;
+        assert_eq!(m3_ovf.update(0), Err(Error::Overflow));
+        assert_eq!(m3_ovf, before);
     }
 
     #[test]
