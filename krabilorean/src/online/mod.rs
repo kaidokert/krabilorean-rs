@@ -94,7 +94,7 @@ c0nst::c0nst! {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Disabled;
 
-/// Configured empty profile for `const` [`IntervalHistory`](crate::interval::IntervalHistory) construction.
+/// Configured empty profile template for `const` [`IntervalHistory`](crate::interval::IntervalHistory), [`Stratified`](crate::stratified::Stratified), and [`Banded`](crate::stratified::Banded) construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EmptyOnlineProfile<P: Copy> {
     profile: P,
@@ -885,7 +885,7 @@ c0nst::c0nst! {
         }
     }
 
-    /// Sealed trait for [`OnlineProcessor`] and [`AdaptiveProcessor`] profiles whose selected slots all support bounded merge.
+    /// Sealed trait for online profiles and containers whose state supports bounded transactional merge.
     pub c0nst trait MergeableOnline: [c0nst] crate::sealed::MergeableOnline + Copy {
         /// The sample word the profile accepts.
         type Sample: Copy;

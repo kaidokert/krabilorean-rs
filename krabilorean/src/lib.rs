@@ -33,6 +33,7 @@ pub mod policy;
 pub mod profiles;
 pub mod quality;
 pub mod sample;
+pub mod stratified;
 pub mod view;
 pub mod windowed;
 
@@ -587,6 +588,36 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0277
     //! use krabilorean::online::{AdaptiveBuilder, Disabled};
     //! let _ = AdaptiveBuilder::<i16>::new().variance(Disabled);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::{CoreMergeProfile, core_merge_profile};
+    //! use krabilorean::stratified::Banded;
+    //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
+    //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("valid");
+    //! let _ = Banded::<CoreMergeProfile<Checked, i16>, 32, u32, i16, _>::new(
+    //!     precomputed,
+    //!     core_merge_profile(),
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::distribution::Quantile;
+    //! use krabilorean::online::{AdaptiveBuilder, P2Quantile};
+    //! use krabilorean::stratified::Stratified;
+    //! let q = Quantile::new(1, 2).unwrap();
+    //! let p = AdaptiveBuilder::<i16>::new()
+    //!     .quantile(P2Quantile::<u32, _>::new(q).unwrap())
+    //!     .build();
+    //! let _ = Stratified::<_, 2, u32>::new(p);
+    //! ```
+    //!
+    //! ```compile_fail,E0451
+    //! use core::num::NonZeroUsize;
+    //! use krabilorean::stratified::GroupId;
+    //! let _ = GroupId::<3> { one_based: NonZeroUsize::MIN };
     //! ```
 }
 
