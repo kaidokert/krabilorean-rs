@@ -574,6 +574,20 @@ pub mod __compile_fail_doctests {
     //! let right = left;
     //! let _ = left.merge(&right);
     //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::distribution::Quantile;
+    //! use krabilorean::online::{AdaptiveBuilder, P2Quantile};
+    //! let q = Quantile::new(1, 2).unwrap();
+    //! let _ = AdaptiveBuilder::<i16>::new()
+    //!     .quantile(P2Quantile::<u32, _>::new(q).unwrap())
+    //!     .quantile(P2Quantile::<u32, _>::new(q).unwrap());
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::online::{AdaptiveBuilder, Disabled};
+    //! let _ = AdaptiveBuilder::<i16>::new().variance(Disabled);
+    //! ```
 }
 
 #[cfg(test)]

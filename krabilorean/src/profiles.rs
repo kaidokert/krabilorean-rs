@@ -3,10 +3,11 @@
 use crate::Error;
 use crate::histogram::HistogramBounds;
 use crate::online::{
-    AdaptiveProcessor, AdaptiveSnapshot, CentroidHistogram, Disabled, EmptyOnlineProfile,
-    ExactCategoricalTable, Extrema, HeavyHitters, HigherMomentWord, HigherMoments, LagCorrelations,
-    LinearHistogram, OnlineBuilder, OnlineProcessor, OnlineSnapshot, PowerOfTwoHistogram,
-    RunningMoments, SuccessiveDifference, ThresholdCrossings, ThresholdRuns,
+    AdaptiveBuilder, AdaptiveProcessor, AdaptiveSnapshot, CentroidHistogram, Disabled,
+    EmptyOnlineProfile, ExactCategoricalTable, Extrema, HeavyHitters, HigherMomentWord,
+    HigherMoments, LagCorrelations, LinearHistogram, OnlineBuilder, OnlineProcessor,
+    OnlineSnapshot, PowerOfTwoHistogram, RunningMoments, SuccessiveDifference, ThresholdCrossings,
+    ThresholdRuns,
 };
 use crate::policy::{Checked, OverflowPolicy};
 use crate::sample::{HistogramWord, MomentWord, SignedWord};
@@ -369,16 +370,13 @@ pub const fn interval_shape_empty<
         Ok(centroids) => centroids,
         Err(error) => return Err(error),
     };
-    Ok(EmptyOnlineProfile::new(AdaptiveProcessor::new(
-        Disabled,
-        HigherMoments::new(),
-        lag_correlations,
-        Disabled,
-        Disabled,
-        Disabled,
-        Disabled,
-        centroids,
-    )))
+    Ok(EmptyOnlineProfile::new(
+        AdaptiveBuilder::<S>::new()
+            .higher_moments(HigherMoments::new())
+            .lag_correlations(lag_correlations)
+            .centroids(centroids)
+            .build(),
+    ))
 }
 
 /// Builds an empty [`IntervalShapeProfile`].

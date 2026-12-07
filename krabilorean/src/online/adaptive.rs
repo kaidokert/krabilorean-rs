@@ -9,56 +9,85 @@ use super::{
 };
 use crate::Error;
 
-trait VarianceSlot<S> {}
-trait HigherMomentsSlot<S> {}
-trait LagSlot<S> {}
-trait OrdinalDriftSlot<S> {}
-trait TransientSlot<S> {}
-trait HistogramSlot<S> {}
-trait QuantileSlot<S> {}
-trait CentroidSlot<S> {}
-
-impl<S> VarianceSlot<S> for Disabled {}
-impl<const A: u32, const F: u32, R, O, C, S> VarianceSlot<S> for EwVariance<A, F, R, O, C, S> {}
-
-impl<S> HigherMomentsSlot<S> for Disabled {}
-impl<O, C: crate::policy::CounterWord, S: super::HigherMomentWord> HigherMomentsSlot<S>
-    for HigherMoments<O, C, S>
-{
+macro_rules! slot_role {
+    ($slot:ident, $active:ident) => {
+        trait $slot<S> {}
+        trait $active<S>: $slot<S> {}
+        impl<S> $slot<S> for Disabled {}
+    };
 }
 
-impl<S> LagSlot<S> for Disabled {}
-impl<const LAGS: usize, O, C, S: crate::sample::SignedWord> LagSlot<S>
-    for LagCorrelations<LAGS, O, C, S>
-{
+macro_rules! impl_active_slot {
+    ($slot:ident, $active:ident, [$($generics:tt)*] $ty:ty) => {
+        impl<$($generics)*> $slot<S> for $ty {}
+        impl<$($generics)*> $active<S> for $ty {}
+    };
 }
 
-impl<S> OrdinalDriftSlot<S> for Disabled {}
-impl<const SHORT: usize, const LONG: usize, O, C, S> OrdinalDriftSlot<S>
-    for OrdinalDrift<SHORT, LONG, O, C, S>
-{
-}
+slot_role!(VarianceSlot, ActiveVarianceSlot);
+slot_role!(HigherMomentsSlot, ActiveHigherMomentsSlot);
+slot_role!(LagSlot, ActiveLagSlot);
+slot_role!(OrdinalDriftSlot, ActiveOrdinalDriftSlot);
+slot_role!(TransientSlot, ActiveTransientSlot);
+slot_role!(HistogramSlot, ActiveHistogramSlot);
+slot_role!(QuantileSlot, ActiveQuantileSlot);
+slot_role!(CentroidSlot, ActiveCentroidSlot);
 
-impl<S> TransientSlot<S> for Disabled {}
-impl<const A: u32, const F: u32, R, O, C, S> TransientSlot<S>
-    for TransientIndicator<A, F, R, O, C, S>
-{
-}
-
-impl<S> HistogramSlot<S> for Disabled {}
-impl<const BINS: usize, O, C, S, B> HistogramSlot<S> for LinearHistogram<BINS, O, C, S, B> {}
-impl<const N: usize, O, C, S> HistogramSlot<S> for PowerOfTwoHistogram<N, O, C, S> {}
-impl<const CAPACITY: usize, O, C, S> HistogramSlot<S> for ExactCategoricalTable<CAPACITY, O, C, S> {}
-impl<const CAPACITY: usize, O, C, S> HistogramSlot<S> for HeavyHitters<CAPACITY, O, C, S> {}
-
-impl<S> QuantileSlot<S> for Disabled {}
-impl<C: crate::policy::CounterWord, S> QuantileSlot<S> for P2Quantile<C, S> {}
-
-impl<S> CentroidSlot<S> for Disabled {}
-impl<const CAPACITY: usize, O, C: crate::policy::CounterWord, S> CentroidSlot<S>
-    for CentroidHistogram<CAPACITY, O, C, S>
-{
-}
+impl_active_slot!(
+    VarianceSlot,
+    ActiveVarianceSlot,
+    [const A: u32, const F: u32, R, O, C, S] EwVariance<A, F, R, O, C, S>
+);
+impl_active_slot!(
+    HigherMomentsSlot,
+    ActiveHigherMomentsSlot,
+    [O, C: crate::policy::CounterWord, S: super::HigherMomentWord] HigherMoments<O, C, S>
+);
+impl_active_slot!(
+    LagSlot,
+    ActiveLagSlot,
+    [const LAGS: usize, O, C, S: crate::sample::SignedWord] LagCorrelations<LAGS, O, C, S>
+);
+impl_active_slot!(
+    OrdinalDriftSlot,
+    ActiveOrdinalDriftSlot,
+    [const SHORT: usize, const LONG: usize, O, C, S] OrdinalDrift<SHORT, LONG, O, C, S>
+);
+impl_active_slot!(
+    TransientSlot,
+    ActiveTransientSlot,
+    [const A: u32, const F: u32, R, O, C, S] TransientIndicator<A, F, R, O, C, S>
+);
+impl_active_slot!(
+    HistogramSlot,
+    ActiveHistogramSlot,
+    [const BINS: usize, O, C, S, B] LinearHistogram<BINS, O, C, S, B>
+);
+impl_active_slot!(
+    HistogramSlot,
+    ActiveHistogramSlot,
+    [const N: usize, O, C, S] PowerOfTwoHistogram<N, O, C, S>
+);
+impl_active_slot!(
+    HistogramSlot,
+    ActiveHistogramSlot,
+    [const CAPACITY: usize, O, C, S] ExactCategoricalTable<CAPACITY, O, C, S>
+);
+impl_active_slot!(
+    HistogramSlot,
+    ActiveHistogramSlot,
+    [const CAPACITY: usize, O, C, S] HeavyHitters<CAPACITY, O, C, S>
+);
+impl_active_slot!(
+    QuantileSlot,
+    ActiveQuantileSlot,
+    [C: crate::policy::CounterWord, S] P2Quantile<C, S>
+);
+impl_active_slot!(
+    CentroidSlot,
+    ActiveCentroidSlot,
+    [const CAPACITY: usize, O, C: crate::policy::CounterWord, S] CentroidHistogram<CAPACITY, O, C, S>
+);
 
 c0nst::c0nst! {
     /// Sealed trait for configured [`AdaptiveProcessor`] instances.
@@ -79,26 +108,296 @@ c0nst::c0nst! {
     }
 }
 
+/// Type-state builder for [`AdaptiveProcessor`] over sample word `S` (unselected slots remain [`Disabled`]).
+///
+/// ```
+/// use krabilorean::arithmetic::NearestTiesAway;
+/// use krabilorean::distribution::Quantile;
+/// use krabilorean::online::{AdaptiveBuilder, EwVariance, LagCorrelations, P2Quantile};
+/// use krabilorean::policy::Checked;
+///
+/// let mut processor = AdaptiveBuilder::<i32>::new()
+///     .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u32, _>::new()?)
+///     .lag_correlations(LagCorrelations::<2, Checked, u32, _>::new()?)
+///     .quantile(P2Quantile::<u32, _>::new(Quantile::new(1, 2)?)?)
+///     .build();
+/// for sample in [-100_000_i32, 40_000, 70_000, -20_000, 15_000] {
+///     processor.update(sample)?;
+/// }
+/// assert_eq!(processor.snapshot().quantile.expect("non-empty").estimate_q16, 15_000 << 16);
+/// # Ok::<(), krabilorean::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct AdaptiveBuilder<
+    S,
+    V = Disabled,
+    K = Disabled,
+    L = Disabled,
+    D = Disabled,
+    T = Disabled,
+    H = Disabled,
+    Q = Disabled,
+    C = Disabled,
+> {
+    variance: V,
+    higher_moments: K,
+    lag_correlations: L,
+    ordinal_drift: D,
+    transient: T,
+    histogram: H,
+    quantile: Q,
+    centroids: C,
+    word: PhantomData<fn() -> S>,
+}
+
+impl<S: Copy> AdaptiveBuilder<S> {
+    /// Creates a builder for sample word `S` with all slots [`Disabled`].
+    pub const fn new() -> Self {
+        Self {
+            variance: Disabled,
+            higher_moments: Disabled,
+            lag_correlations: Disabled,
+            ordinal_drift: Disabled,
+            transient: Disabled,
+            histogram: Disabled,
+            quantile: Disabled,
+            centroids: Disabled,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy> Default for AdaptiveBuilder<S> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<S: Copy, K: Copy, L: Copy, D: Copy, T: Copy, H: Copy, Q: Copy, C: Copy>
+    AdaptiveBuilder<S, Disabled, K, L, D, T, H, Q, C>
+{
+    /// Selects the [`EwVariance`] slot.
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn variance<V: ActiveVarianceSlot<S> + Slot<S> + Copy>(
+        self,
+        variance: V,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance,
+            higher_moments: self.higher_moments,
+            lag_correlations: self.lag_correlations,
+            ordinal_drift: self.ordinal_drift,
+            transient: self.transient,
+            histogram: self.histogram,
+            quantile: self.quantile,
+            centroids: self.centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy, V: Copy, L: Copy, D: Copy, T: Copy, H: Copy, Q: Copy, C: Copy>
+    AdaptiveBuilder<S, V, Disabled, L, D, T, H, Q, C>
+{
+    /// Selects the [`HigherMoments`] slot.
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn higher_moments<K: ActiveHigherMomentsSlot<S> + Slot<S> + Copy>(
+        self,
+        higher_moments: K,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance: self.variance,
+            higher_moments,
+            lag_correlations: self.lag_correlations,
+            ordinal_drift: self.ordinal_drift,
+            transient: self.transient,
+            histogram: self.histogram,
+            quantile: self.quantile,
+            centroids: self.centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy, V: Copy, K: Copy, D: Copy, T: Copy, H: Copy, Q: Copy, C: Copy>
+    AdaptiveBuilder<S, V, K, Disabled, D, T, H, Q, C>
+{
+    /// Selects the [`LagCorrelations`] slot.
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn lag_correlations<L: ActiveLagSlot<S> + Slot<S> + Copy>(
+        self,
+        lag_correlations: L,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance: self.variance,
+            higher_moments: self.higher_moments,
+            lag_correlations,
+            ordinal_drift: self.ordinal_drift,
+            transient: self.transient,
+            histogram: self.histogram,
+            quantile: self.quantile,
+            centroids: self.centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy, V: Copy, K: Copy, L: Copy, T: Copy, H: Copy, Q: Copy, C: Copy>
+    AdaptiveBuilder<S, V, K, L, Disabled, T, H, Q, C>
+{
+    /// Selects the [`OrdinalDrift`] slot.
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn ordinal_drift<D: ActiveOrdinalDriftSlot<S> + Slot<S> + Copy>(
+        self,
+        ordinal_drift: D,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance: self.variance,
+            higher_moments: self.higher_moments,
+            lag_correlations: self.lag_correlations,
+            ordinal_drift,
+            transient: self.transient,
+            histogram: self.histogram,
+            quantile: self.quantile,
+            centroids: self.centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy, V: Copy, K: Copy, L: Copy, D: Copy, H: Copy, Q: Copy, C: Copy>
+    AdaptiveBuilder<S, V, K, L, D, Disabled, H, Q, C>
+{
+    /// Selects the [`TransientIndicator`] slot.
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn transient<T: ActiveTransientSlot<S> + Slot<S> + Copy>(
+        self,
+        transient: T,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance: self.variance,
+            higher_moments: self.higher_moments,
+            lag_correlations: self.lag_correlations,
+            ordinal_drift: self.ordinal_drift,
+            transient,
+            histogram: self.histogram,
+            quantile: self.quantile,
+            centroids: self.centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy, V: Copy, K: Copy, L: Copy, D: Copy, T: Copy, Q: Copy, C: Copy>
+    AdaptiveBuilder<S, V, K, L, D, T, Disabled, Q, C>
+{
+    /// Selects the histogram or distribution slot ([`LinearHistogram`], [`PowerOfTwoHistogram`], [`ExactCategoricalTable`], or [`HeavyHitters`]).
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn histogram<H: ActiveHistogramSlot<S> + Slot<S> + Copy>(
+        self,
+        histogram: H,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance: self.variance,
+            higher_moments: self.higher_moments,
+            lag_correlations: self.lag_correlations,
+            ordinal_drift: self.ordinal_drift,
+            transient: self.transient,
+            histogram,
+            quantile: self.quantile,
+            centroids: self.centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy, V: Copy, K: Copy, L: Copy, D: Copy, T: Copy, H: Copy, C: Copy>
+    AdaptiveBuilder<S, V, K, L, D, T, H, Disabled, C>
+{
+    /// Selects the [`P2Quantile`] slot.
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn quantile<Q: ActiveQuantileSlot<S> + Slot<S> + Copy>(
+        self,
+        quantile: Q,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance: self.variance,
+            higher_moments: self.higher_moments,
+            lag_correlations: self.lag_correlations,
+            ordinal_drift: self.ordinal_drift,
+            transient: self.transient,
+            histogram: self.histogram,
+            quantile,
+            centroids: self.centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S: Copy, V: Copy, K: Copy, L: Copy, D: Copy, T: Copy, H: Copy, Q: Copy>
+    AdaptiveBuilder<S, V, K, L, D, T, H, Q, Disabled>
+{
+    /// Selects the [`CentroidHistogram`] slot.
+    #[allow(clippy::type_complexity, private_bounds)]
+    pub const fn centroids<C: ActiveCentroidSlot<S> + Slot<S> + Copy>(
+        self,
+        centroids: C,
+    ) -> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+        AdaptiveBuilder {
+            variance: self.variance,
+            higher_moments: self.higher_moments,
+            lag_correlations: self.lag_correlations,
+            ordinal_drift: self.ordinal_drift,
+            transient: self.transient,
+            histogram: self.histogram,
+            quantile: self.quantile,
+            centroids,
+            word: PhantomData,
+        }
+    }
+}
+
+impl<S, V, K, L, D, T, H, Q, C> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
+    /// Finishes the type-selected [`AdaptiveProcessor`].
+    #[allow(private_bounds)]
+    pub const fn build(self) -> AdaptiveProcessor<S, V, K, L, D, T, H, Q, C>
+    where
+        S: Copy,
+        V: VarianceSlot<S> + Slot<S> + Copy,
+        K: HigherMomentsSlot<S> + Slot<S> + Copy,
+        L: LagSlot<S> + Slot<S> + Copy,
+        D: OrdinalDriftSlot<S> + Slot<S> + Copy,
+        T: TransientSlot<S> + Slot<S> + Copy,
+        H: HistogramSlot<S> + Slot<S> + Copy,
+        Q: QuantileSlot<S> + Slot<S> + Copy,
+        C: CentroidSlot<S> + Slot<S> + Copy,
+    {
+        AdaptiveProcessor::new(
+            self.variance,
+            self.higher_moments,
+            self.lag_correlations,
+            self.ordinal_drift,
+            self.transient,
+            self.histogram,
+            self.quantile,
+            self.centroids,
+        )
+    }
+}
+
 /// Eight independently typed online slots over sample word `S` with independent history contracts, updated transactionally.
 ///
 /// ```
 /// use krabilorean::arithmetic::NearestTiesAway;
 /// use krabilorean::distribution::Quantile;
-/// use krabilorean::online::{
-///     AdaptiveProcessor, Disabled, EwVariance, LagCorrelations, P2Quantile,
-/// };
+/// use krabilorean::online::{AdaptiveBuilder, EwVariance, LagCorrelations, P2Quantile};
 /// use krabilorean::policy::Checked;
 ///
-/// let mut processor = AdaptiveProcessor::new(
-///     EwVariance::<3, 16, NearestTiesAway, Checked, u32, i32>::new()?,
-///     Disabled,
-///     LagCorrelations::<2, Checked, u32, i32>::new()?,
-///     Disabled,
-///     Disabled,
-///     Disabled,
-///     P2Quantile::<u32, i32>::new(Quantile::new(1, 2)?)?,
-///     Disabled,
-/// );
+/// let mut processor = AdaptiveBuilder::<i32>::new()
+///     .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u32, _>::new()?)
+///     .lag_correlations(LagCorrelations::<2, Checked, u32, _>::new()?)
+///     .quantile(P2Quantile::<u32, _>::new(Quantile::new(1, 2)?)?)
+///     .build();
 /// for sample in [-100_000_i32, 40_000, 70_000, -20_000, 15_000] {
 ///     processor.update(sample)?;
 /// }
@@ -488,8 +787,11 @@ mod tests {
     use const_fixed::{FixedI8, FixedI16, FixedI32, FixedU8, FixedU16, FixedU32};
 
     use super::{
-        AdaptiveOnline, AdaptiveProcessor, CentroidSlot, HigherMomentsSlot, HistogramSlot, LagSlot,
-        MergeSlot, OrdinalDriftSlot, QuantileSlot, Slot, TransientSlot, VarianceSlot,
+        ActiveCentroidSlot, ActiveHigherMomentsSlot, ActiveHistogramSlot, ActiveLagSlot,
+        ActiveOrdinalDriftSlot, ActiveQuantileSlot, ActiveTransientSlot, ActiveVarianceSlot,
+        AdaptiveBuilder, AdaptiveOnline, AdaptiveProcessor, CentroidSlot, HigherMomentsSlot,
+        HistogramSlot, LagSlot, MergeSlot, OrdinalDriftSlot, QuantileSlot, Slot, TransientSlot,
+        VarianceSlot,
     };
     use crate::Error;
     use crate::arithmetic::NearestTiesAway;
@@ -526,14 +828,14 @@ mod tests {
         }
     }
 
-    impl<S> VarianceSlot<S> for Budgeted {}
-    impl<S> HigherMomentsSlot<S> for Budgeted {}
-    impl<S> LagSlot<S> for Budgeted {}
-    impl<S> OrdinalDriftSlot<S> for Budgeted {}
-    impl<S> TransientSlot<S> for Budgeted {}
-    impl<S> HistogramSlot<S> for Budgeted {}
-    impl<S> QuantileSlot<S> for Budgeted {}
-    impl<S> CentroidSlot<S> for Budgeted {}
+    impl_active_slot!(VarianceSlot, ActiveVarianceSlot, [S] Budgeted);
+    impl_active_slot!(HigherMomentsSlot, ActiveHigherMomentsSlot, [S] Budgeted);
+    impl_active_slot!(LagSlot, ActiveLagSlot, [S] Budgeted);
+    impl_active_slot!(OrdinalDriftSlot, ActiveOrdinalDriftSlot, [S] Budgeted);
+    impl_active_slot!(TransientSlot, ActiveTransientSlot, [S] Budgeted);
+    impl_active_slot!(HistogramSlot, ActiveHistogramSlot, [S] Budgeted);
+    impl_active_slot!(QuantileSlot, ActiveQuantileSlot, [S] Budgeted);
+    impl_active_slot!(CentroidSlot, ActiveCentroidSlot, [S] Budgeted);
 
     c0nst::c0nst! {
         c0nst impl<S: Copy> Slot<S> for Budgeted {
@@ -582,6 +884,10 @@ mod tests {
     #[test]
     fn disabled_slots_compile_to_zero_bytes() {
         assert_eq!(size_of::<AdaptiveProcessor<i16>>(), 0);
+        assert_eq!(
+            AdaptiveBuilder::<i16>::default().build(),
+            AdaptiveBuilder::<i16>::new().build()
+        );
 
         type VarianceOnly =
             AdaptiveProcessor<i32, EwVariance<3, 16, NearestTiesAway, Checked, u32, i32>>;
@@ -656,8 +962,21 @@ mod tests {
         let mut p2 = P2Quantile::<u32, S>::new(quantile).unwrap();
         let mut centroids = CentroidHistogram::<5, Checked, u32, S>::new().unwrap();
 
-        let mut composed = AdaptiveProcessor::new(
-            variance, higher, lags, drift, transient, histogram, p2, centroids,
+        let mut composed = AdaptiveBuilder::<S>::new()
+            .centroids(centroids)
+            .quantile(p2)
+            .histogram(histogram)
+            .transient(transient)
+            .ordinal_drift(drift)
+            .lag_correlations(lags)
+            .higher_moments(higher)
+            .variance(variance)
+            .build();
+        assert_eq!(
+            composed,
+            AdaptiveProcessor::new(
+                variance, higher, lags, drift, transient, histogram, p2, centroids,
+            )
         );
 
         for step in 0..24_i64 {
@@ -864,16 +1183,11 @@ mod tests {
                 Ok(h) => h,
                 Err(_) => panic!("valid"),
             };
-            let empty = AdaptiveProcessor::new(
-                Disabled,
-                HigherMoments::<Checked, u32, i16>::new(),
-                lags,
-                Disabled,
-                Disabled,
-                hist,
-                Disabled,
-                Disabled,
-            );
+            let empty = AdaptiveBuilder::<i16>::new()
+                .higher_moments(HigherMoments::<Checked, u32, _>::new())
+                .lag_correlations(lags)
+                .histogram(hist)
+                .build();
             let mut left = empty;
             let mut right = empty;
             assert!(

@@ -20,7 +20,7 @@ mod successive_difference;
 mod threshold;
 mod transient;
 
-pub use adaptive::{AdaptiveOnline, AdaptiveProcessor, AdaptiveSnapshot};
+pub use adaptive::{AdaptiveBuilder, AdaptiveOnline, AdaptiveProcessor, AdaptiveSnapshot};
 pub use categorical::{Category, ExactCategoricalSnapshot, ExactCategoricalTable};
 pub use centroid::{Centroid, CentroidHistogram, CentroidHistogramSnapshot};
 pub use crossings::{ThresholdCrossings, ThresholdCrossingsSnapshot};
