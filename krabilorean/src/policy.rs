@@ -119,7 +119,25 @@ c0nst::c0nst! {
 macro_rules! counter_word {
     ($($type:ident, $non_zero:ident, $name:literal, |$quantile:ident, $samples:ident| $rank:expr, |$count:ident| $narrow:expr);* $(;)?) => {$(
         c0nst::c0nst! {
-            c0nst impl crate::sealed::CounterWord for $type {}
+            c0nst impl crate::sealed::CounterWord for $type {
+                const ONE_TO_FIVE: [Self::NonZero; 5] = [
+                    core::num::$non_zero::MIN,
+                    core::num::$non_zero::MIN.saturating_add(1),
+                    core::num::$non_zero::MIN.saturating_add(2),
+                    core::num::$non_zero::MIN.saturating_add(3),
+                    core::num::$non_zero::MIN.saturating_add(4),
+                ];
+
+                #[inline(always)]
+                fn step_up_bounded(pos: Self::NonZero) -> Self::NonZero {
+                    pos.saturating_add(1)
+                }
+
+                #[inline(always)]
+                fn step_down_bounded(pos: Self::NonZero) -> Self::NonZero {
+                    core::num::$non_zero::MIN.saturating_add(pos.get() - 2)
+                }
+            }
 
             c0nst impl CounterWord for $type {
                 const NAME: &'static str = $name;

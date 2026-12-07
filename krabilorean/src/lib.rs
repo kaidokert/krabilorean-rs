@@ -63,7 +63,13 @@ mod sealed {
 
         pub c0nst trait Accumulator {}
 
-        pub c0nst trait CounterWord {}
+        pub c0nst trait CounterWord: [c0nst] const_num_traits::HasNonZero {
+            const ONE_TO_FIVE: [Self::NonZero; 5];
+            /// Exact `pos + 1`; callers must hold `pos < Self::MAX`.
+            fn step_up_bounded(pos: Self::NonZero) -> Self::NonZero;
+            /// Exact `pos - 1`; callers must hold `pos >= 2`.
+            fn step_down_bounded(pos: Self::NonZero) -> Self::NonZero;
+        }
 
         pub c0nst trait ExactBucketView {}
 
@@ -249,6 +255,8 @@ mod sealed {
                 sum_of_cubes: CubeSum,
             ) -> (Option<i32>, Option<i32>);
         }
+
+        pub c0nst trait P2Word: [c0nst] SampleWord {}
     }
 }
 
@@ -506,6 +514,14 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::online::HigherMoments;
     //! use krabilorean::policy::Checked;
     //! let _ = HigherMoments::<Checked, u32, Finite<f32>>::new();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::distribution::Quantile;
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::online::P2Quantile;
+    //! let q = Quantile::new(1, 2).unwrap();
+    //! let _ = P2Quantile::<u32, Finite<f32>>::new(q);
     //! ```
 }
 
