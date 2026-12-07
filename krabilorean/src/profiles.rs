@@ -1,14 +1,16 @@
-//! Preset mergeable [`OnlineProcessor`] type aliases and `const` constructors.
+//! Preset mergeable [`OnlineProcessor`] and [`AdaptiveProcessor`] type aliases and `const` constructors.
 
 use crate::Error;
 use crate::histogram::HistogramBounds;
 use crate::online::{
-    Disabled, EmptyOnlineProfile, ExactCategoricalTable, Extrema, HeavyHitters, LinearHistogram,
-    OnlineBuilder, OnlineProcessor, OnlineSnapshot, PowerOfTwoHistogram, RunningMoments,
-    SuccessiveDifference, ThresholdCrossings, ThresholdRuns,
+    AdaptiveBuilder, AdaptiveProcessor, AdaptiveSnapshot, CentroidHistogram, Disabled,
+    EmptyOnlineProfile, ExactCategoricalTable, Extrema, HeavyHitters, HigherMomentWord,
+    HigherMoments, LagCorrelations, LinearHistogram, OnlineBuilder, OnlineProcessor,
+    OnlineSnapshot, PowerOfTwoHistogram, RunningMoments, SuccessiveDifference, ThresholdCrossings,
+    ThresholdRuns,
 };
-use crate::policy::OverflowPolicy;
-use crate::sample::{HistogramWord, MomentWord};
+use crate::policy::{Checked, OverflowPolicy};
+use crate::sample::{HistogramWord, MomentWord, SignedWord};
 
 /// Exact mergeable extrema, raw moments, and successive-difference profile (`u32` counters).
 pub type CoreMergeProfile<O, S> = OnlineProcessor<
@@ -327,6 +329,68 @@ impl<S: MomentWord + HistogramWord> FullMergeProfileConfig<S> {
     }
 }
 
+/// Mergeable [`HigherMoments`], [`LagCorrelations`], and [`CentroidHistogram`] profile (`LAGS >= 1`, `CENTROIDS >= 3`, `u32` counters, `<=` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`](crate::online::MAX_PROVEN_HIGHER_MOMENT_SAMPLES) samples).
+pub type IntervalShapeProfile<const LAGS: usize, const CENTROIDS: usize, S> = AdaptiveProcessor<
+    S,
+    Disabled,
+    HigherMoments<Checked, u32, S>,
+    LagCorrelations<LAGS, Checked, u32, S>,
+    Disabled,
+    Disabled,
+    Disabled,
+    Disabled,
+    CentroidHistogram<CENTROIDS, Checked, u32, S>,
+>;
+
+/// Snapshot of [`IntervalShapeProfile`].
+pub type IntervalShapeSnapshot<'a, const LAGS: usize, const CENTROIDS: usize, S> = AdaptiveSnapshot<
+    'a,
+    S,
+    Disabled,
+    HigherMoments<Checked, u32, S>,
+    LagCorrelations<LAGS, Checked, u32, S>,
+    Disabled,
+    Disabled,
+    Disabled,
+    Disabled,
+    CentroidHistogram<CENTROIDS, Checked, u32, S>,
+>;
+
+/// Builds an empty [`IntervalShapeProfile`] template for [`IntervalHistory::from_empty`](crate::interval::IntervalHistory::from_empty).
+pub const fn interval_shape_empty<
+    const LAGS: usize,
+    const CENTROIDS: usize,
+    S: SignedWord + HigherMomentWord,
+>() -> Result<EmptyOnlineProfile<IntervalShapeProfile<LAGS, CENTROIDS, S>>, Error> {
+    let lag_correlations = match LagCorrelations::new() {
+        Ok(lags) => lags,
+        Err(error) => return Err(error),
+    };
+    let centroids = match CentroidHistogram::new() {
+        Ok(centroids) => centroids,
+        Err(error) => return Err(error),
+    };
+    Ok(EmptyOnlineProfile::new(
+        AdaptiveBuilder::<S>::new()
+            .higher_moments(HigherMoments::new())
+            .lag_correlations(lag_correlations)
+            .centroids(centroids)
+            .build(),
+    ))
+}
+
+/// Builds an empty [`IntervalShapeProfile`].
+pub const fn interval_shape_profile<
+    const LAGS: usize,
+    const CENTROIDS: usize,
+    S: SignedWord + HigherMomentWord,
+>() -> Result<IntervalShapeProfile<LAGS, CENTROIDS, S>, Error> {
+    match interval_shape_empty::<LAGS, CENTROIDS, S>() {
+        Ok(template) => Ok(template.into_profile()),
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use const_fixed::types::extra::{U4, U8, U16};
@@ -336,17 +400,22 @@ mod tests {
         ActivityMergeProfile, ActivityMergeSnapshot, CoreMergeProfile, CoreMergeSnapshot,
         ExactCategoricalProfile, ExactCategoricalProfileSnapshot, FullMergeProfile,
         FullMergeProfileConfig, FullMergeSnapshot, HeavyHittersProfile,
-        HeavyHittersProfileSnapshot, PowerOfTwoDistributionProfile, PowerOfTwoDistributionSnapshot,
-        activity_merge_empty, activity_merge_profile, core_merge_profile, exact_categorical_empty,
+        HeavyHittersProfileSnapshot, IntervalShapeProfile, IntervalShapeSnapshot,
+        PowerOfTwoDistributionProfile, PowerOfTwoDistributionSnapshot, activity_merge_empty,
+        activity_merge_profile, core_merge_profile, exact_categorical_empty,
         exact_categorical_profile, heavy_hitters_empty, heavy_hitters_profile,
-        power_of_two_distribution_empty, power_of_two_distribution_profile,
+        interval_shape_empty, interval_shape_profile, power_of_two_distribution_empty,
+        power_of_two_distribution_profile,
     };
     use crate::Error;
     use crate::histogram::HistogramBounds;
     use crate::interval::IntervalHistory;
-    use crate::online::OnlineBuilder;
+    use crate::online::{
+        AdaptiveProcessor, CentroidHistogram, Disabled, HigherMomentWord, HigherMoments,
+        LagCorrelations, MAX_PROVEN_HIGHER_MOMENT_SAMPLES, OnlineBuilder,
+    };
     use crate::policy::Checked;
-    use crate::sample::{HistogramWord, MomentWord};
+    use crate::sample::{HistogramWord, MomentWord, SignedWord};
 
     fn check_presets_at_word<S: MomentWord + HistogramWord>() {
         let (min, max) = (S::MIN.to_i64(), S::MAX.to_i64());
@@ -564,9 +633,133 @@ mod tests {
             Ok(t) => IntervalHistory::from_empty(t),
             Err(e) => Err(e),
         };
+        const SHAPE_HIST: Result<IntervalHistory<IntervalShapeProfile<3, 5, i16>, 2, u32>, Error> =
+            match interval_shape_empty() {
+                Ok(t) => IntervalHistory::from_empty(t),
+                Err(e) => Err(e),
+            };
+        const BAD_SHAPE_LAGS: Result<IntervalShapeProfile<0, 5, i16>, Error> =
+            interval_shape_profile();
+        const BAD_SHAPE_CENTROIDS: Result<IntervalShapeProfile<2, 2, i16>, Error> =
+            interval_shape_profile();
+
         assert!(FULL_HIST.is_ok());
         assert!(POW_HIST.is_ok());
         assert!(CAT_HIST.is_ok());
         assert!(HH_HIST.is_ok());
+        assert!(SHAPE_HIST.is_ok());
+        assert_eq!(BAD_SHAPE_LAGS, Err(Error::InvalidConfiguration));
+        assert_eq!(BAD_SHAPE_CENTROIDS, Err(Error::InvalidConfiguration));
+        assert_eq!(
+            interval_shape_profile::<0, 5, i16>(),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            interval_shape_profile::<2, 2, i16>(),
+            Err(Error::InvalidConfiguration)
+        );
+        assert!(interval_shape_empty::<3, 3, i16>().is_ok());
+    }
+
+    fn check_interval_shape_at_word<S: SignedWord + HigherMomentWord>() {
+        let (min, max) = (S::MIN.to_i64(), S::MAX.to_i64());
+        let quarter = (max - min) / 4;
+        let mid = min + (max - min) / 2;
+        let stream: [S; 7] = [
+            S::MIN,
+            S::try_from_i64(min + quarter).expect("in word"),
+            S::try_from_i64(mid).expect("in word"),
+            S::try_from_i64(max - quarter).expect("in word"),
+            S::MAX,
+            S::try_from_i64(mid).expect("in word"),
+            S::MIN,
+        ];
+
+        let mut preset: IntervalShapeProfile<3, 5, S> = interval_shape_profile().expect("valid");
+        let mut manual = AdaptiveProcessor::new(
+            Disabled,
+            HigherMoments::<Checked, u32, S>::new(),
+            LagCorrelations::<3, Checked, u32, S>::new().expect("valid"),
+            Disabled,
+            Disabled,
+            Disabled,
+            Disabled,
+            CentroidHistogram::<5, Checked, u32, S>::new().expect("valid"),
+        );
+        for &sample in &stream {
+            preset.update(sample).unwrap();
+            manual.update(sample).unwrap();
+            let snap: IntervalShapeSnapshot<'_, 3, 5, S> = preset.snapshot();
+            assert_eq!(snap, manual.snapshot());
+        }
+
+        for split in 0..=stream.len() {
+            let mut left_p: IntervalShapeProfile<3, 5, S> = interval_shape_profile().unwrap();
+            let mut right_p: IntervalShapeProfile<3, 5, S> = interval_shape_profile().unwrap();
+            let mut left_m = AdaptiveProcessor::new(
+                Disabled,
+                HigherMoments::<Checked, u32, S>::new(),
+                LagCorrelations::<3, Checked, u32, S>::new().unwrap(),
+                Disabled,
+                Disabled,
+                Disabled,
+                Disabled,
+                CentroidHistogram::<5, Checked, u32, S>::new().unwrap(),
+            );
+            let mut right_m = left_m;
+            for &s in &stream[..split] {
+                left_p.update(s).unwrap();
+                left_m.update(s).unwrap();
+            }
+            for &s in &stream[split..] {
+                right_p.update(s).unwrap();
+                right_m.update(s).unwrap();
+            }
+            left_p.merge(&right_p).unwrap();
+            left_m.merge(&right_m).unwrap();
+            assert_eq!(left_p, left_m);
+        }
+
+        let mut history = IntervalHistory::<IntervalShapeProfile<3, 5, S>, 2, u32>::from_empty(
+            interval_shape_empty().unwrap(),
+        )
+        .unwrap();
+        for &s in &stream[..4] {
+            history.update(s).unwrap();
+        }
+        history.rotate().unwrap();
+        for &s in &stream[4..] {
+            history.update(s).unwrap();
+        }
+        let merged = history.merged_recent_with_active(1).unwrap();
+        assert_eq!(
+            merged.snapshot().higher_moments.unwrap().samples.get(),
+            stream.len() as u32
+        );
+    }
+
+    #[test]
+    fn interval_shape_preset_matches_manual_assembly_and_rejects_overflow_transactionally() {
+        check_interval_shape_at_word::<i8>();
+        check_interval_shape_at_word::<i16>();
+        check_interval_shape_at_word::<i32>();
+        check_interval_shape_at_word::<FixedI8<U4>>();
+        check_interval_shape_at_word::<FixedI16<U8>>();
+        check_interval_shape_at_word::<FixedI32<U16>>();
+
+        let mut full: IntervalShapeProfile<2, 4, i16> = interval_shape_profile().unwrap();
+        for idx in 0..MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
+            full.update(if idx % 2 == 0 { i16::MIN } else { i16::MAX })
+                .unwrap();
+        }
+        let before_full = full;
+        assert_eq!(full.update(0), Err(Error::CapacityExceeded));
+        assert_eq!(full, before_full);
+
+        let mut one: IntervalShapeProfile<2, 4, i16> = interval_shape_profile().unwrap();
+        one.update(1).unwrap();
+        let before_one = one;
+        assert_eq!(one.merge(&full), Err(Error::CapacityExceeded));
+        assert_eq!(one, before_one);
     }
 }

@@ -73,6 +73,8 @@ mod sealed {
 
         pub c0nst trait ExactBucketView {}
 
+        pub c0nst trait AdaptiveOnline {}
+
         pub c0nst trait MergeableOnline {}
 
         pub c0nst trait SampleValue: Sized + IntegerName {
@@ -522,6 +524,69 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::online::P2Quantile;
     //! let q = Quantile::new(1, 2).unwrap();
     //! let _ = P2Quantile::<u32, Finite<f32>>::new(q);
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::online::{AdaptiveProcessor, Disabled, HigherMoments};
+    //! use krabilorean::policy::Checked;
+    //! let _ = AdaptiveProcessor::<i32, _, _, _, _, _, _, _, _>::new(
+    //!     Disabled,
+    //!     HigherMoments::<Checked, u32, i16>::new(),
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::online::{AdaptiveProcessor, Disabled, HigherMoments, LagCorrelations};
+    //! use krabilorean::policy::Checked;
+    //! let lags = LagCorrelations::<2, Checked, u32, i16>::new().unwrap();
+    //! let _ = AdaptiveProcessor::new(
+    //!     Disabled,
+    //!     lags,
+    //!     HigherMoments::<Checked, u32, i16>::new(),
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::distribution::Quantile;
+    //! use krabilorean::online::{AdaptiveProcessor, Disabled, P2Quantile};
+    //! let q = Quantile::new(1, 2).unwrap();
+    //! let mut left = AdaptiveProcessor::new(
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     Disabled,
+    //!     P2Quantile::<u32, i16>::new(q).unwrap(),
+    //!     Disabled,
+    //! );
+    //! let right = left;
+    //! let _ = left.merge(&right);
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::distribution::Quantile;
+    //! use krabilorean::online::{AdaptiveBuilder, P2Quantile};
+    //! let q = Quantile::new(1, 2).unwrap();
+    //! let _ = AdaptiveBuilder::<i16>::new()
+    //!     .quantile(P2Quantile::<u32, _>::new(q).unwrap())
+    //!     .quantile(P2Quantile::<u32, _>::new(q).unwrap());
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::online::{AdaptiveBuilder, Disabled};
+    //! let _ = AdaptiveBuilder::<i16>::new().variance(Disabled);
     //! ```
 }
 

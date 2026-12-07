@@ -1,5 +1,6 @@
 //! Bounded processors that update once for each arriving sample.
 
+mod adaptive;
 mod categorical;
 mod centroid;
 mod crossings;
@@ -19,6 +20,7 @@ mod successive_difference;
 mod threshold;
 mod transient;
 
+pub use adaptive::{AdaptiveBuilder, AdaptiveOnline, AdaptiveProcessor, AdaptiveSnapshot};
 pub use categorical::{Category, ExactCategoricalSnapshot, ExactCategoricalTable};
 pub use centroid::{Centroid, CentroidHistogram, CentroidHistogramSnapshot};
 pub use crossings::{ThresholdCrossings, ThresholdCrossingsSnapshot};
@@ -92,13 +94,17 @@ c0nst::c0nst! {
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Disabled;
 
-/// Unupdated profile from [`OnlineBuilder::build_empty`] for `const` interval construction.
+/// Configured empty profile for `const` [`IntervalHistory`](crate::interval::IntervalHistory) construction.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EmptyOnlineProfile<P: Copy> {
     profile: P,
 }
 
 impl<P: Copy> EmptyOnlineProfile<P> {
+    pub(crate) const fn new(profile: P) -> Self {
+        Self { profile }
+    }
+
     /// Releases the configured empty profile for updates or composition.
     pub const fn into_profile(self) -> P {
         self.profile
@@ -879,7 +885,7 @@ c0nst::c0nst! {
         }
     }
 
-    /// Sealed trait for [`OnlineProcessor`] profiles whose selected slots all support bounded merge.
+    /// Sealed trait for [`OnlineProcessor`] and [`AdaptiveProcessor`] profiles whose selected slots all support bounded merge.
     pub c0nst trait MergeableOnline: [c0nst] crate::sealed::MergeableOnline + Copy {
         /// The sample word the profile accepts.
         type Sample: Copy;
