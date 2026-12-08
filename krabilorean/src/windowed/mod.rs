@@ -2,6 +2,7 @@
 
 mod compact;
 pub mod shape;
+pub mod spectral;
 
 pub use compact::{CompactProfile, CompactResult, CompactWorkspace, SelectedAutocorrelation};
 

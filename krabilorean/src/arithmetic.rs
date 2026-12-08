@@ -423,6 +423,34 @@ pub(crate) const fn ratio_to_q30(numerator: i64, denominator: u64) -> Result<i32
     Ok(signed as i32)
 }
 
+/// Truncated `log2(value)` in unsigned Q16 (63-bit mantissa); `0` for `value <= 1`.
+pub(crate) const fn log2_q16_u128(value: u128) -> u32 {
+    if value <= 1 {
+        return 0;
+    }
+    let integer = 127_u32 - value.leading_zeros();
+    let normalized_u128 = if integer <= 63 {
+        value << (63 - integer)
+    } else {
+        value >> (integer - 63)
+    };
+    let mut normalized = normalized_u128 as u64;
+    let mut fraction = 0_u32;
+    let mut bit = 0_u32;
+    while bit < 16 {
+        let wide = normalized as u128;
+        let squared = (wide * wide) >> 63;
+        if squared >= (2_u128 << 63) {
+            normalized = (squared >> 1) as u64;
+            fraction |= 1_u32 << (15 - bit);
+        } else {
+            normalized = squared as u64;
+        }
+        bit += 1;
+    }
+    (integer << 16) | fraction
+}
+
 #[cfg(test)]
 mod tests {
     use core::num::{NonZeroU32, NonZeroU64, NonZeroU128};
@@ -430,8 +458,8 @@ mod tests {
     use super::{
         BitIndex, NearestTiesAway, Positive, RoundingPolicy, accepted_shift_i64,
         accepted_shift_i128, checked_divide_i128, divide_nearest_i128, divide_nearest_i128_to_i32,
-        divide_nearest_i128_to_i64, divide_u128, isqrt, ratio_to_q30, ratio_to_q30_wide,
-        shl_exact_i128, shl_exact_u128, widen_count, widen_divisor,
+        divide_nearest_i128_to_i64, divide_u128, isqrt, log2_q16_u128, ratio_to_q30,
+        ratio_to_q30_wide, shl_exact_i128, shl_exact_u128, widen_count, widen_divisor,
     };
     use crate::Error;
     use const_num_traits::ShlExact;
@@ -1099,5 +1127,56 @@ mod tests {
             (u128::MAX / ((1 << 64) + 1), u128::MAX % ((1 << 64) + 1))
         );
         assert_eq!(widen_divisor(NonZeroU64::MAX).get(), u128::from(u64::MAX));
+    }
+
+    #[test]
+    fn binary_log_matches_powers_of_two_monotonicity_and_f64_oracle() {
+        const LOG_ZERO: u32 = log2_q16_u128(0);
+        const LOG_ONE: u32 = log2_q16_u128(1);
+        const LOG_EIGHT: u32 = log2_q16_u128(8);
+        assert_eq!((LOG_ZERO, LOG_ONE, LOG_EIGHT), (0, 0, 3 << 16));
+
+        for exponent in 0..=127_u32 {
+            assert_eq!(log2_q16_u128(1_u128 << exponent), exponent << 16);
+        }
+        assert_eq!(log2_q16_u128(u128::MAX), (127 << 16) | 0xFFFF);
+
+        let mut previous = 0_u32;
+        for sample in [
+            0_u128,
+            1,
+            2,
+            3,
+            5,
+            7,
+            9,
+            15,
+            16,
+            17,
+            100,
+            65_535,
+            65_537,
+            (1_u128 << 63) - 1,
+            1_u128 << 63,
+            (1_u128 << 63) + 1,
+            u128::from(u64::MAX),
+            (1_u128 << 64) + 123_456_789,
+            (1_u128 << 96) + (1_u128 << 80),
+            (1_u128 << 127) - 1,
+            1_u128 << 127,
+            u128::MAX,
+        ] {
+            let actual = log2_q16_u128(sample);
+            assert!(actual >= previous, "non-monotonic at {sample}");
+            previous = actual;
+            if sample > 1 {
+                let exact = (sample as f64).log2() * 65_536.0;
+                let expected = exact.floor();
+                assert!(
+                    (f64::from(actual) - expected).abs() <= 1.0,
+                    "sample={sample} actual={actual} expected={expected}"
+                );
+            }
+        }
     }
 }
