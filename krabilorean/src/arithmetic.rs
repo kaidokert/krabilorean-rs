@@ -1141,6 +1141,16 @@ mod tests {
         }
         assert_eq!(log2_q16_u128(u128::MAX), (127 << 16) | 0xFFFF);
 
+        for (sample, expected) in [
+            (3_u128, 103_872_u32),
+            (5, 152_169),
+            (7, 183_982),
+            (10, 217_705),
+            (100, 435_411),
+        ] {
+            assert_eq!(log2_q16_u128(sample), expected, "sample={sample}");
+        }
+
         let mut previous = 0_u32;
         for sample in [
             0_u128,
@@ -1170,12 +1180,15 @@ mod tests {
             assert!(actual >= previous, "non-monotonic at {sample}");
             previous = actual;
             if sample > 1 {
-                let exact = (sample as f64).log2() * 65_536.0;
-                let expected = exact.floor();
-                assert!(
-                    (f64::from(actual) - expected).abs() <= 1.0,
-                    "sample={sample} actual={actual} expected={expected}"
-                );
+                let expected = ((sample as f64).log2() * 65_536.0).floor() as u32;
+                if sample < (1_u128 << 53) {
+                    assert_eq!(actual, expected, "sample={sample}");
+                } else {
+                    assert!(
+                        actual <= expected && expected - actual <= 1,
+                        "sample={sample} actual={actual} expected={expected}"
+                    );
+                }
             }
         }
     }

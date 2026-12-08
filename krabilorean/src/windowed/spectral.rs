@@ -524,9 +524,10 @@ const _: () = assert!(size_of::<Option<BinFrequency>>() == size_of::<BinFrequenc
 /// Borrowed one-sided power-spectrum artifact.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PowerSpectrum<'a> {
-    /// Unnormalized one-sided powers; interior positive-frequency bins are doubled.
+    /// Unnormalized one-sided powers of the `N`-scaled, DC-conditioned, rounded windowed samples;
+    /// interior positive-frequency bins are doubled.
     pub powers: &'a [u64],
-    /// Sum of squared conditioned time-domain samples.
+    /// Sum of squares of the same windowed samples.
     pub time_domain_energy: u64,
     /// Sum of all one-sided powers.
     pub spectral_energy: u64,
@@ -540,17 +541,17 @@ const _: () = assert!(size_of::<Option<PowerSpectrum<'_>>>() == size_of::<PowerS
 
 impl PowerSpectrum<'_> {
     /// Returns the exact rational hertz value for one present bin, or `None` when `bin` is out of
-    /// range or `powers.len()` is outside `2..=MAX_PROVEN_SPECTRAL_SAMPLES / 2 + 1`.
+    /// range or `2 * (powers.len() - 1)` is not a supported transform length ([`spectral_length_is_valid`]).
     pub const fn frequency(&self, bin: u8) -> Option<BinFrequency> {
         let len = self.powers.len();
-        if (bin as usize) >= len || len < 2 || len > MAX_PROVEN_SPECTRAL_SAMPLES / 2 + 1 {
+        let samples = len.saturating_sub(1).saturating_mul(2);
+        if (bin as usize) >= len || !spectral_length_is_valid(samples) {
             return None;
         }
-        let samples = ((len - 1) * 2) as u32;
         Some(BinFrequency {
             bin,
             numerator_hz: (self.sample_rate_hz.get() as u64) * (bin as u64),
-            denominator: NonZeroU32::MIN.saturating_add(samples - 1),
+            denominator: NonZeroU32::MIN.saturating_add((samples as u32).saturating_sub(1)),
         })
     }
 }
@@ -697,7 +698,7 @@ where
             DcKind::RemoveMean => N,
         };
         let (conditioned_sample_evaluations, direct_dft_terms, fft_butterflies) = match B::KIND {
-            SpectrumBackendKind::DirectDft => (N * (bins + 1), N * bins, 0),
+            SpectrumBackendKind::DirectDft => (N * bins, N * (bins - 1), 0),
             SpectrumBackendKind::Radix2Fft => (N, 0, (N / 2) * (N.trailing_zeros() as usize)),
         };
         SpectralRequirements {
@@ -790,6 +791,7 @@ c0nst::c0nst! {
             return Err(Error::InvalidConfiguration);
         };
         let mut time_domain_energy = 0_u64;
+        let mut dc_sum = 0_i64;
         let mut index = 0_usize;
         while index < N {
             let value = match conditioned_sample::<S, V, W, D, N>(samples, index, sum) {
@@ -798,26 +800,32 @@ c0nst::c0nst! {
             };
             let abs = value.unsigned_abs();
             time_domain_energy += abs * abs;
+            dc_sum += value;
             index += 1;
         }
         let root_step = ROOT_TABLE_LEN / N;
         let mut bin = 0_usize;
         let mut rest = &mut *powers_out;
         while let [slot, tail @ ..] = rest {
-            let mut real = 0_i64;
-            let mut imaginary = 0_i64;
-            let mut index = 0_usize;
-            while index < N {
-                let value = match conditioned_sample::<S, V, W, D, N>(samples, index, sum) {
-                    Ok(value) => value,
-                    Err(error) => return Err(error),
-                };
-                let (cosine, sine) = root_q30(bin * index * root_step);
-                real += multiply_q30(value, cosine);
-                imaginary -= multiply_q30(value, sine);
-                index += 1;
+            if bin == 0 {
+                let dc_abs = dc_sum.unsigned_abs();
+                *slot = dc_abs * dc_abs;
+            } else {
+                let mut real = 0_i64;
+                let mut imaginary = 0_i64;
+                let mut index = 0_usize;
+                while index < N {
+                    let value = match conditioned_sample::<S, V, W, D, N>(samples, index, sum) {
+                        Ok(value) => value,
+                        Err(error) => return Err(error),
+                    };
+                    let (cosine, sine) = root_q30(bin * index * root_step);
+                    real += multiply_q30(value, cosine);
+                    imaginary -= multiply_q30(value, sine);
+                    index += 1;
+                }
+                *slot = one_sided_power(real, imaginary, bin, N);
             }
-            *slot = one_sided_power(real, imaginary, bin, N);
             rest = tail;
             bin += 1;
         }
@@ -1717,9 +1725,15 @@ mod tests {
             32
         );
 
-        // Degenerate or oversized slices have no valid frequency spacing.
+        // Degenerate, unsupported, or oversized slices have no valid frequency spacing.
         let rate = NonZeroU32::new(1_000).unwrap();
-        for powers in [&[][..], &[42_u64][..], &[0_u64; 66][..]] {
+        for powers in [
+            &[][..],
+            &[42_u64][..],
+            &[0_u64; 2][..],
+            &[0_u64; 4][..],
+            &[0_u64; 66][..],
+        ] {
             let malformed = PowerSpectrum {
                 powers,
                 time_domain_energy: 0,
@@ -1772,7 +1786,8 @@ mod tests {
         assert_eq!(kept_req.sum_sample_reads, 0);
         assert_eq!(removed_req.sum_sample_reads, N);
         assert_eq!(direct_req.sum_sample_reads, N);
-        assert_eq!(direct_req.direct_dft_terms, N * (N / 2 + 1));
+        assert_eq!(direct_req.conditioned_sample_evaluations, N * (N / 2 + 1));
+        assert_eq!(direct_req.direct_dft_terms, N * (N / 2));
         assert_eq!(direct_req.fft_butterflies, 0);
         assert_eq!(removed_req.direct_dft_terms, 0);
         assert_eq!(removed_req.fft_butterflies, (N / 2) * 7);
@@ -2128,6 +2143,6 @@ mod tests {
         assert_eq!(FFT_OUT.3, 12);
         assert_eq!(DIRECT_OUT.0, 2);
         assert!(DIRECT_OUT.1 > 0);
-        assert_eq!(DIRECT_OUT.2, 40);
+        assert_eq!(DIRECT_OUT.2, 32);
     }
 }
