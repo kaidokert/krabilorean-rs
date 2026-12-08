@@ -310,6 +310,25 @@ mod sealed {
                 internal: Internal,
             ) -> Result<(), crate::Error>;
         }
+
+        pub c0nst trait SpectralWord: [c0nst] SampleWord {}
+
+        pub c0nst trait WindowFunction {
+            /// Scales one conditioned sample by the window coefficient at `index` with stride `root_step`.
+            fn apply(value: i64, index: usize, root_step: usize, internal: Internal) -> i64;
+        }
+
+        pub c0nst trait DcPolicy {
+            /// Returns `samples * sample` (or minus `sum` under mean removal).
+            fn centered<S: [c0nst] crate::sample::SampleWord>(
+                sample: S,
+                samples: usize,
+                sum: i64,
+                internal: Internal,
+            ) -> i64;
+        }
+
+        pub c0nst trait SpectrumBackend {}
     }
 }
 
@@ -784,6 +803,81 @@ pub mod __compile_fail_doctests {
     //! fn bypass<D: Distribution<i16>>(dist: &D) {
     //!     let state = D::EMPTY_STATE;
     //!     let _ = dist.snapshot(&state);
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::windowed::spectral::{
+    //!     DirectDft, Rectangular, RemoveMean, SpectralConfig, SpectralProfile,
+    //! };
+    //! let config = SpectralConfig::new(1_000, 2, 9, 10).unwrap();
+    //! let _ = SpectralProfile::<DirectDft, Rectangular, RemoveMean, 8, i32>::new(config);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::windowed::spectral::{
+    //!     DirectDft, Rectangular, RemoveMean, SpectralConfig, SpectralProfile,
+    //! };
+    //! let config = SpectralConfig::new(1_000, 2, 9, 10).unwrap();
+    //! let _ = SpectralProfile::<DirectDft, Rectangular, RemoveMean, 8, u32>::new(config);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use const_fixed::{FixedI16, types::extra::U8};
+    //! use krabilorean::windowed::spectral::{
+    //!     DirectDft, Rectangular, RemoveMean, SpectralConfig, SpectralProfile,
+    //! };
+    //! let config = SpectralConfig::new(1_000, 2, 9, 10).unwrap();
+    //! let _ = SpectralProfile::<DirectDft, Rectangular, RemoveMean, 8, FixedI16<U8>>::new(config);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::windowed::spectral::{
+    //!     DirectDft, Rectangular, RemoveMean, SpectralConfig, SpectralProfile,
+    //! };
+    //! let config = SpectralConfig::new(1_000, 2, 9, 10).unwrap();
+    //! let _ = SpectralProfile::<DirectDft, Rectangular, RemoveMean, 8, Finite<f32>>::new(config);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::spectral::DirectDftWorkspace;
+    //! let _ = DirectDftWorkspace::<12>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::spectral::Radix2FftWorkspace;
+    //! let _ = Radix2FftWorkspace::<256>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0061
+    //! use krabilorean::windowed::spectral::WindowFunction;
+    //! fn bypass<W: WindowFunction>() -> i64 {
+    //!     W::apply(1, 0, 16)
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0061
+    //! use krabilorean::windowed::spectral::DcPolicy;
+    //! fn bypass<D: DcPolicy>() -> i64 {
+    //!     D::centered(1_i16, 8, 0)
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0061
+    //! use krabilorean::windowed::spectral::{
+    //!     DcPolicy, SpectralWord, SpectrumBackend, WindowFunction,
+    //! };
+    //! fn bypass<
+    //!     B: SpectrumBackend<8>,
+    //!     W: WindowFunction,
+    //!     D: DcPolicy,
+    //!     S: SpectralWord,
+    //! >(
+    //!     samples: &[S],
+    //!     workspace: &mut B::Workspace,
+    //! ) {
+    //!     let _ = B::transform::<S, [S], W, D>(samples, 0, workspace);
     //! }
     //! ```
 }
