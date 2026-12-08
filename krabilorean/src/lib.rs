@@ -32,6 +32,7 @@ pub mod online;
 pub mod policy;
 pub mod profiles;
 pub mod quality;
+pub mod rolling;
 pub mod sample;
 pub mod stratified;
 pub mod view;
@@ -131,6 +132,8 @@ mod sealed {
             fn mean(self, samples: core::num::NonZeroU32) -> Mean;
             /// Narrows a window's exact `i64` sum to `Self`, or `None` if out of range.
             fn from_window_sum(sum: i64) -> Option<Self>;
+            /// Narrows an in-range window sum (`sum >= 0` for unsigned words); callers hold the range proof.
+            fn from_proven_window_sum(sum: i64, internal: Internal) -> Self;
         }
 
         pub c0nst trait ProductSumOps: Copy {
@@ -167,6 +170,8 @@ mod sealed {
             const UNSIGNED_BITS: u32;
             /// `value` narrowed to the centered type, or `None` outside it.
             fn from_i64(value: i64) -> Option<Self>;
+            /// `value` narrowed to the centered type; callers hold `Self::MIN <= value <= Self::MAX`.
+            fn from_centered_i64(value: i64, internal: Internal) -> Self;
             /// Exact `sample^2` for a single widened sample in this lane.
             fn sample_square(sample: i64) -> Self::Unsigned;
             /// Exact `self^2`.
@@ -175,8 +180,12 @@ mod sealed {
             fn product(self, other: Self) -> Self::Wide;
             /// Checked `left + right`.
             fn add_wide(left: Self::Wide, right: Self::Wide) -> Option<Self::Wide>;
+            /// Wrapping `left + right`; callers hold the range proof.
+            fn wrapping_add_wide(left: Self::Wide, right: Self::Wide) -> Self::Wide;
             /// Checked `left + right`.
             fn add_unsigned(left: Self::Unsigned, right: Self::Unsigned) -> Option<Self::Unsigned>;
+            /// Wrapping `left + right`; callers hold the range proof.
+            fn wrapping_add_unsigned(left: Self::Unsigned, right: Self::Unsigned) -> Self::Unsigned;
             /// Exact `sum + difference^3` across at most 255 successive differences of this lane's words.
             fn add_cube(sum: Self::Wide, difference: i64) -> Self::Wide;
             /// Checked `count * squares - sum^2`, the population variance numerator over `count^2`.
@@ -185,6 +194,15 @@ mod sealed {
                 squares: Self::Unsigned,
                 sum: i64,
             ) -> Option<Self::Unsigned>;
+            /// Exact `count * squares - sum^2` for `1 <= count <= MAX_PROVEN_ROLLING_SAMPLES`.
+            fn proven_variance_numerator(
+                count: u32,
+                squares: Self::Unsigned,
+                sum: i64,
+                internal: Internal,
+            ) -> Self::Unsigned;
+            /// Returns whether `value` is zero in this lane's unsigned width.
+            fn is_zero_unsigned(value: Self::Unsigned) -> bool;
             /// Biased autocorrelation at `lag` of the first `len` centered samples, truncated to Q30.
             fn correlation(
                 centered: &[Self],
@@ -273,6 +291,8 @@ mod sealed {
         }
 
         pub c0nst trait RetunableBounds {}
+
+        pub c0nst trait RollingDistribution {}
     }
 }
 
@@ -677,6 +697,61 @@ pub mod __compile_fail_doctests {
     //!     .histogram(LinearHistogram::<4, Checked, u32, _>::new(bounds).unwrap())
     //!     .build();
     //! let _ = proc.complete_histogram_epoch();
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
+    //! use krabilorean::rolling::distribution::RollingLinearHistogram;
+    //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
+    //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("valid");
+    //! let _ = RollingLinearHistogram::<32, u8, i16, _>::new(precomputed);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::rolling::{EagerRolling, linear_rolling_profile};
+    //! let bounds = HistogramBounds::from_i16(-100, 100).unwrap();
+    //! let profile = linear_rolling_profile::<4, 1, u8, i16>(0, bounds, [1]).unwrap();
+    //! let mut ring = [0_i16; 256];
+    //! let _ = EagerRolling::<_, _, _, _, Checked, u32, _>::new(&mut ring, [256], profile);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::rolling::{DeferredRolling, linear_rolling_profile};
+    //! let bounds = HistogramBounds::from_i16(-100, 100).unwrap();
+    //! let profile = linear_rolling_profile::<4, 1, u8, i16>(0, bounds, [1]).unwrap();
+    //! let mut ring = [0_i16; 256];
+    //! let _ = DeferredRolling::<_, _, _, _, Checked, u32, _>::new(&mut ring, [256], profile);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::rolling::scalar_rolling_profile;
+    //! let threshold = Finite::new(0.0_f32).unwrap();
+    //! let _ = scalar_rolling_profile(threshold, [1]);
+    //! ```
+    //!
+    //! ```compile_fail,E0502
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::rolling::{DeferredRolling, scalar_rolling_profile};
+    //! use krabilorean::view::SampleView;
+    //! let profile = scalar_rolling_profile(0_i16, [0]).unwrap();
+    //! let mut ring = [0_i16; 4];
+    //! let mut engine =
+    //!     DeferredRolling::<_, _, _, _, Checked, u32, _>::new(&mut ring, [4], profile).unwrap();
+    //! engine.update(1).unwrap();
+    //! let snapshot = engine.snapshot();
+    //! let view = snapshot.horizon_view(0).unwrap();
+    //! engine.update(2).unwrap();
+    //! let _ = view.sample(0);
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::rolling::distribution::RollingExactCategorical;
+    //! let _: RollingExactCategorical<0, u32, i16> = Default::default();
     //! ```
 }
 

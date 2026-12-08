@@ -40,7 +40,23 @@ pub struct ExactCategoricalSnapshot<'a, C, S> {
     pub quality: Quality,
 }
 
-impl<C, S> ExactCategoricalSnapshot<'_, C, S> {
+impl<'a, C, S> ExactCategoricalSnapshot<'a, C, S> {
+    pub(crate) const fn from_parts(
+        keys: &'a [S],
+        counts: &'a [C],
+        occupied: usize,
+        samples: C,
+        quality: Quality,
+    ) -> Self {
+        Self {
+            keys,
+            counts,
+            occupied,
+            samples,
+            quality,
+        }
+    }
+
     /// Returns occupied entries versus table capacity.
     pub const fn occupancy(&self) -> Occupancy {
         Occupancy {

@@ -231,6 +231,11 @@ macro_rules! window_lane {
                 }
 
                 #[inline(always)]
+                fn from_centered_i64(value: i64, _: crate::sealed::Internal) -> Self {
+                    value as Self
+                }
+
+                #[inline(always)]
                 fn sample_square($sample: i64) -> $unsigned {
                     $sample_square
                 }
@@ -252,8 +257,18 @@ macro_rules! window_lane {
                 }
 
                 #[inline(always)]
+                fn wrapping_add_wide(left: $wide, right: $wide) -> $wide {
+                    left.wrapping_add(right)
+                }
+
+                #[inline(always)]
                 fn add_unsigned(left: $unsigned, right: $unsigned) -> Option<$unsigned> {
                     left.checked_add(right)
+                }
+
+                #[inline(always)]
+                fn wrapping_add_unsigned(left: $unsigned, right: $unsigned) -> $unsigned {
+                    left.wrapping_add(right)
                 }
 
                 #[inline(always)]
@@ -276,6 +291,26 @@ macro_rules! window_lane {
                         return None;
                     };
                     scaled_squares.checked_sub(sum_squared)
+                }
+
+                #[inline(always)]
+                fn proven_variance_numerator(
+                    count: u32,
+                    squares: $unsigned,
+                    sum: i64,
+                    _: crate::sealed::Internal,
+                ) -> $unsigned {
+                    // For `count <= 256`, `count * squares` and `|sum|^2` fit `$unsigned`
+                    // (`< 2^48` for 8/16-bit, `< 2^80` for 32-bit).
+                    let magnitude = sum.unsigned_abs() as $unsigned;
+                    (count as $unsigned)
+                        .wrapping_mul(squares)
+                        .saturating_sub(magnitude.wrapping_mul(magnitude))
+                }
+
+                #[inline(always)]
+                fn is_zero_unsigned(value: $unsigned) -> bool {
+                    value == 0
                 }
 
                 $(#[$correlation_attribute])*
@@ -415,6 +450,11 @@ macro_rules! sum_ops {
                 #[inline(always)]
                 fn from_window_sum(sum: i64) -> Option<Self> {
                     from_window_sum!($mean, sum)
+                }
+
+                #[inline(always)]
+                fn from_proven_window_sum(sum: i64, _: crate::sealed::Internal) -> Self {
+                    sum as Self
                 }
             }
         }
