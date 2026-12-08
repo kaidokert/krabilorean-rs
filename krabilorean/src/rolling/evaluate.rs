@@ -146,9 +146,8 @@ const _: () = assert!(
 );
 
 /// Owned evaluated state for one rolling horizon.
-#[doc(hidden)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct HorizonState<T: Copy, const LAGS: usize, S: WindowWord> {
+pub(crate) struct HorizonState<T: Copy, const LAGS: usize, S: WindowWord> {
     pub(crate) scalars: Option<RollingScalars<S>>,
     pub(crate) distribution: T,
     pub(crate) lags: [SelectedLag<S>; LAGS],
@@ -165,7 +164,7 @@ pub struct HorizonResult<'a, D: Distribution<S> + 'a, const LAGS: usize, S: Wind
     pub lags: &'a [SelectedLag<S>; LAGS],
 }
 
-/// Exact sample-read work counts for evaluating one rolling horizon.
+/// Sample-read work counts for one rolling horizon (exact on success; upper bound on error).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct EvaluationWork {
     /// Current horizon sample count.
@@ -174,13 +173,11 @@ pub struct EvaluationWork {
     pub scalar_reads: u32,
     /// Reads used by the selected distribution.
     pub distribution_reads: u32,
-    /// Reads used to compute full lag-zero energy.
-    pub energy_reads: u32,
     /// Centered pair products across selected lags.
     pub lag_pair_products: u32,
     /// Two sample reads per selected lag pair.
     pub lag_pair_reads: u32,
-    /// Total exact calls to [`SampleView::sample`].
+    /// Total calls to [`SampleView::sample`] on success (upper bound on error).
     pub total_sample_reads: u32,
 }
 
@@ -200,8 +197,8 @@ pub(crate) const fn empty_state<S: WindowWord, D: Distribution<S>, const LAGS: u
     }
 }
 
-// Exact work for validated `samples <= MAX_PROVEN_ROLLING_SAMPLES` and strictly increasing
-// `selected_lags` (`LAGS <= 256`): `total_sample_reads <= 66_560 << u32::MAX`.
+// Exact work on success for validated `samples <= MAX_PROVEN_ROLLING_SAMPLES` and strictly
+// increasing `selected_lags` (`LAGS <= 256`): `total_sample_reads <= 66_304 << u32::MAX`.
 pub(crate) const fn work_bounded<S: WindowWord, D: Distribution<S>, const LAGS: usize>(
     samples: usize,
     selected_lags: &[u8; LAGS],
@@ -209,7 +206,6 @@ pub(crate) const fn work_bounded<S: WindowWord, D: Distribution<S>, const LAGS: 
     let count = samples as u32;
     let scalar_reads = count;
     let distribution_reads = if D::HAS_DISTRIBUTION { count } else { 0 };
-    let energy_reads = if LAGS == 0 { 0 } else { count };
     let mut lag_pair_products = 0_u32;
     let mut index = 0_usize;
     while index < LAGS {
@@ -217,12 +213,11 @@ pub(crate) const fn work_bounded<S: WindowWord, D: Distribution<S>, const LAGS: 
         index += 1;
     }
     let lag_pair_reads = lag_pair_products * 2;
-    let total_sample_reads = scalar_reads + distribution_reads + energy_reads + lag_pair_reads;
+    let total_sample_reads = scalar_reads + distribution_reads + lag_pair_reads;
     EvaluationWork {
         samples,
         scalar_reads,
         distribution_reads,
-        energy_reads,
         lag_pair_products,
         lag_pair_reads,
         total_sample_reads,
@@ -315,7 +310,9 @@ c0nst::c0nst! {
         if len > MAX_PROVEN_ROLLING_SAMPLES {
             return Err(Error::CapacityExceeded);
         }
-        if let Err(error) = distribution.evaluate(samples, &mut state.distribution) {
+        if let Err(error) =
+            distribution.evaluate(samples, &mut state.distribution, crate::sealed::Internal::new())
+        {
             return Err(error);
         }
         evaluate_scalars_and_lags::<S, V>(
@@ -490,11 +487,11 @@ c0nst::c0nst! {
         if selected_lags.is_empty() {
             return Ok(());
         }
-        let energy = match lag_zero_energy::<S, V>(samples, len, count_i64, sum, internal) {
-            Ok(energy) => energy,
-            Err(error) => return Err(error),
-        };
-        let energy_is_zero = <S::Centered as WindowLane>::is_zero_unsigned(energy);
+        // `sum((N * x[i] - sum)^2) = N * (N * sum(x^2) - sum^2) = N * variance_numerator`;
+        // for `N <= 256`, this stays `<= 2^54 < u64::MAX` (8/16-bit) and `<= 2^86 < u128::MAX` (32-bit).
+        let energy_is_zero = <S::Centered as WindowLane>::is_zero_unsigned(variance_numerator);
+        let energy =
+            <S::Centered as WindowLane>::scale_unsigned(variance_numerator, count, internal);
         let mut lag_rest = selected_lags;
         let mut out_rest = lags_out;
         while let ([lag, next_lags @ ..], [slot, next_out @ ..]) = (lag_rest, out_rest) {
@@ -561,33 +558,6 @@ c0nst::c0nst! {
         }
         Ok(())
     }
-
-    #[inline(always)]
-    c0nst fn lag_zero_energy<S: [c0nst] WindowWord, V: [c0nst] SampleView<S> + ?Sized>(
-        samples: &V,
-        len: usize,
-        count_i64: i64,
-        sum: i64,
-        internal: crate::sealed::Internal,
-    ) -> Result<S::SquareSum, Error>
-    where
-        S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
-    {
-        let mut energy = <S::Centered as WindowLane>::ZERO_UNSIGNED;
-        let mut index = 0_usize;
-        while index < len {
-            let Some(sample) = samples.sample(index) else {
-                return Err(Error::ViewContractViolation);
-            };
-            let centered = <S::Centered as WindowLane>::from_centered_i64(
-                count_i64 * sample.to_i64() - sum,
-                internal,
-            );
-            energy = <S::Centered as WindowLane>::wrapping_add_unsigned(energy, centered.square());
-            index += 1;
-        }
-        Ok(energy)
-    }
 }
 
 #[cfg(test)]
@@ -652,8 +622,8 @@ mod tests {
         fn sample(&self, index: usize) -> Option<i16> {
             let call = self.reads.get();
             self.reads.set(call + 1);
-            if call < 4 {
-                // Scalar + energy passes see `[0, 1]` -> `sum = 1, energy = 2`.
+            if call < 2 {
+                // Scalar pass sees `[0, 1]` -> `sum = 1, variance_numerator = 1, energy = 2`.
                 Some(index as i16)
             } else {
                 // Lag-pair pass sees `[100, 100]` -> `|centered_product_sum| >> energy`.
@@ -678,7 +648,7 @@ mod tests {
             scalar_work.total_sample_reads as usize
         );
         assert_eq!(scalar_work.scalar_reads, samples.len() as u32);
-        assert_eq!(scalar_work.total_sample_reads, 24);
+        assert_eq!(scalar_work.total_sample_reads, 20);
         assert_eq!(
             state.lags[0].autocorrelation,
             LagAutocorrelation::Defined {
@@ -701,16 +671,16 @@ mod tests {
             distribution_work.total_sample_reads as usize
         );
         assert_eq!(distribution_work.distribution_reads, samples.len() as u32);
-        assert_eq!(distribution_work.total_sample_reads, 28);
+        assert_eq!(distribution_work.total_sample_reads, 24);
 
-        // Zero-lag work skips energy reads and executes the `selected_lags.is_empty()` path.
+        // Zero-lag work executes the `selected_lags.is_empty()` path with zero lag reads.
         let no_lag_view = CountingView {
             samples: &samples,
             reads: Cell::new(0),
         };
         let no_lag_state = evaluate(0, &NoDistribution, &[], &no_lag_view).expect("valid");
         let no_lag_work = work::<i16, NoDistribution, 0>(samples.len(), &[]).expect("work");
-        assert_eq!(no_lag_work.energy_reads, 0);
+        assert_eq!(no_lag_work.lag_pair_reads, 0);
         assert_eq!(no_lag_work.total_sample_reads, 4);
         assert_eq!(
             no_lag_view.reads.get(),
@@ -734,8 +704,8 @@ mod tests {
         );
 
         let samples = [1_i16, -2, 3];
-        // Fail on: first sample (0), scalar loop (1), energy loop (3), lag left (6), lag right (7).
-        for fail_at in [0, 1, 3, 6, 7] {
+        // Fail on: first sample (0), scalar loop (1), lag left (3), lag right (4).
+        for fail_at in [0, 1, 3, 4] {
             let view = FailAtReadView {
                 samples: &samples,
                 reads: Cell::new(0),
@@ -857,5 +827,42 @@ mod tests {
         let sc_alt_i32 = st_alt_i32.scalars.unwrap();
         assert_eq!(sc_alt_i32.crossings.crossings, 255);
         check_trend_and_var(&v_alt_i32, sc_alt_i32);
+        assert_eq!(
+            st_alt_i32.lags[0].autocorrelation,
+            LagAutocorrelation::Defined {
+                value_q30: 1 << 30,
+                quality: Quality::Approximate,
+            }
+        );
+        assert_eq!(
+            st_alt_i32.lags[1].autocorrelation,
+            LagAutocorrelation::Defined {
+                value_q30: -(255 << 22),
+                quality: Quality::Approximate,
+            }
+        );
+
+        let mut alt_u16 = [0_u16; MAX_PROVEN_ROLLING_SAMPLES];
+        let mut v_alt_u16 = [0_i128; MAX_PROVEN_ROLLING_SAMPLES];
+        for i in 0..MAX_PROVEN_ROLLING_SAMPLES {
+            alt_u16[i] = if i % 2 == 0 { 0 } else { u16::MAX };
+            v_alt_u16[i] = i128::from(alt_u16[i]);
+        }
+        let st_alt_u16 = evaluate(1_u16, &NoDistribution, &[0, 1], &alt_u16[..]).unwrap();
+        check_trend_and_var(&v_alt_u16, st_alt_u16.scalars.unwrap());
+        assert_eq!(
+            st_alt_u16.lags[0].autocorrelation,
+            LagAutocorrelation::Defined {
+                value_q30: 1 << 30,
+                quality: Quality::Approximate,
+            }
+        );
+        assert_eq!(
+            st_alt_u16.lags[1].autocorrelation,
+            LagAutocorrelation::Defined {
+                value_q30: -(255 << 22),
+                quality: Quality::Approximate,
+            }
+        );
     }
 }

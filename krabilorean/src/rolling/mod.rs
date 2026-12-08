@@ -85,7 +85,7 @@ pub struct RollingReset {
     pub revision: u64,
 }
 
-/// Exact work and configuration for one horizon at its current warm-up length.
+/// Current work and configuration for one horizon at its current warm-up length.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HorizonRequirements {
     /// Stable horizon index.
@@ -94,7 +94,7 @@ pub struct HorizonRequirements {
     pub configured_samples: usize,
     /// Currently available suffix samples.
     pub current_samples: usize,
-    /// Exact evaluator work at the current length.
+    /// Evaluator sample-read work at the current length (exact on success; upper bound on error).
     pub evaluation: EvaluationWork,
     /// Bytes in one owned evaluated horizon state.
     pub state_bytes: usize,
@@ -117,13 +117,15 @@ pub struct RollingRequirements {
     pub engine_bytes: usize,
     /// Bytes in one deferred workspace, or zero for eager engines.
     pub workspace_bytes: usize,
-    /// Bytes in all eager horizon caches, or zero for deferred engines.
+    /// Bytes in persistent eager horizon caches, or zero for deferred engines; `EagerRolling::update`
+    /// and `reconfigure` stage one temporary cache of the same size before committing.
     pub cache_bytes: usize,
     /// Selected distribution identity.
     pub distribution: RollingDistributionKind,
     /// Distribution bucket or category capacity.
     pub distribution_slots: usize,
-    /// Maximum exact sample reads paid by one eager update, or zero for deferred engines.
+    /// Maximum sample reads paid by one successful eager update (upper bound on error), or zero
+    /// for deferred engines.
     pub maximum_eager_update_reads: u32,
 }
 
@@ -167,8 +169,8 @@ impl<D: Distribution<S>, const LAGS: usize, S: WindowWord> RollingProfile<D, LAG
         D::KIND
     }
 
-    /// Returns exact sample-read work for a horizon of `samples` samples, or
-    /// [`Error::CapacityExceeded`] when `samples > MAX_PROVEN_ROLLING_SAMPLES`.
+    /// Returns sample-read work for a horizon of `samples` samples (exact on success; upper bound
+    /// on error), or [`Error::CapacityExceeded`] when `samples > MAX_PROVEN_ROLLING_SAMPLES`.
     pub const fn evaluation_work(&self, samples: usize) -> Result<EvaluationWork, Error> {
         work::<S, D, LAGS>(samples, &self.selected_lags)
     }
@@ -281,12 +283,28 @@ pub const fn categorical_rolling_profile<
 }
 
 /// Chronological borrowed view of one current rolling horizon of `S` samples.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy)]
 pub struct HorizonView<'a, const CAPACITY: usize, S> {
     storage: &'a [S; CAPACITY],
     retained_len: usize,
     next_write: usize,
     len: usize,
+}
+
+impl<const CAPACITY: usize, S: Copy + core::fmt::Debug> core::fmt::Debug
+    for HorizonView<'_, CAPACITY, S>
+{
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let mut list = f.debug_list();
+        let mut index = 0_usize;
+        while index < self.len {
+            if let Some(sample) = self.sample(index) {
+                list.entry(&sample);
+            }
+            index += 1;
+        }
+        list.finish()
+    }
 }
 
 c0nst::c0nst! {
@@ -622,7 +640,10 @@ impl<
     ) -> Result<Self, Error> {
         const {
             assert!(
-                distribution::rolling_counter_holds(<D as Distribution<S>>::COUNTER_BITS, CAPACITY),
+                distribution::rolling_counter_holds(
+                    <D as crate::sealed::RollingDistribution<S>>::COUNTER_BITS,
+                    CAPACITY,
+                ),
                 "the distribution's counter word cannot count a full ring"
             )
         };
@@ -679,7 +700,7 @@ impl<
         self.core.status()
     }
 
-    /// Returns exact current work for horizon `horizon`, or `None` if out of range.
+    /// Returns current work and dimensions for horizon `horizon`, or `None` if out of range.
     pub const fn horizon_requirements(&self, horizon: usize) -> Option<HorizonRequirements> {
         horizon_requirements(&self.core, &self.profile, horizon)
     }
@@ -867,7 +888,10 @@ impl<
     ) -> Result<Self, Error> {
         const {
             assert!(
-                distribution::rolling_counter_holds(<D as Distribution<S>>::COUNTER_BITS, CAPACITY),
+                distribution::rolling_counter_holds(
+                    <D as crate::sealed::RollingDistribution<S>>::COUNTER_BITS,
+                    CAPACITY,
+                ),
                 "the distribution's counter word cannot count a full ring"
             )
         };
@@ -911,7 +935,7 @@ impl<
         self.core.status()
     }
 
-    /// Returns exact current work for horizon `horizon`, or `None` if out of range.
+    /// Returns current work and dimensions for horizon `horizon`, or `None` if out of range.
     pub const fn horizon_requirements(&self, horizon: usize) -> Option<HorizonRequirements> {
         horizon_requirements(&self.core, &self.profile, horizon)
     }
@@ -919,7 +943,7 @@ impl<
     /// Returns static storage and maximum work dimensions.
     pub const fn requirements(&self) -> RollingRequirements {
         // Valid engines satisfy `HORIZONS <= CAPACITY <= 256` and `LAGS <= CAPACITY`, so
-        // `maximum_eager_update_reads <= 256 * 66_560 = 17_039_360 << u32::MAX`.
+        // `maximum_eager_update_reads <= 256 * 66_304 = 16_973_824 << u32::MAX`.
         let mut maximum_eager_update_reads = 0_u32;
         let mut index = 0_usize;
         while index < HORIZONS {
@@ -1154,7 +1178,8 @@ c0nst::c0nst! {
     ) -> HorizonResult<'a, D, LAGS, S> {
         HorizonResult {
             scalars: state.scalars,
-            distribution: distribution.snapshot(&state.distribution),
+            distribution: distribution
+                .snapshot(&state.distribution, crate::sealed::Internal::new()),
             lags: &state.lags,
         }
     }
@@ -1723,7 +1748,7 @@ mod tests {
         );
         assert_eq!(
             profile.evaluation_work(2).unwrap().total_sample_reads,
-            h_req.evaluation.total_sample_reads + 10
+            h_req.evaluation.total_sample_reads + 8
         );
 
         // Reset on empty is a no-op.
@@ -1745,14 +1770,37 @@ mod tests {
         deferred.update(8).unwrap();
         assert_eq!(deferred.horizon_requirements(0).unwrap().current_samples, 1);
         assert_eq!(
+            std::format!("{:?}", deferred.snapshot().horizon_view(0).unwrap()),
+            "[8]"
+        );
+        assert_eq!(
+            std::format!("{:?}", deferred.snapshot().horizon_view(1).unwrap()),
+            "[7, 8]"
+        );
+        for s in [9_i16, 10, 11] {
+            deferred.update(s).unwrap();
+        }
+        assert_eq!(
+            std::format!("{:?}", deferred.snapshot().horizon_view(0).unwrap()),
+            "[11]"
+        );
+        assert_eq!(
+            std::format!("{:?}", deferred.snapshot().horizon_view(1).unwrap()),
+            "[9, 10, 11]"
+        );
+        assert_eq!(
             deferred.reconfigure([3, 3]),
             Err(Error::InvalidConfiguration)
         );
 
         let reset = deferred.reset().unwrap();
         assert!(reset.changed);
-        assert_eq!(reset.cleared_samples, 2);
+        assert_eq!(reset.cleared_samples, 4);
         assert_eq!(deferred.status().retained_samples, 0);
+        assert_eq!(
+            std::format!("{:?}", deferred.snapshot().horizon_view(0).unwrap()),
+            "[]"
+        );
 
         // Checked overflow on revision and u64 samples_seen preserves ring bit-identically.
         deferred.update(7).unwrap();

@@ -3,8 +3,8 @@
 use core::marker::PhantomData;
 
 use crate::histogram::{
-    HistogramBounds, HistogramClass, LinearBounds, PrecomputedBounds, admit_linear_bounds,
-    bins_are_valid, lowest_mode,
+    HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
+    admit_linear_bounds, bins_are_valid,
 };
 use crate::online::categorical::{KeySlot, locate_slot, shift_insert};
 use crate::online::{
@@ -37,34 +37,19 @@ pub const fn rolling_counter_holds(counter_bits: u32, capacity: usize) -> bool {
 
 c0nst::c0nst! {
     /// Sealed type-selected rolling distribution policy over `S` samples.
-    pub c0nst trait Distribution<S>: [c0nst] crate::sealed::RollingDistribution + Copy {
+    pub c0nst trait Distribution<S>: [c0nst] crate::sealed::RollingDistribution<S> {
         /// Borrowed distribution snapshot returned inside [`HorizonResult`](super::HorizonResult).
         type Snapshot<'a>
         where
             Self: 'a;
 
         #[doc(hidden)]
-        const COUNTER_BITS: u32;
-        #[doc(hidden)]
-        const KIND: RollingDistributionKind;
-        #[doc(hidden)]
-        const HAS_DISTRIBUTION: bool;
-        #[doc(hidden)]
-        const BUCKET_SLOTS: usize;
-        #[doc(hidden)]
-        type State: Copy + Eq + core::fmt::Debug;
-        #[doc(hidden)]
-        const EMPTY_STATE: Self::State;
-
-        #[doc(hidden)]
-        fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
+        #[allow(private_interfaces)]
+        fn snapshot<'a>(
             &self,
-            samples: &V,
-            state: &mut Self::State,
-        ) -> Result<(), Error>;
-
-        #[doc(hidden)]
-        fn snapshot<'a>(&self, state: &'a Self::State) -> Self::Snapshot<'a>;
+            state: &'a Self::State,
+            internal: crate::sealed::Internal,
+        ) -> Self::Snapshot<'a>;
     }
 }
 
@@ -73,11 +58,7 @@ c0nst::c0nst! {
 pub struct NoDistribution;
 
 c0nst::c0nst! {
-    c0nst impl crate::sealed::RollingDistribution for NoDistribution {}
-
-    c0nst impl<S> Distribution<S> for NoDistribution {
-        type Snapshot<'a> = ();
-
+    c0nst impl<S> crate::sealed::RollingDistribution<S> for NoDistribution {
         const COUNTER_BITS: u32 = 0;
         const KIND: RollingDistributionKind = RollingDistributionKind::Disabled;
         const HAS_DISTRIBUTION: bool = false;
@@ -89,11 +70,22 @@ c0nst::c0nst! {
             &self,
             _samples: &V,
             _state: &mut Self::State,
+            _: crate::sealed::Internal,
         ) -> Result<(), Error> {
             Ok(())
         }
+    }
 
-        fn snapshot<'a>(&self, _state: &'a Self::State) -> Self::Snapshot<'a> {}
+    c0nst impl<S> Distribution<S> for NoDistribution {
+        type Snapshot<'a> = ();
+
+        #[allow(private_interfaces)]
+        fn snapshot<'a>(
+            &self,
+            _state: &'a Self::State,
+            _: crate::sealed::Internal,
+        ) -> Self::Snapshot<'a> {
+        }
     }
 }
 
@@ -152,34 +144,44 @@ c0nst::c0nst! {
     }
 }
 
-/// Owned exact linear counts for one rolling horizon.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RollingLinearState<const BINS: usize, C> {
-    counts: [C; BINS],
-    below: C,
-    above: C,
-    samples: C,
-}
+mod state {
+    use crate::histogram::HistogramMode;
+    use crate::policy::CounterWord;
 
-c0nst::c0nst! {
-    c0nst impl<const BINS: usize, C, S, B> crate::sealed::RollingDistribution
-        for RollingLinearHistogram<BINS, C, S, B>
-    {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct RollingLinearState<const BINS: usize, C: CounterWord> {
+        pub(super) counts: [C; BINS],
+        pub(super) below: C,
+        pub(super) above: C,
+        pub(super) samples: C,
+        pub(super) mode: Option<HistogramMode<C>>,
     }
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct RollingPowerOfTwoState<const N: usize, C> {
+        pub(super) counts: [C; N],
+        pub(super) samples: C,
+    }
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct RollingCategoricalState<const CATEGORIES: usize, C, S> {
+        pub(super) keys: [S; CATEGORIES],
+        pub(super) counts: [C; CATEGORIES],
+        pub(super) occupied: usize,
+        pub(super) samples: C,
+    }
+}
+
+use state::{RollingCategoricalState, RollingLinearState, RollingPowerOfTwoState};
+
+c0nst::c0nst! {
     c0nst impl<
         const BINS: usize,
         C: [c0nst] CounterWord,
         S: [c0nst] HistogramWord,
         B: [c0nst] LinearBounds<S>,
-    > Distribution<S> for RollingLinearHistogram<BINS, C, S, B>
+    > crate::sealed::RollingDistribution<S> for RollingLinearHistogram<BINS, C, S, B>
     {
-        type Snapshot<'a>
-            = HistogramSnapshot<'a, BINS, C, S>
-        where
-            Self: 'a;
-
         const COUNTER_BITS: u32 = C::BITS;
         const KIND: RollingDistributionKind = RollingDistributionKind::Linear;
         const HAS_DISTRIBUTION: bool = true;
@@ -190,12 +192,14 @@ c0nst::c0nst! {
             below: C::ZERO,
             above: C::ZERO,
             samples: C::ZERO,
+            mode: None,
         };
 
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
             state: &mut Self::State,
+            _: crate::sealed::Internal,
         ) -> Result<(), Error> {
             let len = samples.len();
             let total = match C::from_u64(len as u64) {
@@ -220,7 +224,26 @@ c0nst::c0nst! {
                     HistogramClass::Bin(bin) => {
                         if let Some((_, [slot, ..])) = prospective.counts.split_at_mut_checked(bin)
                         {
-                            *slot = slot.saturating_add(C::ONE);
+                            let next = slot.saturating_add(C::ONE);
+                            *slot = next;
+                            let bin_u32 = bin as u32;
+                            let replaces = match prospective.mode {
+                                None => true,
+                                Some(best) => {
+                                    let best_count = C::nonzero_get(best.count).to_u64();
+                                    let next_count = next.to_u64();
+                                    next_count > best_count
+                                        || (next_count == best_count && bin_u32 < best.bin)
+                                }
+                            };
+                            if replaces {
+                                if let Some(count) = next.into_nonzero() {
+                                    prospective.mode = Some(HistogramMode {
+                                        bin: bin_u32,
+                                        count,
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -229,15 +252,33 @@ c0nst::c0nst! {
             *state = prospective;
             Ok(())
         }
+    }
 
-        fn snapshot<'a>(&self, state: &'a Self::State) -> Self::Snapshot<'a> {
+    c0nst impl<
+        const BINS: usize,
+        C: [c0nst] CounterWord,
+        S: [c0nst] HistogramWord,
+        B: [c0nst] LinearBounds<S>,
+    > Distribution<S> for RollingLinearHistogram<BINS, C, S, B>
+    {
+        type Snapshot<'a>
+            = HistogramSnapshot<'a, BINS, C, S>
+        where
+            Self: 'a;
+
+        #[allow(private_interfaces)]
+        fn snapshot<'a>(
+            &self,
+            state: &'a Self::State,
+            _: crate::sealed::Internal,
+        ) -> Self::Snapshot<'a> {
             HistogramSnapshot {
                 bounds: LinearBounds::bounds(&self.bounds),
                 counts: &state.counts,
                 below: state.below,
                 above: state.above,
                 samples: state.samples,
-                mode: lowest_mode(&state.counts),
+                mode: state.mode,
                 quality: Quality::Complete,
             }
         }
@@ -262,28 +303,10 @@ impl<const N: usize, C: CounterWord, S: HistogramWord> RollingPowerOfTwoHistogra
     }
 }
 
-/// Owned exact power-of-two counts for one rolling horizon.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RollingPowerOfTwoState<const N: usize, C> {
-    counts: [C; N],
-    samples: C,
-}
-
 c0nst::c0nst! {
-    c0nst impl<const N: usize, C, S> crate::sealed::RollingDistribution
-        for RollingPowerOfTwoHistogram<N, C, S>
+    c0nst impl<const N: usize, C: [c0nst] CounterWord, S: [c0nst] HistogramWord>
+        crate::sealed::RollingDistribution<S> for RollingPowerOfTwoHistogram<N, C, S>
     {
-    }
-
-    c0nst impl<const N: usize, C: [c0nst] CounterWord, S: [c0nst] HistogramWord> Distribution<S>
-        for RollingPowerOfTwoHistogram<N, C, S>
-    {
-        type Snapshot<'a>
-            = PowerOfTwoHistogramSnapshot<'a, N, C, S>
-        where
-            Self: 'a;
-
         const COUNTER_BITS: u32 = C::BITS;
         const KIND: RollingDistributionKind = RollingDistributionKind::PowerOfTwo;
         const HAS_DISTRIBUTION: bool = true;
@@ -298,6 +321,7 @@ c0nst::c0nst! {
             &self,
             samples: &V,
             state: &mut Self::State,
+            _: crate::sealed::Internal,
         ) -> Result<(), Error> {
             let len = samples.len();
             let total = match C::from_u64(len as u64) {
@@ -321,8 +345,22 @@ c0nst::c0nst! {
             *state = prospective;
             Ok(())
         }
+    }
 
-        fn snapshot<'a>(&self, state: &'a Self::State) -> Self::Snapshot<'a> {
+    c0nst impl<const N: usize, C: [c0nst] CounterWord, S: [c0nst] HistogramWord> Distribution<S>
+        for RollingPowerOfTwoHistogram<N, C, S>
+    {
+        type Snapshot<'a>
+            = PowerOfTwoHistogramSnapshot<'a, N, C, S>
+        where
+            Self: 'a;
+
+        #[allow(private_interfaces)]
+        fn snapshot<'a>(
+            &self,
+            state: &'a Self::State,
+            _: crate::sealed::Internal,
+        ) -> Self::Snapshot<'a> {
             PowerOfTwoHistogramSnapshot::from_parts(&state.counts, state.samples, Quality::Complete)
         }
     }
@@ -347,30 +385,10 @@ impl<const CATEGORIES: usize, C: CounterWord, S: SampleValue>
     }
 }
 
-/// Owned exact categorical counts for one rolling horizon.
-#[doc(hidden)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RollingCategoricalState<const CATEGORIES: usize, C, S> {
-    keys: [S; CATEGORIES],
-    counts: [C; CATEGORIES],
-    occupied: usize,
-    samples: C,
-}
-
 c0nst::c0nst! {
-    c0nst impl<const CATEGORIES: usize, C, S> crate::sealed::RollingDistribution
-        for RollingExactCategorical<CATEGORIES, C, S>
-    {
-    }
-
     c0nst impl<const CATEGORIES: usize, C: [c0nst] CounterWord, S: [c0nst] SampleValue>
-        Distribution<S> for RollingExactCategorical<CATEGORIES, C, S>
+        crate::sealed::RollingDistribution<S> for RollingExactCategorical<CATEGORIES, C, S>
     {
-        type Snapshot<'a>
-            = ExactCategoricalSnapshot<'a, C, S>
-        where
-            Self: 'a;
-
         const COUNTER_BITS: u32 = C::BITS;
         const KIND: RollingDistributionKind = RollingDistributionKind::ExactCategorical;
         const HAS_DISTRIBUTION: bool = true;
@@ -387,6 +405,7 @@ c0nst::c0nst! {
             &self,
             samples: &V,
             state: &mut Self::State,
+            _: crate::sealed::Internal,
         ) -> Result<(), Error> {
             let len = samples.len();
             let total = match C::from_u64(len as u64) {
@@ -445,8 +464,22 @@ c0nst::c0nst! {
             *state = prospective;
             Ok(())
         }
+    }
 
-        fn snapshot<'a>(&self, state: &'a Self::State) -> Self::Snapshot<'a> {
+    c0nst impl<const CATEGORIES: usize, C: [c0nst] CounterWord, S: [c0nst] SampleValue>
+        Distribution<S> for RollingExactCategorical<CATEGORIES, C, S>
+    {
+        type Snapshot<'a>
+            = ExactCategoricalSnapshot<'a, C, S>
+        where
+            Self: 'a;
+
+        #[allow(private_interfaces)]
+        fn snapshot<'a>(
+            &self,
+            state: &'a Self::State,
+            _: crate::sealed::Internal,
+        ) -> Self::Snapshot<'a> {
             ExactCategoricalSnapshot::from_parts(
                 &state.keys,
                 &state.counts,
@@ -469,7 +502,7 @@ mod tests {
         Distribution, NoDistribution, RollingDistributionKind, RollingExactCategorical,
         RollingLinearHistogram, RollingPowerOfTwoHistogram, rolling_counter_holds,
     };
-    use crate::distribution::{BucketView, ExactDistributionQueries, Quantile};
+    use crate::distribution::{BucketView, CountBounds, ExactDistributionQueries, Quantile};
     use crate::histogram::const_bounds_tests::samples;
     use crate::histogram::{
         ConstBounds, ConstFixedBounds, HistogramBounds, LinearBounds, PrecomputedBounds,
@@ -477,6 +510,7 @@ mod tests {
     use crate::online::PowerOfTwoHistogram;
     use crate::policy::Checked;
     use crate::sample::HistogramWord;
+    use crate::sealed::{Internal, RollingDistribution};
     use crate::view::SampleView;
     use crate::{Error, Quality};
 
@@ -507,12 +541,12 @@ mod tests {
         let all = samples::<BINS, S>(runtime_bounds);
         for horizon in all.chunks(200) {
             assert_eq!(
-                policy.evaluate(horizon, &mut actual),
-                reference.evaluate(horizon, &mut expected)
+                policy.evaluate(horizon, &mut actual, Internal::new()),
+                reference.evaluate(horizon, &mut expected, Internal::new())
             );
             assert_eq!(actual, expected);
-            let snap = policy.snapshot(&actual);
-            assert_eq!(snap, reference.snapshot(&expected));
+            let snap = policy.snapshot(&actual, Internal::new());
+            assert_eq!(snap, reference.snapshot(&expected, Internal::new()));
             assert_eq!(snap.bucket_slots(), BINS + 2);
             assert_eq!(snap.samples(), horizon.len() as u8);
             assert_eq!(snap.quality(), Quality::Complete);
@@ -546,7 +580,7 @@ mod tests {
         let long = all.get(..300).expect("enough samples");
         let before = actual;
         assert_eq!(
-            policy.evaluate(long, &mut actual),
+            policy.evaluate(long, &mut actual, Internal::new()),
             Err(Error::CapacityExceeded)
         );
         assert_eq!(actual, before);
@@ -594,50 +628,78 @@ mod tests {
         assert_eq!(pre.bounds(), supply);
         assert_eq!(cst.bounds(), supply);
         assert!(
-            rt.snapshot(&RollingLinearHistogram::<32, u8, i16>::EMPTY_STATE)
-                .bin_bounds(0)
-                .is_some()
+            rt.snapshot(
+                &RollingLinearHistogram::<32, u8, i16>::EMPTY_STATE,
+                Internal::new()
+            )
+            .bin_bounds(0)
+            .is_some()
         );
     }
 
     #[test]
     fn power_of_two_and_categorical_match_independent_oracles_and_exact_queries() {
         let horizon = [i16::MIN, -100, -1, 0, 1, 7, 100, i16::MAX, 0, -1];
+        let mut sorted = horizon;
+        sorted.sort_unstable();
         let median = Quantile::new(1, 2).unwrap();
+        let expected_rank = (horizon.len() - 1) / 2;
+        let expected_median = sorted[expected_rank];
+        let expected_le_zero = horizon.iter().filter(|&&x| x <= 0).count() as u8;
+        let expected_ge_zero = horizon.iter().filter(|&&x| x >= 0).count() as u8;
 
         // Power-of-two: N = 1 and N = S::POWER_OF_TWO_CELLS match online::PowerOfTwoHistogram.
         let p1 = RollingPowerOfTwoHistogram::<1, u8, i16>::new().unwrap();
         let mut s1 = RollingPowerOfTwoHistogram::<1, u8, i16>::EMPTY_STATE;
-        p1.evaluate(&horizon[..], &mut s1).unwrap();
+        p1.evaluate(&horizon[..], &mut s1, Internal::new()).unwrap();
         let mut o1 = PowerOfTwoHistogram::<1, Checked, u8, i16>::new().unwrap();
         for &x in &horizon {
             o1.update(x).unwrap();
         }
-        assert_eq!(p1.snapshot(&s1), o1.snapshot());
+        assert_eq!(p1.snapshot(&s1, Internal::new()), o1.snapshot());
 
         let p32 = RollingPowerOfTwoHistogram::<32, u8, i16>::new().unwrap();
         let mut s32 = RollingPowerOfTwoHistogram::<32, u8, i16>::EMPTY_STATE;
-        p32.evaluate(&horizon[..], &mut s32).unwrap();
+        p32.evaluate(&horizon[..], &mut s32, Internal::new())
+            .unwrap();
         let mut o32 = PowerOfTwoHistogram::<32, Checked, u8, i16>::new().unwrap();
         for &x in &horizon {
             o32.update(x).unwrap();
         }
-        let psnap = p32.snapshot(&s32);
+        let psnap = p32.snapshot(&s32, Internal::new());
         assert_eq!(psnap, o32.snapshot());
         assert_eq!(psnap.occupancy().unwrap().slots, 32);
-        assert!(psnap.mode().unwrap().is_some());
-        assert!(psnap.quantile_bounds(median).unwrap().is_some());
-        assert_eq!(psnap.tail_bounds(0).unwrap().at_or_below.minimum, 6);
+        assert_eq!(psnap.mode().unwrap().unwrap().count.get(), 2);
+        let pq = psnap.quantile_bounds(median).unwrap().unwrap();
+        assert_eq!(pq.rank, expected_rank as u8);
+        assert_eq!((pq.values.lower(), pq.values.upper()), (0, 0));
+        assert!(pq.values.lower() <= expected_median && expected_median <= pq.values.upper());
+        let ptail = psnap.tail_bounds(0).unwrap();
+        assert_eq!(
+            ptail.at_or_below,
+            CountBounds {
+                minimum: expected_le_zero,
+                maximum: expected_le_zero,
+            }
+        );
+        assert_eq!(
+            ptail.at_or_above,
+            CountBounds {
+                minimum: expected_ge_zero,
+                maximum: expected_ge_zero,
+            }
+        );
 
         // Categorical: matches BTreeMap oracle and supports CATEGORIES = 1 + ExactDistributionQueries.
         let cat = RollingExactCategorical::<8, u8, i16>::new().unwrap();
         let mut cstate = RollingExactCategorical::<8, u8, i16>::EMPTY_STATE;
-        cat.evaluate(&horizon[..], &mut cstate).unwrap();
+        cat.evaluate(&horizon[..], &mut cstate, Internal::new())
+            .unwrap();
         let mut map = BTreeMap::<i16, u8>::new();
         for &x in &horizon {
             *map.entry(x).or_insert(0) += 1;
         }
-        let csnap = cat.snapshot(&cstate);
+        let csnap = cat.snapshot(&cstate, Internal::new());
         assert_eq!(csnap.occupancy().occupied, map.len());
         assert_eq!(csnap.occupancy().slots, 8);
         assert_eq!(csnap.samples(), horizon.len() as u8);
@@ -647,37 +709,95 @@ mod tests {
             assert_eq!((entry.value, entry.count.get()), (value, count));
         }
         assert_eq!(csnap.category(map.len()), None);
+        let cq = csnap.quantile_bounds(median).unwrap().unwrap();
+        assert_eq!(cq.rank, expected_rank as u8);
         assert_eq!(
-            csnap
-                .quantile_bounds(median)
-                .unwrap()
-                .unwrap()
-                .values
-                .lower(),
-            0
+            (cq.values.lower(), cq.values.upper()),
+            (expected_median, expected_median)
         );
-        assert_eq!(csnap.tail_bounds(0).unwrap().at_or_below.minimum, 6);
+        let ctail = csnap.tail_bounds(0).unwrap();
+        assert_eq!(
+            ctail.at_or_below,
+            CountBounds {
+                minimum: expected_le_zero,
+                maximum: expected_le_zero,
+            }
+        );
+        assert_eq!(
+            ctail.at_or_above,
+            CountBounds {
+                minimum: expected_ge_zero,
+                maximum: expected_ge_zero,
+            }
+        );
         assert_eq!(csnap.mode().unwrap().unwrap().count.get(), 2);
 
         // CATEGORIES = 1 accepts repeated identical keys and rejects a second distinct key.
         let cat1 = RollingExactCategorical::<1, u8, i16>::new().unwrap();
         let mut c1 = RollingExactCategorical::<1, u8, i16>::EMPTY_STATE;
-        cat1.evaluate(&[42_i16, 42, 42][..], &mut c1).unwrap();
-        assert_eq!(cat1.snapshot(&c1).category(0).unwrap().count.get(), 3);
+        cat1.evaluate(&[42_i16, 42, 42][..], &mut c1, Internal::new())
+            .unwrap();
+        assert_eq!(
+            cat1.snapshot(&c1, Internal::new())
+                .category(0)
+                .unwrap()
+                .count
+                .get(),
+            3
+        );
         let before = c1;
         assert_eq!(
-            cat1.evaluate(&[42_i16, 43][..], &mut c1),
+            cat1.evaluate(&[42_i16, 43][..], &mut c1, Internal::new()),
             Err(Error::CapacityExceeded)
         );
         assert_eq!(c1, before);
 
-        // Linear snapshot ExactDistributionQueries (quantile + tail).
+        // Linear snapshot ExactDistributionQueries (exact quantile bounds + tail bounds) and cached mode tie-breaking.
         let lin = RollingLinearHistogram::<4, u8, i16>::new(runtime(-10, 10)).unwrap();
         let mut lstate = RollingLinearHistogram::<4, u8, i16>::EMPTY_STATE;
-        lin.evaluate(&horizon[..], &mut lstate).unwrap();
-        let lsnap = lin.snapshot(&lstate);
-        assert!(lsnap.quantile_bounds(median).unwrap().is_some());
-        assert!(lsnap.tail_bounds(0).unwrap().at_or_above.maximum >= 5);
+        lin.evaluate(&horizon[..], &mut lstate, Internal::new())
+            .unwrap();
+        let lsnap = lin.snapshot(&lstate, Internal::new());
+        let lq = lsnap.quantile_bounds(median).unwrap().unwrap();
+        assert_eq!(lq.rank, expected_rank as u8);
+        assert_eq!((lq.values.lower(), lq.values.upper()), (-4, 0));
+        assert!(lq.values.lower() <= expected_median && expected_median <= lq.values.upper());
+        let ltail = lsnap.tail_bounds(0).unwrap();
+        assert_eq!(
+            ltail.at_or_below,
+            CountBounds {
+                minimum: expected_le_zero,
+                maximum: expected_le_zero,
+            }
+        );
+        // Bin 1 (`-4..=0`, count 4) straddles 0 while bin 2 (1), bin 3 (1), and above (2) are > 0.
+        assert_eq!(
+            ltail.at_or_above,
+            CountBounds {
+                minimum: 4,
+                maximum: 8,
+            }
+        );
+        assert!(ltail.at_or_above.minimum <= expected_ge_zero);
+        assert!(expected_ge_zero <= ltail.at_or_above.maximum);
+
+        // Cached linear mode: tie favors lowest bin index; higher count overtakes; out-of-range-only yields None.
+        // Bins for `-10..=10` (4 bins): bin 0 (-10..=-5), bin 1 (-4..=0), bin 2 (1..=5), bin 3 (6..=10).
+        lin.evaluate(&[2_i16, 2, -1, -1, 8, 8][..], &mut lstate, Internal::new())
+            .unwrap();
+        let tied = lin.snapshot(&lstate, Internal::new()).mode.unwrap();
+        assert_eq!((tied.bin, tied.count.get()), (1, 2));
+        lin.evaluate(
+            &[2_i16, 2, -1, -1, 8, 8, 8][..],
+            &mut lstate,
+            Internal::new(),
+        )
+        .unwrap();
+        let winner = lin.snapshot(&lstate, Internal::new()).mode.unwrap();
+        assert_eq!((winner.bin, winner.count.get()), (3, 3));
+        lin.evaluate(&[-50_i16, 50][..], &mut lstate, Internal::new())
+            .unwrap();
+        assert_eq!(lin.snapshot(&lstate, Internal::new()).mode, None);
     }
 
     #[test]
@@ -709,35 +829,36 @@ mod tests {
         let lin = RollingLinearHistogram::<4, u8, i16>::new(runtime(-10, 10)).unwrap();
         let mut lin_state = RollingLinearHistogram::<4, u8, i16>::EMPTY_STATE;
         assert_eq!(
-            lin.evaluate(&broken, &mut lin_state),
+            lin.evaluate(&broken, &mut lin_state, Internal::new()),
             Err(Error::ViewContractViolation)
         );
 
         let pow = RollingPowerOfTwoHistogram::<8, u8, i16>::new().unwrap();
         let mut pow_state = RollingPowerOfTwoHistogram::<8, u8, i16>::EMPTY_STATE;
         assert_eq!(
-            pow.evaluate(&broken, &mut pow_state),
+            pow.evaluate(&broken, &mut pow_state, Internal::new()),
             Err(Error::ViewContractViolation)
         );
         assert_eq!(
-            pow.evaluate(&[0_i16; 256][..], &mut pow_state),
+            pow.evaluate(&[0_i16; 256][..], &mut pow_state, Internal::new()),
             Err(Error::CapacityExceeded)
         );
 
         let cat = RollingExactCategorical::<3, u8, i16>::new().unwrap();
         let mut cat_state = RollingExactCategorical::<3, u8, i16>::EMPTY_STATE;
         assert_eq!(
-            cat.evaluate(&broken, &mut cat_state),
+            cat.evaluate(&broken, &mut cat_state, Internal::new()),
             Err(Error::ViewContractViolation)
         );
         assert_eq!(
-            cat.evaluate(&[0_i16; 256][..], &mut cat_state),
+            cat.evaluate(&[0_i16; 256][..], &mut cat_state, Internal::new()),
             Err(Error::CapacityExceeded)
         );
 
         // Partial categorical table covers occupied, empty-in-capacity, and out-of-capacity slots.
-        cat.evaluate(&[5_i16, -2, 5][..], &mut cat_state).unwrap();
-        let snap = cat.snapshot(&cat_state);
+        cat.evaluate(&[5_i16, -2, 5][..], &mut cat_state, Internal::new())
+            .unwrap();
+        let snap = cat.snapshot(&cat_state, Internal::new());
         assert_eq!(snap.occupancy().slots, 3);
         assert_eq!(snap.bucket_slots(), 2);
         assert_eq!(snap.samples(), 3);
@@ -755,18 +876,24 @@ mod tests {
         // Capacity overflow leaves prior state untouched.
         let before = cat_state;
         assert_eq!(
-            cat.evaluate(&[1_i16, 2, 3, 4][..], &mut cat_state),
+            cat.evaluate(&[1_i16, 2, 3, 4][..], &mut cat_state, Internal::new()),
             Err(Error::CapacityExceeded)
         );
         assert_eq!(cat_state, before);
 
         assert_eq!(
-            <NoDistribution as Distribution<i16>>::KIND,
+            <NoDistribution as RollingDistribution<i16>>::KIND,
             RollingDistributionKind::Disabled
         );
         let mut none_state = ();
-        NoDistribution.evaluate(&broken, &mut none_state).unwrap();
-        <NoDistribution as Distribution<i16>>::snapshot(&NoDistribution, &none_state);
+        NoDistribution
+            .evaluate(&broken, &mut none_state, Internal::new())
+            .unwrap();
+        <NoDistribution as Distribution<i16>>::snapshot(
+            &NoDistribution,
+            &none_state,
+            Internal::new(),
+        );
     }
 
     #[cfg(feature = "nightly")]
@@ -782,26 +909,35 @@ mod tests {
                 Err(_) => panic!("valid"),
             };
             let mut lin_state = RollingLinearHistogram::<4, u8, i16>::EMPTY_STATE;
-            assert!(lin.evaluate(&[-20_i16, 0, 20], &mut lin_state).is_ok());
+            assert!(
+                lin.evaluate(&[-20_i16, 0, 20], &mut lin_state, Internal::new())
+                    .is_ok()
+            );
 
             let pow = match RollingPowerOfTwoHistogram::<8, u8, i16>::new() {
                 Ok(h) => h,
                 Err(_) => panic!("valid"),
             };
             let mut pow_state = RollingPowerOfTwoHistogram::<8, u8, i16>::EMPTY_STATE;
-            assert!(pow.evaluate(&[-20_i16, 0, 20], &mut pow_state).is_ok());
+            assert!(
+                pow.evaluate(&[-20_i16, 0, 20], &mut pow_state, Internal::new())
+                    .is_ok()
+            );
 
             let cat = match RollingExactCategorical::<4, u8, i16>::new() {
                 Ok(h) => h,
                 Err(_) => panic!("valid"),
             };
             let mut cat_state = RollingExactCategorical::<4, u8, i16>::EMPTY_STATE;
-            assert!(cat.evaluate(&[5_i16, -2, 5], &mut cat_state).is_ok());
+            assert!(
+                cat.evaluate(&[5_i16, -2, 5], &mut cat_state, Internal::new())
+                    .is_ok()
+            );
 
             (
-                lin.snapshot(&lin_state).samples,
-                pow.snapshot(&pow_state).samples,
-                cat.snapshot(&cat_state).samples,
+                lin.snapshot(&lin_state, Internal::new()).samples,
+                pow.snapshot(&pow_state, Internal::new()).samples,
+                cat.snapshot(&cat_state, Internal::new()).samples,
             )
         };
         assert_eq!(SUMMARY, (3, 3, 3));

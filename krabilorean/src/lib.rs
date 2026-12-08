@@ -203,6 +203,9 @@ mod sealed {
             ) -> Self::Unsigned;
             /// Returns whether `value` is zero in this lane's unsigned width.
             fn is_zero_unsigned(value: Self::Unsigned) -> bool;
+            /// Exact `value * factor` in this lane's unsigned width; callers hold the range proof.
+            fn scale_unsigned(value: Self::Unsigned, factor: u32, internal: Internal)
+            -> Self::Unsigned;
             /// Biased autocorrelation at `lag` of the first `len` centered samples, truncated to Q30.
             fn correlation(
                 centered: &[Self],
@@ -292,7 +295,21 @@ mod sealed {
 
         pub c0nst trait RetunableBounds {}
 
-        pub c0nst trait RollingDistribution {}
+        pub c0nst trait RollingDistribution<S>: Copy {
+            const COUNTER_BITS: u32;
+            const KIND: crate::rolling::distribution::RollingDistributionKind;
+            const HAS_DISTRIBUTION: bool;
+            const BUCKET_SLOTS: usize;
+            type State: Copy + Eq + core::fmt::Debug;
+            const EMPTY_STATE: Self::State;
+
+            fn evaluate<V: [c0nst] crate::view::SampleView<S> + ?Sized>(
+                &self,
+                samples: &V,
+                state: &mut Self::State,
+                internal: Internal,
+            ) -> Result<(), crate::Error>;
+        }
     }
 }
 
@@ -752,6 +769,22 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0277
     //! use krabilorean::rolling::distribution::RollingExactCategorical;
     //! let _: RollingExactCategorical<0, u32, i16> = Default::default();
+    //! ```
+    //!
+    //! ```compile_fail,E0061
+    //! use krabilorean::rolling::distribution::Distribution;
+    //! fn bypass<D: Distribution<i16>>(dist: &D) {
+    //!     let mut state = D::EMPTY_STATE;
+    //!     let _ = dist.evaluate(&[1_i16][..], &mut state);
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0061
+    //! use krabilorean::rolling::distribution::Distribution;
+    //! fn bypass<D: Distribution<i16>>(dist: &D) {
+    //!     let state = D::EMPTY_STATE;
+    //!     let _ = dist.snapshot(&state);
+    //! }
     //! ```
 }
 

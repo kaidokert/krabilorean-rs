@@ -313,6 +313,15 @@ macro_rules! window_lane {
                     value == 0
                 }
 
+                #[inline(always)]
+                fn scale_unsigned(
+                    value: $unsigned,
+                    factor: u32,
+                    _: crate::sealed::Internal,
+                ) -> $unsigned {
+                    value.wrapping_mul(factor as $unsigned)
+                }
+
                 $(#[$correlation_attribute])*
                 fn correlation(
                     centered: &[Self],
