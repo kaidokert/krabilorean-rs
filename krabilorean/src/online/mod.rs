@@ -1,7 +1,7 @@
 //! Bounded processors that update once for each arriving sample.
 
 mod adaptive;
-mod categorical;
+pub(crate) mod categorical;
 mod centroid;
 mod crossings;
 mod ew_variance;
