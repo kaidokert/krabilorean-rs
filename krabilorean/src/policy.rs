@@ -137,6 +137,11 @@ macro_rules! counter_word {
                 fn step_down_bounded(pos: Self::NonZero) -> Self::NonZero {
                     core::num::$non_zero::MIN.saturating_add(pos.get() - 2)
                 }
+
+                #[inline(always)]
+                fn saturating_add_nonzero(left: Self::NonZero, right: Self) -> Self::NonZero {
+                    left.saturating_add(right)
+                }
             }
 
             c0nst impl CounterWord for $type {
