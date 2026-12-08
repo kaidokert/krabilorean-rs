@@ -15,6 +15,7 @@ mod moments;
 mod ordinal_drift;
 mod p2_quantile;
 mod power_of_two;
+mod retunable_histogram;
 mod runs;
 mod successive_difference;
 mod threshold;
@@ -43,6 +44,10 @@ pub use ordinal_drift::{OrdinalDrift, OrdinalDriftSnapshot, OrdinalHorizonSnapsh
 pub use p2_quantile::{P2Markers, P2Quantile, P2QuantileSnapshot, P2Word};
 pub use power_of_two::{
     PowerOfTwoHistogram, PowerOfTwoHistogramSnapshot, power_of_two_buckets_are_valid,
+};
+pub use retunable_histogram::{
+    CompletedHistogramEpoch, ExpandOnly, HysteresisMargin, Margin, RetunableBounds,
+    RetunableHistogram, RetunableHistogramSnapshot, RetuneOutcome, RetunePolicy,
 };
 pub use runs::{ThresholdRuns, ThresholdRunsSnapshot};
 pub use successive_difference::{

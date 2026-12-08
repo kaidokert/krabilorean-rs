@@ -5,9 +5,11 @@ use core::marker::PhantomData;
 use super::{
     CentroidHistogram, Disabled, EwVariance, ExactCategoricalTable, HeavyHitters, HigherMoments,
     LagCorrelations, LinearHistogram, MergeSlot, OrdinalDrift, P2Quantile, PowerOfTwoHistogram,
-    Slot, TransientIndicator,
+    RetunableBounds, RetunableHistogram, RetuneOutcome, RetunePolicy, Slot, TransientIndicator,
 };
 use crate::Error;
+use crate::policy::CounterWord;
+use crate::sample::HistogramWord;
 
 macro_rules! slot_role {
     ($slot:ident, $active:ident) => {
@@ -62,6 +64,12 @@ impl_active_slot!(
     HistogramSlot,
     ActiveHistogramSlot,
     [const BINS: usize, O, C, S, B] LinearHistogram<BINS, O, C, S, B>
+);
+impl_active_slot!(
+    HistogramSlot,
+    ActiveHistogramSlot,
+    [const BINS: usize, O, P, C: crate::policy::CounterWord, S, B]
+        RetunableHistogram<BINS, O, P, C, S, B>
 );
 impl_active_slot!(
     HistogramSlot,
@@ -291,7 +299,7 @@ impl<S: Copy, V: Copy, K: Copy, L: Copy, D: Copy, H: Copy, Q: Copy, C: Copy>
 impl<S: Copy, V: Copy, K: Copy, L: Copy, D: Copy, T: Copy, Q: Copy, C: Copy>
     AdaptiveBuilder<S, V, K, L, D, T, Disabled, Q, C>
 {
-    /// Selects the histogram or distribution slot ([`LinearHistogram`], [`PowerOfTwoHistogram`], [`ExactCategoricalTable`], or [`HeavyHitters`]).
+    /// Selects the histogram or distribution slot ([`RetunableHistogram`], [`LinearHistogram`], [`PowerOfTwoHistogram`], [`ExactCategoricalTable`], or [`HeavyHitters`]).
     #[allow(clippy::type_complexity, private_bounds)]
     pub const fn histogram<H: ActiveHistogramSlot<S> + Slot<S> + Copy>(
         self,
@@ -463,6 +471,42 @@ impl<S, V, K, L, D, T, H, Q, C> AdaptiveProcessor<S, V, K, L, D, T, H, Q, C> {
             quantile,
             centroids,
             word: PhantomData,
+        }
+    }
+
+    /// Borrows the histogram or distribution slot.
+    pub const fn histogram(&self) -> &H {
+        &self.histogram
+    }
+}
+
+c0nst::c0nst! {
+    impl<
+        S: HistogramWord,
+        V,
+        K,
+        L,
+        D,
+        T,
+        const BINS: usize,
+        O,
+        P: RetunePolicy,
+        Count: CounterWord,
+        B: RetunableBounds<S>,
+        Q,
+        C,
+    > AdaptiveProcessor<S, V, K, L, D, T, RetunableHistogram<BINS, O, P, Count, S, B>, Q, C>
+    {
+        /// Completes and retunes the [`RetunableHistogram`] slot via [`RetunableHistogram::complete_epoch`] without affecting other slots.
+        pub c0nst fn complete_histogram_epoch(
+            &mut self,
+        ) -> Result<RetuneOutcome<BINS, Count, S>, Error>
+        where
+            P: [c0nst] RetunePolicy,
+            S: [c0nst] HistogramWord,
+            B: [c0nst] RetunableBounds<S>,
+        {
+            self.histogram.complete_epoch()
         }
     }
 }
@@ -771,7 +815,7 @@ pub struct AdaptiveSnapshot<
     pub ordinal_drift: D::Snapshot<'a>,
     /// [`TransientIndicator`] output.
     pub transient: T::Snapshot<'a>,
-    /// Histogram or distribution slot output ([`LinearHistogram`], [`PowerOfTwoHistogram`], [`ExactCategoricalTable`], or [`HeavyHitters`]).
+    /// Histogram or distribution slot output ([`RetunableHistogram`], [`LinearHistogram`], [`PowerOfTwoHistogram`], [`ExactCategoricalTable`], or [`HeavyHitters`]).
     pub histogram: H::Snapshot<'a>,
     /// [`P2Quantile`] output.
     pub quantile: Q::Snapshot<'a>,
@@ -798,10 +842,10 @@ mod tests {
     use crate::distribution::Quantile;
     use crate::histogram::HistogramBounds;
     use crate::online::{
-        CentroidHistogram, Disabled, EwVariance, ExactCategoricalTable, HeavyHitters,
+        CentroidHistogram, Disabled, EwVariance, ExactCategoricalTable, ExpandOnly, HeavyHitters,
         HigherMomentWord, HigherMoments, LagCorrelations, LinearHistogram,
         MAX_PROVEN_HIGHER_MOMENT_SAMPLES, MergeableOnline, OrdinalDrift, P2Quantile, P2Word,
-        PowerOfTwoHistogram, TransientConfig, TransientIndicator,
+        PowerOfTwoHistogram, RetunableHistogram, TransientConfig, TransientIndicator,
     };
     use crate::policy::{Checked, Saturating};
     use crate::sample::{HistogramWord, SignedWord};
@@ -1167,10 +1211,42 @@ mod tests {
         assert_eq!(full, before);
     }
 
+    #[test]
+    fn retunable_histogram_composes_in_adaptive_processor_and_rejects_epoch_mismatch_merge() {
+        let bounds = HistogramBounds::<i16>::new(-20, 20).unwrap();
+        let empty = AdaptiveBuilder::<i16>::new()
+            .higher_moments(HigherMoments::<Checked, u32, _>::new())
+            .histogram(RetunableHistogram::<4, Checked, ExpandOnly, u32, _>::new(bounds).unwrap())
+            .build();
+        let mut left = empty;
+        let mut right = empty;
+        for sample in [-30_i16, -5, 10] {
+            left.update(sample).unwrap();
+        }
+        for sample in [0_i16, 15, 40] {
+            right.update(sample).unwrap();
+        }
+        let mut sequential = empty;
+        for sample in [-30_i16, -5, 10, 0, 15, 40] {
+            sequential.update(sample).unwrap();
+        }
+        assert_eq!(left.histogram().epoch(), 0);
+        left.merge(&right).unwrap();
+        assert_eq!(left, sequential);
+        assert_eq!(left.snapshot().histogram.samples, 6);
+
+        let outcome = right.complete_histogram_epoch().unwrap();
+        assert_eq!(outcome.next_epoch, 1);
+        assert_eq!(right.histogram().epoch(), 1);
+        let before = left;
+        assert_eq!(left.merge(&right), Err(Error::InvalidConfiguration));
+        assert_eq!(left, before);
+    }
+
     #[cfg(feature = "nightly")]
     #[test]
     fn c0nst_adaptive_processor_evaluates_at_compile_time() {
-        const COUNT: u32 = {
+        const COUNT: (u32, u32) = {
             let bounds = match HistogramBounds::<i16>::new(-50, 50) {
                 Ok(b) => b,
                 Err(_) => panic!("valid"),
@@ -1179,7 +1255,7 @@ mod tests {
                 Ok(l) => l,
                 Err(_) => panic!("valid"),
             };
-            let hist = match LinearHistogram::<4, Checked, u32, i16>::new(bounds) {
+            let hist = match RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(bounds) {
                 Ok(h) => h,
                 Err(_) => panic!("valid"),
             };
@@ -1215,10 +1291,15 @@ mod tests {
                 Some(hm) => hm.samples.get(),
                 None => panic!("non-empty"),
             };
+            let epoch = match left.complete_histogram_epoch() {
+                Ok(o) => o.next_epoch,
+                Err(_) => panic!("retune"),
+            };
+            assert!(left.histogram().epoch() == epoch);
             <AdaptiveProcessor<i16, _, _, _, _, _, _, _, _> as AdaptiveOnline>::reset(&mut left);
             <AdaptiveProcessor<i16, _, _, _, _, _, _, _, _> as MergeableOnline>::reset(&mut right);
-            count
+            (count, epoch)
         };
-        assert_eq!(COUNT, 3);
+        assert_eq!(COUNT, (3, 1));
     }
 }

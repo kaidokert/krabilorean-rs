@@ -70,6 +70,8 @@ mod sealed {
             fn step_up_bounded(pos: Self::NonZero) -> Self::NonZero;
             /// Exact `pos - 1`; callers must hold `pos >= 2`.
             fn step_down_bounded(pos: Self::NonZero) -> Self::NonZero;
+            /// Saturating `left + right`, preserving non-zero.
+            fn saturating_add_nonzero(left: Self::NonZero, right: Self) -> Self::NonZero;
         }
 
         pub c0nst trait ExactBucketView {}
@@ -260,6 +262,17 @@ mod sealed {
         }
 
         pub c0nst trait P2Word: [c0nst] SampleWord {}
+
+        pub c0nst trait RetunePolicy {
+            /// Computes the next epoch's inclusive bounds clamped to `S`; callers must hold `RetunePolicy::VALID`.
+            fn next_bounds<S: [c0nst] crate::sample::HistogramWord>(
+                current: crate::histogram::HistogramBounds<S>,
+                observed: crate::histogram::HistogramBounds<S>,
+                internal: Internal,
+            ) -> crate::histogram::HistogramBounds<S>;
+        }
+
+        pub c0nst trait RetunableBounds {}
     }
 }
 
@@ -618,6 +631,52 @@ pub mod __compile_fail_doctests {
     //! use core::num::NonZeroUsize;
     //! use krabilorean::stratified::GroupId;
     //! let _ = GroupId::<3> { one_based: NonZeroUsize::MIN };
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
+    //! use krabilorean::online::{ExpandOnly, RetunableHistogram};
+    //! use krabilorean::policy::Checked;
+    //! let bounds = HistogramBounds::from_i16(0, 99).expect("ordered");
+    //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("valid");
+    //! let _ = RetunableHistogram::<8, Checked, ExpandOnly, u32, i16, _>::new(precomputed);
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::histogram::ConstBounds;
+    //! use krabilorean::online::{ExpandOnly, RetunableHistogram};
+    //! use krabilorean::policy::Checked;
+    //! let _ = RetunableHistogram::<8, Checked, ExpandOnly, u32, i16, ConstBounds<0, 99>>::new(
+    //!     ConstBounds,
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail
+    //! use krabilorean::float::Finite;
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::online::{ExpandOnly, RetunableHistogram};
+    //! use krabilorean::policy::Checked;
+    //! fn reject(bounds: HistogramBounds<Finite<f32>>) {
+    //!     let _ = RetunableHistogram::<4, Checked, ExpandOnly, u32, Finite<f32>>::new(bounds);
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::online::{ExpandOnly, RetunePolicy};
+    //! let b = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = ExpandOnly::next_bounds(b, b);
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::online::{AdaptiveBuilder, LinearHistogram};
+    //! use krabilorean::policy::Checked;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let mut proc = AdaptiveBuilder::<i16>::new()
+    //!     .histogram(LinearHistogram::<4, Checked, u32, _>::new(bounds).unwrap())
+    //!     .build();
+    //! let _ = proc.complete_histogram_epoch();
     //! ```
 }
 
