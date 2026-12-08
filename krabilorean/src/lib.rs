@@ -667,6 +667,17 @@ pub mod __compile_fail_doctests {
     //! let b = HistogramBounds::from_i16(0, 10).unwrap();
     //! let _ = ExpandOnly::next_bounds(b, b);
     //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::online::{AdaptiveBuilder, LinearHistogram};
+    //! use krabilorean::policy::Checked;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let mut proc = AdaptiveBuilder::<i16>::new()
+    //!     .histogram(LinearHistogram::<4, Checked, u32, _>::new(bounds).unwrap())
+    //!     .build();
+    //! let _ = proc.complete_histogram_epoch();
+    //! ```
 }
 
 #[cfg(test)]

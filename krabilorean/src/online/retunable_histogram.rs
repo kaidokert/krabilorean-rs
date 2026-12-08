@@ -962,7 +962,19 @@ mod tests {
                 assert_eq!(left, hist);
             }
 
-            let exp_mode = snap.mode;
+            let exp_mode = exp_counts
+                .iter()
+                .enumerate()
+                .filter(|&(_, &c)| c > 0)
+                .fold(None, |best: Option<(usize, u32)>, (i, &c)| match best {
+                    Some((_, bc)) if bc >= c => best,
+                    _ => Some((i, c)),
+                })
+                .map(|(i, c)| crate::histogram::HistogramMode {
+                    bin: i as u32,
+                    count: core::num::NonZeroU32::new(c).expect("nonzero"),
+                });
+            assert_eq!(snap.mode, exp_mode);
             let exp_bin0 = snap.bin_bounds(0);
             let outcome = hist.complete_epoch().expect("non-empty epoch");
             let next_exp = policy.next(cur, (exp_min, exp_max), word_range);
@@ -988,7 +1000,15 @@ mod tests {
             assert_eq!(outcome.bounds_changed, next_exp != cur);
             assert_eq!(hist.bounds(), outcome.next_bounds);
             assert_eq!(hist.epoch(), outcome.next_epoch);
-            assert_eq!(hist.snapshot().samples, 0);
+            let after_epoch = hist.snapshot();
+            assert_eq!(*after_epoch.counts, [0; BINS]);
+            assert_eq!(
+                (after_epoch.below, after_epoch.above, after_epoch.samples),
+                (0, 0, 0)
+            );
+            assert_eq!(after_epoch.observed, None);
+            assert_eq!(after_epoch.mode, None);
+            assert_eq!(after_epoch.quality, Quality::Complete);
             cur = next_exp;
         }
 
@@ -1000,8 +1020,15 @@ mod tests {
         hist.reset();
         assert_eq!(hist.epoch(), epoch_before);
         assert_eq!(hist.bounds(), bounds_before);
-        assert_eq!(hist.snapshot().samples, 0);
-        assert_eq!(hist.snapshot().observed, None);
+        let after_reset = hist.snapshot();
+        assert_eq!(*after_reset.counts, [0; BINS]);
+        assert_eq!(
+            (after_reset.below, after_reset.above, after_reset.samples),
+            (0, 0, 0)
+        );
+        assert_eq!(after_reset.observed, None);
+        assert_eq!(after_reset.mode, None);
+        assert_eq!(after_reset.quality, Quality::Complete);
     }
 
     fn check_all_policies_at_word<S: HistogramWord>() {
@@ -1060,6 +1087,12 @@ mod tests {
             );
         }
 
+        // Trigger boundary off-by-one check where keeping and retuning produce distinct bounds.
+        type Tight = HysteresisMargin<49, 0>;
+        assert_eq!(next_raw::<Tight, i32>((0, 100), (49, 51)), (0, 100));
+        assert_eq!(next_raw::<Tight, i32>((0, 100), (48, 51)), (48, 51));
+        assert_eq!(next_raw::<Tight, i32>((0, 100), (49, 52)), (49, 52));
+
         type Wide = HysteresisMargin<49, { u16::MAX }>;
         let inset_i = (i_max - i_min) * 49 / 100;
         let (band_lo, band_hi) = (i_min + inset_i, i_max - inset_i);
@@ -1115,6 +1148,29 @@ mod tests {
 
         let mut histogram =
             RetunableHistogram::<3, Checked, ExpandOnly, u32, i16>::new(bounds).expect("valid");
+        for sample in [-3_i16, 0, 3] {
+            histogram.update(sample).expect("update");
+        }
+        assert_eq!(
+            (
+                histogram.snapshot().below,
+                histogram.snapshot().above,
+                *histogram.snapshot().counts
+            ),
+            (1, 1, [0, 1, 0])
+        );
+        histogram.reset();
+        let after_reset = histogram.snapshot();
+        assert_eq!(*after_reset.counts, [0, 0, 0]);
+        assert_eq!(
+            (after_reset.below, after_reset.above, after_reset.samples),
+            (0, 0, 0)
+        );
+        assert_eq!(
+            (after_reset.observed, after_reset.mode, after_reset.quality),
+            (None, None, Quality::Complete)
+        );
+
         histogram.epoch = u32::MAX;
         histogram.update(1).expect("update");
         let before = histogram;
@@ -1225,9 +1281,12 @@ mod tests {
             RetunableHistogram::<3, Checked, ExpandOnly, u64, i16>::new(bounds).expect("valid");
         wide_rhs.update(-2).unwrap();
         wide.merge(&wide_rhs).unwrap();
-        assert_eq!(wide.snapshot().samples, u64::from(u32::MAX) + 2);
+        let wide_snap = wide.snapshot();
+        assert_eq!(wide_snap.samples, u64::from(u32::MAX) + 2);
+        assert_eq!(*wide_snap.counts, [1, 0, u64::from(u32::MAX) + 1]);
+        assert_eq!((wide_snap.below, wide_snap.above), (0, 0));
         assert_eq!(
-            wide.snapshot().observed,
+            wide_snap.observed,
             Some(HistogramBounds::new(-2, 2).unwrap())
         );
     }

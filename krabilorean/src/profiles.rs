@@ -7,10 +7,10 @@ use crate::histogram::HistogramBounds;
 use crate::online::{
     AdaptiveBuilder, AdaptiveProcessor, AdaptiveSnapshot, CentroidHistogram, Disabled,
     EmptyOnlineProfile, EwVariance, ExactCategoricalTable, Extrema, HeavyHitters, HigherMomentWord,
-    HigherMoments, LagCorrelations, LinearHistogram, OnlineBuilder, OnlineProcessor,
-    OnlineSnapshot, OrdinalDrift, P2Quantile, P2Word, PowerOfTwoHistogram, RetunableHistogram,
-    RetunePolicy, RunningMoments, SuccessiveDifference, ThresholdCrossings, ThresholdRuns,
-    TransientConfig, TransientIndicator,
+    HigherMoments, LagCorrelations, LinearHistogram, MAX_PROVEN_HIGHER_MOMENT_SAMPLES,
+    OnlineBuilder, OnlineProcessor, OnlineSnapshot, OrdinalDrift, P2Quantile, P2Word,
+    PowerOfTwoHistogram, RetunableHistogram, RetunePolicy, RunningMoments, SuccessiveDifference,
+    ThresholdCrossings, ThresholdRuns, TransientConfig, TransientIndicator,
 };
 use crate::policy::{Checked, OverflowPolicy};
 use crate::sample::{HistogramWord, MomentWord, SignedWord};
@@ -332,7 +332,7 @@ impl<S: MomentWord + HistogramWord> FullMergeProfileConfig<S> {
     }
 }
 
-/// Mergeable [`HigherMoments`], [`LagCorrelations`], and [`CentroidHistogram`] profile (`LAGS >= 1`, `CENTROIDS >= 3`, `u32` counters, `<=` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`](crate::online::MAX_PROVEN_HIGHER_MOMENT_SAMPLES) samples).
+/// Mergeable [`HigherMoments`], [`LagCorrelations`], and [`CentroidHistogram`] profile (`LAGS >= 1`, `CENTROIDS >= 3`, `u32` counters, `<=` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`] samples).
 pub type IntervalShapeProfile<const LAGS: usize, const CENTROIDS: usize, S> = AdaptiveProcessor<
     S,
     Disabled,
@@ -394,7 +394,7 @@ pub const fn interval_shape_profile<
     }
 }
 
-/// Eight-slot [`AdaptiveProcessor`] preset over signed word `S` (`u32` counters, [`Checked`], `<=` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`](crate::online::MAX_PROVEN_HIGHER_MOMENT_SAMPLES) samples).
+/// Eight-slot [`AdaptiveProcessor`] preset over signed word `S` (`u32` counters, [`Checked`], `<=` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`] samples).
 pub type AdaptiveProfile<
     const ALPHA_SHIFT: u32,
     const LAGS: usize,
@@ -440,7 +440,7 @@ pub type AdaptiveProfileSnapshot<
     CentroidHistogram<CENTROIDS, Checked, u32, S>,
 >;
 
-/// Builds an empty eight-slot [`AdaptiveProfile`] over signed sample word `S`.
+/// Builds an empty eight-slot [`AdaptiveProfile`] over signed word `S` (rejects `transient.minimum_samples() >` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`]).
 #[allow(clippy::type_complexity)]
 pub const fn adaptive_profile<
     const ALPHA_SHIFT: u32,
@@ -468,6 +468,9 @@ pub const fn adaptive_profile<
         Ok(ordinal) => ordinal,
         Err(error) => return Err(error),
     };
+    if transient.minimum_samples().get() > MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
+        return Err(Error::InvalidConfiguration);
+    }
     let transient = match TransientIndicator::new(transient) {
         Ok(transient) => transient,
         Err(error) => return Err(error),
@@ -917,7 +920,7 @@ mod tests {
             assert_eq!(snap, manual.snapshot());
         }
 
-        let outcome = preset.histogram_mut().complete_epoch().unwrap();
+        let outcome = preset.complete_histogram_epoch().unwrap();
         assert_eq!(outcome.next_epoch, 1);
         assert_eq!(preset.histogram().epoch(), 1);
         assert_eq!(
@@ -966,6 +969,16 @@ mod tests {
         );
         assert_eq!(
             adaptive_profile::<2, 2, 0, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
+            Err(Error::InvalidConfiguration)
+        );
+        let max_warmup = TransientConfig::new(MAX_PROVEN_HIGHER_MOMENT_SAMPLES, 512).unwrap();
+        assert!(
+            adaptive_profile::<2, 2, 2, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, max_warmup)
+                .is_ok()
+        );
+        let over_warmup = TransientConfig::new(MAX_PROVEN_HIGHER_MOMENT_SAMPLES + 1, 512).unwrap();
+        assert_eq!(
+            adaptive_profile::<2, 2, 2, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, over_warmup),
             Err(Error::InvalidConfiguration)
         );
         let bad_transient =

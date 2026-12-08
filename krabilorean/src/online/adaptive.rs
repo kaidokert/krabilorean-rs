@@ -5,9 +5,11 @@ use core::marker::PhantomData;
 use super::{
     CentroidHistogram, Disabled, EwVariance, ExactCategoricalTable, HeavyHitters, HigherMoments,
     LagCorrelations, LinearHistogram, MergeSlot, OrdinalDrift, P2Quantile, PowerOfTwoHistogram,
-    RetunableHistogram, Slot, TransientIndicator,
+    RetunableBounds, RetunableHistogram, RetuneOutcome, RetunePolicy, Slot, TransientIndicator,
 };
 use crate::Error;
+use crate::policy::CounterWord;
+use crate::sample::HistogramWord;
 
 macro_rules! slot_role {
     ($slot:ident, $active:ident) => {
@@ -476,10 +478,36 @@ impl<S, V, K, L, D, T, H, Q, C> AdaptiveProcessor<S, V, K, L, D, T, H, Q, C> {
     pub const fn histogram(&self) -> &H {
         &self.histogram
     }
+}
 
-    /// Mutably borrows the histogram or distribution slot (for example, epoch-boundary retuning).
-    pub const fn histogram_mut(&mut self) -> &mut H {
-        &mut self.histogram
+c0nst::c0nst! {
+    impl<
+        S: HistogramWord,
+        V,
+        K,
+        L,
+        D,
+        T,
+        const BINS: usize,
+        O,
+        P: RetunePolicy,
+        Count: CounterWord,
+        B: RetunableBounds<S>,
+        Q,
+        C,
+    > AdaptiveProcessor<S, V, K, L, D, T, RetunableHistogram<BINS, O, P, Count, S, B>, Q, C>
+    {
+        /// Completes and retunes the [`RetunableHistogram`] slot via [`RetunableHistogram::complete_epoch`] without affecting other slots.
+        pub c0nst fn complete_histogram_epoch(
+            &mut self,
+        ) -> Result<RetuneOutcome<BINS, Count, S>, Error>
+        where
+            P: [c0nst] RetunePolicy,
+            S: [c0nst] HistogramWord,
+            B: [c0nst] RetunableBounds<S>,
+        {
+            self.histogram.complete_epoch()
+        }
     }
 }
 
@@ -1207,7 +1235,7 @@ mod tests {
         assert_eq!(left, sequential);
         assert_eq!(left.snapshot().histogram.samples, 6);
 
-        let outcome = right.histogram_mut().complete_epoch().unwrap();
+        let outcome = right.complete_histogram_epoch().unwrap();
         assert_eq!(outcome.next_epoch, 1);
         assert_eq!(right.histogram().epoch(), 1);
         let before = left;
@@ -1263,7 +1291,7 @@ mod tests {
                 Some(hm) => hm.samples.get(),
                 None => panic!("non-empty"),
             };
-            let epoch = match left.histogram_mut().complete_epoch() {
+            let epoch = match left.complete_histogram_epoch() {
                 Ok(o) => o.next_epoch,
                 Err(_) => panic!("retune"),
             };
