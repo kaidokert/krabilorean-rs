@@ -10,7 +10,7 @@ use crate::online::{
     HigherMoments, LagCorrelations, LinearHistogram, MAX_PROVEN_HIGHER_MOMENT_SAMPLES,
     OnlineBuilder, OnlineProcessor, OnlineSnapshot, OrdinalDrift, P2Quantile, P2Word,
     PowerOfTwoHistogram, RetunableHistogram, RetunePolicy, RunningMoments, SuccessiveDifference,
-    ThresholdCrossings, ThresholdRuns, TransientConfig, TransientIndicator,
+    ThresholdCrossings, ThresholdRuns, TransientConfig, TransientIndicator, TransientRulePolicy,
 };
 use crate::policy::{Checked, OverflowPolicy};
 use crate::sample::{HistogramWord, MomentWord, SignedWord};
@@ -85,16 +85,13 @@ pub const fn power_of_two_distribution_empty<
     const N: usize,
     O: OverflowPolicy,
     S: MomentWord + HistogramWord,
->() -> Result<EmptyOnlineProfile<PowerOfTwoDistributionProfile<N, O, S>>, Error> {
-    match OnlineBuilder::<S>::new()
+>() -> EmptyOnlineProfile<PowerOfTwoDistributionProfile<N, O, S>> {
+    OnlineBuilder::<S>::new()
         .extrema::<O, u32>()
         .moments::<O, u32>()
         .successive_difference::<O, u32>()
         .power_of_two_histogram::<N, O, u32>()
-    {
-        Ok(builder) => Ok(builder.build_empty()),
-        Err(error) => Err(error),
-    }
+        .build_empty()
 }
 
 /// Builds an empty [`PowerOfTwoDistributionProfile`].
@@ -102,11 +99,8 @@ pub const fn power_of_two_distribution_profile<
     const N: usize,
     O: OverflowPolicy,
     S: MomentWord + HistogramWord,
->() -> Result<PowerOfTwoDistributionProfile<N, O, S>, Error> {
-    match power_of_two_distribution_empty::<N, O, S>() {
-        Ok(template) => Ok(template.into_profile()),
-        Err(error) => Err(error),
-    }
+>() -> PowerOfTwoDistributionProfile<N, O, S> {
+    power_of_two_distribution_empty::<N, O, S>().into_profile()
 }
 
 /// [`CoreMergeProfile`] slots plus [`ExactCategoricalTable`].
@@ -136,25 +130,19 @@ pub type ExactCategoricalProfileSnapshot<'a, const CAPACITY: usize, O, S> = Onli
 
 /// Builds an empty [`ExactCategoricalProfile`] template for [`IntervalHistory::from_empty`](crate::interval::IntervalHistory::from_empty).
 pub const fn exact_categorical_empty<const CAPACITY: usize, O: OverflowPolicy, S: MomentWord>()
--> Result<EmptyOnlineProfile<ExactCategoricalProfile<CAPACITY, O, S>>, Error> {
-    match OnlineBuilder::<S>::new()
+-> EmptyOnlineProfile<ExactCategoricalProfile<CAPACITY, O, S>> {
+    OnlineBuilder::<S>::new()
         .extrema::<O, u32>()
         .moments::<O, u32>()
         .successive_difference::<O, u32>()
         .exact_categorical::<CAPACITY, O, u32>()
-    {
-        Ok(builder) => Ok(builder.build_empty()),
-        Err(error) => Err(error),
-    }
+        .build_empty()
 }
 
 /// Builds an empty [`ExactCategoricalProfile`].
 pub const fn exact_categorical_profile<const CAPACITY: usize, O: OverflowPolicy, S: MomentWord>()
--> Result<ExactCategoricalProfile<CAPACITY, O, S>, Error> {
-    match exact_categorical_empty::<CAPACITY, O, S>() {
-        Ok(template) => Ok(template.into_profile()),
-        Err(error) => Err(error),
-    }
+-> ExactCategoricalProfile<CAPACITY, O, S> {
+    exact_categorical_empty::<CAPACITY, O, S>().into_profile()
 }
 
 /// [`CoreMergeProfile`] slots plus [`HeavyHitters`].
@@ -184,25 +172,19 @@ pub type HeavyHittersProfileSnapshot<'a, const CAPACITY: usize, O, S> = OnlineSn
 
 /// Builds an empty [`HeavyHittersProfile`] template for [`IntervalHistory::from_empty`](crate::interval::IntervalHistory::from_empty).
 pub const fn heavy_hitters_empty<const CAPACITY: usize, O: OverflowPolicy, S: MomentWord>()
--> Result<EmptyOnlineProfile<HeavyHittersProfile<CAPACITY, O, S>>, Error> {
-    match OnlineBuilder::<S>::new()
+-> EmptyOnlineProfile<HeavyHittersProfile<CAPACITY, O, S>> {
+    OnlineBuilder::<S>::new()
         .extrema::<O, u32>()
         .moments::<O, u32>()
         .successive_difference::<O, u32>()
         .heavy_hitters::<CAPACITY, O, u32>()
-    {
-        Ok(builder) => Ok(builder.build_empty()),
-        Err(error) => Err(error),
-    }
+        .build_empty()
 }
 
 /// Builds an empty [`HeavyHittersProfile`].
 pub const fn heavy_hitters_profile<const CAPACITY: usize, O: OverflowPolicy, S: MomentWord>()
--> Result<HeavyHittersProfile<CAPACITY, O, S>, Error> {
-    match heavy_hitters_empty::<CAPACITY, O, S>() {
-        Ok(template) => Ok(template.into_profile()),
-        Err(error) => Err(error),
-    }
+-> HeavyHittersProfile<CAPACITY, O, S> {
+    heavy_hitters_empty::<CAPACITY, O, S>().into_profile()
 }
 
 /// [`CoreMergeProfile`] slots plus mergeable threshold crossings and strict-high runs.
@@ -364,22 +346,14 @@ pub const fn interval_shape_empty<
     const LAGS: usize,
     const CENTROIDS: usize,
     S: SignedWord + HigherMomentWord,
->() -> Result<EmptyOnlineProfile<IntervalShapeProfile<LAGS, CENTROIDS, S>>, Error> {
-    let lag_correlations = match LagCorrelations::new() {
-        Ok(lags) => lags,
-        Err(error) => return Err(error),
-    };
-    let centroids = match CentroidHistogram::new() {
-        Ok(centroids) => centroids,
-        Err(error) => return Err(error),
-    };
-    Ok(EmptyOnlineProfile::new(
+>() -> EmptyOnlineProfile<IntervalShapeProfile<LAGS, CENTROIDS, S>> {
+    EmptyOnlineProfile::new(
         AdaptiveBuilder::<S>::new()
             .higher_moments(HigherMoments::new())
-            .lag_correlations(lag_correlations)
-            .centroids(centroids)
+            .lag_correlations(LagCorrelations::new())
+            .centroids(CentroidHistogram::new())
             .build(),
-    ))
+    )
 }
 
 /// Builds an empty [`IntervalShapeProfile`].
@@ -387,11 +361,8 @@ pub const fn interval_shape_profile<
     const LAGS: usize,
     const CENTROIDS: usize,
     S: SignedWord + HigherMomentWord,
->() -> Result<IntervalShapeProfile<LAGS, CENTROIDS, S>, Error> {
-    match interval_shape_empty::<LAGS, CENTROIDS, S>() {
-        Ok(template) => Ok(template.into_profile()),
-        Err(error) => Err(error),
-    }
+>() -> IntervalShapeProfile<LAGS, CENTROIDS, S> {
+    interval_shape_empty::<LAGS, CENTROIDS, S>().into_profile()
 }
 
 /// Eight-slot [`AdaptiveProcessor`] preset over signed word `S` (`u32` counters, [`Checked`], `<=` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`] samples).
@@ -402,6 +373,7 @@ pub type AdaptiveProfile<
     const LONG: usize,
     const BINS: usize,
     const CENTROIDS: usize,
+    T,
     P,
     S,
 > = AdaptiveProcessor<
@@ -410,7 +382,7 @@ pub type AdaptiveProfile<
     HigherMoments<Checked, u32, S>,
     LagCorrelations<LAGS, Checked, u32, S>,
     OrdinalDrift<SHORT, LONG, Checked, u32, S>,
-    TransientIndicator<ALPHA_SHIFT, 16, NearestTiesAway, Checked, u32, S>,
+    TransientIndicator<ALPHA_SHIFT, 16, T, NearestTiesAway, Checked, u32, S>,
     RetunableHistogram<BINS, Checked, P, u32, S>,
     P2Quantile<u32, S>,
     CentroidHistogram<CENTROIDS, Checked, u32, S>,
@@ -425,6 +397,7 @@ pub type AdaptiveProfileSnapshot<
     const LONG: usize,
     const BINS: usize,
     const CENTROIDS: usize,
+    T,
     P,
     S,
 > = AdaptiveSnapshot<
@@ -434,7 +407,7 @@ pub type AdaptiveProfileSnapshot<
     HigherMoments<Checked, u32, S>,
     LagCorrelations<LAGS, Checked, u32, S>,
     OrdinalDrift<SHORT, LONG, Checked, u32, S>,
-    TransientIndicator<ALPHA_SHIFT, 16, NearestTiesAway, Checked, u32, S>,
+    TransientIndicator<ALPHA_SHIFT, 16, T, NearestTiesAway, Checked, u32, S>,
     RetunableHistogram<BINS, Checked, P, u32, S>,
     P2Quantile<u32, S>,
     CentroidHistogram<CENTROIDS, Checked, u32, S>,
@@ -449,53 +422,26 @@ pub const fn adaptive_profile<
     const LONG: usize,
     const BINS: usize,
     const CENTROIDS: usize,
+    T: TransientRulePolicy,
     P: RetunePolicy,
     S: SignedWord + HigherMomentWord + HistogramWord + P2Word,
 >(
     histogram_bounds: HistogramBounds<S>,
     quantile: Quantile,
-    transient: TransientConfig,
-) -> Result<AdaptiveProfile<ALPHA_SHIFT, LAGS, SHORT, LONG, BINS, CENTROIDS, P, S>, Error> {
-    let variance = match EwVariance::new() {
-        Ok(variance) => variance,
-        Err(error) => return Err(error),
-    };
-    let lag_correlations = match LagCorrelations::new() {
-        Ok(lags) => lags,
-        Err(error) => return Err(error),
-    };
-    let ordinal_drift = match OrdinalDrift::new() {
-        Ok(ordinal) => ordinal,
-        Err(error) => return Err(error),
-    };
+    transient: TransientConfig<T>,
+) -> Result<AdaptiveProfile<ALPHA_SHIFT, LAGS, SHORT, LONG, BINS, CENTROIDS, T, P, S>, Error> {
     if transient.minimum_samples().get() > MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
         return Err(Error::InvalidConfiguration);
     }
-    let transient = match TransientIndicator::new(transient) {
-        Ok(transient) => transient,
-        Err(error) => return Err(error),
-    };
-    let histogram = match RetunableHistogram::new(histogram_bounds) {
-        Ok(histogram) => histogram,
-        Err(error) => return Err(error),
-    };
-    let quantile = match P2Quantile::new(quantile) {
-        Ok(quantile) => quantile,
-        Err(error) => return Err(error),
-    };
-    let centroids = match CentroidHistogram::new() {
-        Ok(centroids) => centroids,
-        Err(error) => return Err(error),
-    };
     Ok(AdaptiveBuilder::<S>::new()
-        .variance(variance)
+        .variance(EwVariance::new())
         .higher_moments(HigherMoments::new())
-        .lag_correlations(lag_correlations)
-        .ordinal_drift(ordinal_drift)
-        .transient(transient)
-        .histogram(histogram)
-        .quantile(quantile)
-        .centroids(centroids)
+        .lag_correlations(LagCorrelations::new())
+        .ordinal_drift(OrdinalDrift::new())
+        .transient(crate::const_try!(TransientIndicator::new(transient)))
+        .histogram(crate::const_try!(RetunableHistogram::new(histogram_bounds)))
+        .quantile(crate::const_try!(P2Quantile::new(quantile)))
+        .centroids(CentroidHistogram::new())
         .build())
 }
 
@@ -521,10 +467,10 @@ mod tests {
     use crate::histogram::HistogramBounds;
     use crate::interval::IntervalHistory;
     use crate::online::{
-        AdaptiveBuilder, AdaptiveProcessor, CentroidHistogram, Disabled, EwVariance, ExpandOnly,
-        HigherMomentWord, HigherMoments, HysteresisMargin, LagCorrelations,
+        AdaptiveBuilder, AdaptiveProcessor, CentroidHistogram, Directional, Disabled, Either,
+        EwVariance, ExpandOnly, HigherMomentWord, HigherMoments, HysteresisMargin, LagCorrelations,
         MAX_PROVEN_HIGHER_MOMENT_SAMPLES, OnlineBuilder, OrdinalDrift, P2Quantile, P2Word,
-        RetunableHistogram, TransientConfig, TransientDirection, TransientIndicator,
+        PositiveDeviation, RetunableHistogram, TransientConfig, TransientIndicator,
     };
     use crate::policy::Checked;
     use crate::sample::{HistogramWord, MomentWord, SignedWord};
@@ -624,13 +570,12 @@ mod tests {
         assert_eq!(full_snap, full_manual.snapshot());
 
         let mut pow: PowerOfTwoDistributionProfile<4, Checked, S> =
-            power_of_two_distribution_profile().expect("valid");
+            power_of_two_distribution_profile();
         let mut pow_manual = OnlineBuilder::<S>::new()
             .extrema::<Checked, u32>()
             .moments::<Checked, u32>()
             .successive_difference::<Checked, u32>()
             .power_of_two_histogram::<4, Checked, u32>()
-            .expect("valid")
             .build();
         for &s in &stream {
             assert_eq!(pow.update(s), pow_manual.update(s));
@@ -638,14 +583,12 @@ mod tests {
         let pow_snap: PowerOfTwoDistributionSnapshot<'_, 4, Checked, S> = pow.snapshot();
         assert_eq!(pow_snap, pow_manual.snapshot());
 
-        let mut cat: ExactCategoricalProfile<8, Checked, S> =
-            exact_categorical_profile().expect("valid");
+        let mut cat: ExactCategoricalProfile<8, Checked, S> = exact_categorical_profile();
         let mut cat_manual = OnlineBuilder::<S>::new()
             .extrema::<Checked, u32>()
             .moments::<Checked, u32>()
             .successive_difference::<Checked, u32>()
             .exact_categorical::<8, Checked, u32>()
-            .expect("valid")
             .build();
         for &s in &stream {
             assert_eq!(cat.update(s), cat_manual.update(s));
@@ -653,13 +596,12 @@ mod tests {
         let cat_snap: ExactCategoricalProfileSnapshot<'_, 8, Checked, S> = cat.snapshot();
         assert_eq!(cat_snap, cat_manual.snapshot());
 
-        let mut hh: HeavyHittersProfile<3, Checked, S> = heavy_hitters_profile().expect("valid");
+        let mut hh: HeavyHittersProfile<3, Checked, S> = heavy_hitters_profile();
         let mut hh_manual = OnlineBuilder::<S>::new()
             .extrema::<Checked, u32>()
             .moments::<Checked, u32>()
             .successive_difference::<Checked, u32>()
             .heavy_hitters::<3, Checked, u32>()
-            .expect("valid")
             .build();
         for &s in &stream {
             assert_eq!(hh.update(s), hh_manual.update(s));
@@ -692,85 +634,29 @@ mod tests {
         };
         const CFG: FullMergeProfileConfig<i16> = FullMergeProfileConfig::new(BOUNDS, 0);
         const BAD_FULL: Result<FullMergeProfile<0, Checked, i16>, Error> = CFG.build();
-        const BAD_POW: Result<PowerOfTwoDistributionProfile<0, Checked, i16>, Error> =
-            power_of_two_distribution_profile();
-        const BAD_CAT: Result<ExactCategoricalProfile<0, Checked, i16>, Error> =
-            exact_categorical_profile();
-        const BAD_HH: Result<HeavyHittersProfile<0, Checked, i16>, Error> = heavy_hitters_profile();
 
         assert_eq!(BAD_FULL, Err(Error::InvalidConfiguration));
-        assert_eq!(BAD_POW, Err(Error::InvalidConfiguration));
-        assert_eq!(BAD_CAT, Err(Error::InvalidConfiguration));
-        assert_eq!(BAD_HH, Err(Error::InvalidConfiguration));
         assert_eq!(CFG.build::<0, Checked>(), Err(Error::InvalidConfiguration));
-        assert_eq!(
-            power_of_two_distribution_profile::<0, Checked, i16>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            exact_categorical_profile::<0, Checked, i16>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            heavy_hitters_profile::<0, Checked, i16>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert!(power_of_two_distribution_empty::<8, Checked, i16>().is_ok());
-        assert!(exact_categorical_empty::<8, Checked, i16>().is_ok());
-        assert!(heavy_hitters_empty::<4, Checked, i16>().is_ok());
 
         const FULL_HIST: Result<IntervalHistory<FullMergeProfile<4, Checked, i16>, 2, u32>, Error> =
             match CFG.build_empty() {
-                Ok(t) => IntervalHistory::from_empty(t),
+                Ok(t) => Ok(IntervalHistory::from_empty(t)),
                 Err(e) => Err(e),
             };
-        const POW_HIST: Result<
-            IntervalHistory<PowerOfTwoDistributionProfile<8, Checked, i16>, 2, u32>,
-            Error,
-        > = match power_of_two_distribution_empty() {
-            Ok(t) => IntervalHistory::from_empty(t),
-            Err(e) => Err(e),
-        };
-        const CAT_HIST: Result<
-            IntervalHistory<ExactCategoricalProfile<8, Checked, i16>, 2, u32>,
-            Error,
-        > = match exact_categorical_empty() {
-            Ok(t) => IntervalHistory::from_empty(t),
-            Err(e) => Err(e),
-        };
-        const HH_HIST: Result<
-            IntervalHistory<HeavyHittersProfile<4, Checked, i16>, 2, u32>,
-            Error,
-        > = match heavy_hitters_empty() {
-            Ok(t) => IntervalHistory::from_empty(t),
-            Err(e) => Err(e),
-        };
-        const SHAPE_HIST: Result<IntervalHistory<IntervalShapeProfile<3, 5, i16>, 2, u32>, Error> =
-            match interval_shape_empty() {
-                Ok(t) => IntervalHistory::from_empty(t),
-                Err(e) => Err(e),
-            };
-        const BAD_SHAPE_LAGS: Result<IntervalShapeProfile<0, 5, i16>, Error> =
-            interval_shape_profile();
-        const BAD_SHAPE_CENTROIDS: Result<IntervalShapeProfile<2, 2, i16>, Error> =
-            interval_shape_profile();
+        const POW_HIST: IntervalHistory<PowerOfTwoDistributionProfile<8, Checked, i16>, 2, u32> =
+            IntervalHistory::from_empty(power_of_two_distribution_empty());
+        const CAT_HIST: IntervalHistory<ExactCategoricalProfile<8, Checked, i16>, 2, u32> =
+            IntervalHistory::from_empty(exact_categorical_empty());
+        const HH_HIST: IntervalHistory<HeavyHittersProfile<4, Checked, i16>, 2, u32> =
+            IntervalHistory::from_empty(heavy_hitters_empty());
+        const SHAPE_HIST: IntervalHistory<IntervalShapeProfile<3, 5, i16>, 2, u32> =
+            IntervalHistory::from_empty(interval_shape_empty());
 
         assert!(FULL_HIST.is_ok());
-        assert!(POW_HIST.is_ok());
-        assert!(CAT_HIST.is_ok());
-        assert!(HH_HIST.is_ok());
-        assert!(SHAPE_HIST.is_ok());
-        assert_eq!(BAD_SHAPE_LAGS, Err(Error::InvalidConfiguration));
-        assert_eq!(BAD_SHAPE_CENTROIDS, Err(Error::InvalidConfiguration));
-        assert_eq!(
-            interval_shape_profile::<0, 5, i16>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            interval_shape_profile::<2, 2, i16>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert!(interval_shape_empty::<3, 3, i16>().is_ok());
+        assert_eq!(POW_HIST.status().completed_intervals, 0);
+        assert_eq!(CAT_HIST.status().completed_intervals, 0);
+        assert_eq!(HH_HIST.status().completed_intervals, 0);
+        assert_eq!(SHAPE_HIST.status().completed_intervals, 0);
     }
 
     fn check_interval_shape_at_word<S: SignedWord + HigherMomentWord>() {
@@ -787,16 +673,16 @@ mod tests {
             S::MIN,
         ];
 
-        let mut preset: IntervalShapeProfile<3, 5, S> = interval_shape_profile().expect("valid");
+        let mut preset: IntervalShapeProfile<3, 5, S> = interval_shape_profile();
         let mut manual = AdaptiveProcessor::new(
             Disabled,
             HigherMoments::<Checked, u32, S>::new(),
-            LagCorrelations::<3, Checked, u32, S>::new().expect("valid"),
+            LagCorrelations::<3, Checked, u32, S>::new(),
             Disabled,
             Disabled,
             Disabled,
             Disabled,
-            CentroidHistogram::<5, Checked, u32, S>::new().expect("valid"),
+            CentroidHistogram::<5, Checked, u32, S>::new(),
         );
         for &sample in &stream {
             preset.update(sample).unwrap();
@@ -806,17 +692,17 @@ mod tests {
         }
 
         for split in 0..=stream.len() {
-            let mut left_p: IntervalShapeProfile<3, 5, S> = interval_shape_profile().unwrap();
-            let mut right_p: IntervalShapeProfile<3, 5, S> = interval_shape_profile().unwrap();
+            let mut left_p: IntervalShapeProfile<3, 5, S> = interval_shape_profile();
+            let mut right_p: IntervalShapeProfile<3, 5, S> = interval_shape_profile();
             let mut left_m = AdaptiveProcessor::new(
                 Disabled,
                 HigherMoments::<Checked, u32, S>::new(),
-                LagCorrelations::<3, Checked, u32, S>::new().unwrap(),
+                LagCorrelations::<3, Checked, u32, S>::new(),
                 Disabled,
                 Disabled,
                 Disabled,
                 Disabled,
-                CentroidHistogram::<5, Checked, u32, S>::new().unwrap(),
+                CentroidHistogram::<5, Checked, u32, S>::new(),
             );
             let mut right_m = left_m;
             for &s in &stream[..split] {
@@ -833,9 +719,8 @@ mod tests {
         }
 
         let mut history = IntervalHistory::<IntervalShapeProfile<3, 5, S>, 2, u32>::from_empty(
-            interval_shape_empty().unwrap(),
-        )
-        .unwrap();
+            interval_shape_empty(),
+        );
         for &s in &stream[..4] {
             history.update(s).unwrap();
         }
@@ -859,7 +744,7 @@ mod tests {
         check_interval_shape_at_word::<FixedI16<U8>>();
         check_interval_shape_at_word::<FixedI32<U16>>();
 
-        let mut full: IntervalShapeProfile<2, 4, i16> = interval_shape_profile().unwrap();
+        let mut full: IntervalShapeProfile<2, 4, i16> = interval_shape_profile();
         for idx in 0..MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
             full.update(if idx % 2 == 0 { i16::MIN } else { i16::MAX })
                 .unwrap();
@@ -868,7 +753,7 @@ mod tests {
         assert_eq!(full.update(0), Err(Error::CapacityExceeded));
         assert_eq!(full, before_full);
 
-        let mut one: IntervalShapeProfile<2, 4, i16> = interval_shape_profile().unwrap();
+        let mut one: IntervalShapeProfile<2, 4, i16> = interval_shape_profile();
         one.update(1).unwrap();
         let before_one = one;
         assert_eq!(one.merge(&full), Err(Error::CapacityExceeded));
@@ -896,27 +781,37 @@ mod tests {
             S::MIN,
         ];
 
-        let mut preset: AdaptiveProfile<2, 2, 2, 4, 4, 4, ExpandOnly, S> =
+        let mut preset: AdaptiveProfile<2, 2, 2, 4, 4, 4, PositiveDeviation, ExpandOnly, S> =
             adaptive_profile(bounds, quantile, transient).expect("valid");
         let mut manual = AdaptiveBuilder::<S>::new()
-            .variance(EwVariance::<2, 16, NearestTiesAway, Checked, u32, S>::new().unwrap())
+            .variance(EwVariance::<2, 16, NearestTiesAway, Checked, u32, S>::new())
             .higher_moments(HigherMoments::<Checked, u32, S>::new())
-            .lag_correlations(LagCorrelations::<2, Checked, u32, S>::new().unwrap())
-            .ordinal_drift(OrdinalDrift::<2, 4, Checked, u32, S>::new().unwrap())
+            .lag_correlations(LagCorrelations::<2, Checked, u32, S>::new())
+            .ordinal_drift(OrdinalDrift::<2, 4, Checked, u32, S>::new())
             .transient(
-                TransientIndicator::<2, 16, NearestTiesAway, Checked, u32, S>::new(transient)
+                TransientIndicator::<2, 16, _, NearestTiesAway, Checked, u32, S>::new(transient)
                     .unwrap(),
             )
             .histogram(RetunableHistogram::<4, Checked, ExpandOnly, u32, S>::new(bounds).unwrap())
             .quantile(P2Quantile::<u32, S>::new(quantile).unwrap())
-            .centroids(CentroidHistogram::<4, Checked, u32, S>::new().unwrap())
+            .centroids(CentroidHistogram::<4, Checked, u32, S>::new())
             .build();
 
         for &sample in &stream {
             preset.update(sample).unwrap();
             manual.update(sample).unwrap();
-            let snap: AdaptiveProfileSnapshot<'_, 2, 2, 2, 4, 4, 4, ExpandOnly, S> =
-                preset.snapshot();
+            let snap: AdaptiveProfileSnapshot<
+                '_,
+                2,
+                2,
+                2,
+                4,
+                4,
+                4,
+                PositiveDeviation,
+                ExpandOnly,
+                S,
+            > = preset.snapshot();
             assert_eq!(snap, manual.snapshot());
         }
 
@@ -950,42 +845,32 @@ mod tests {
             Ok(q) => q,
             Err(_) => panic!("valid"),
         };
-        const TRANSIENT: TransientConfig = match TransientConfig::new(2, 512) {
+        const TRANSIENT: TransientConfig<PositiveDeviation> = match TransientConfig::new(2, 512) {
             Ok(t) => t,
             Err(_) => panic!("valid"),
         };
-        const CONST_PROFILE: Result<AdaptiveProfile<2, 2, 2, 4, 4, 4, ExpandOnly, i16>, Error> =
-            adaptive_profile(BOUNDS, QUANTILE, TRANSIENT);
+        const CONST_PROFILE: Result<
+            AdaptiveProfile<2, 2, 2, 4, 4, 4, PositiveDeviation, ExpandOnly, i16>,
+            Error,
+        > = adaptive_profile(BOUNDS, QUANTILE, TRANSIENT);
         assert!(CONST_PROFILE.is_ok());
 
-        // Every individual slot validation error propagates.
-        assert_eq!(
-            adaptive_profile::<63, 2, 2, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            adaptive_profile::<2, 0, 2, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            adaptive_profile::<2, 2, 0, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
-            Err(Error::InvalidConfiguration)
-        );
+        // Every runtime slot validation error propagates.
         let max_warmup = TransientConfig::new(MAX_PROVEN_HIGHER_MOMENT_SAMPLES, 512).unwrap();
         assert!(
-            adaptive_profile::<2, 2, 2, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, max_warmup)
+            adaptive_profile::<2, 2, 2, 4, 4, 4, _, ExpandOnly, i16>(BOUNDS, QUANTILE, max_warmup)
                 .is_ok()
         );
         let over_warmup = TransientConfig::new(MAX_PROVEN_HIGHER_MOMENT_SAMPLES + 1, 512).unwrap();
         assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 4, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, over_warmup),
+            adaptive_profile::<2, 2, 2, 4, 4, 4, _, ExpandOnly, i16>(BOUNDS, QUANTILE, over_warmup),
             Err(Error::InvalidConfiguration)
         );
         let bad_transient =
-            TransientConfig::directional(2, 512, TransientDirection::Either, 300).unwrap();
+            TransientConfig::<Directional<Either>>::directional(2, 512, 300).unwrap();
         let bounds_i8 = HistogramBounds::new(-10_i8, 10).unwrap();
         assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 4, 4, ExpandOnly, i8>(
+            adaptive_profile::<2, 2, 2, 4, 4, 4, _, ExpandOnly, i8>(
                 bounds_i8,
                 QUANTILE,
                 bad_transient,
@@ -993,32 +878,33 @@ mod tests {
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 0, 4, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
+            adaptive_profile::<2, 2, 2, 4, 0, 4, _, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 4, 4, HysteresisMargin<50, 10>, i16>(
+            adaptive_profile::<2, 2, 2, 4, 4, 4, _, HysteresisMargin<50, 10>, i16>(
                 BOUNDS, QUANTILE, TRANSIENT,
             ),
             Err(Error::InvalidConfiguration)
         );
         let edge_quantile = Quantile::new(0, 1).unwrap();
         assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 4, 4, ExpandOnly, i16>(BOUNDS, edge_quantile, TRANSIENT,),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 4, 2, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
+            adaptive_profile::<2, 2, 2, 4, 4, 4, _, ExpandOnly, i16>(
+                BOUNDS,
+                edge_quantile,
+                TRANSIENT,
+            ),
             Err(Error::InvalidConfiguration)
         );
 
         // Transactional rollback across all 8 slots at HigherMoments capacity limit.
-        let mut full: AdaptiveProfile<1, 1, 2, 2, 1, 3, ExpandOnly, i16> = adaptive_profile(
-            HistogramBounds::new(i16::MIN, i16::MAX).unwrap(),
-            QUANTILE,
-            TRANSIENT,
-        )
-        .unwrap();
+        let mut full: AdaptiveProfile<1, 1, 2, 2, 1, 3, PositiveDeviation, ExpandOnly, i16> =
+            adaptive_profile(
+                HistogramBounds::new(i16::MIN, i16::MAX).unwrap(),
+                QUANTILE,
+                TRANSIENT,
+            )
+            .unwrap();
         for idx in 0..MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
             full.update(if idx % 2 == 0 { -7 } else { 11 }).unwrap();
         }

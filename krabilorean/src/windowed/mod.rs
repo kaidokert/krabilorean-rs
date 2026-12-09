@@ -18,7 +18,7 @@ use crate::histogram::{
 };
 use crate::policy::CounterWord;
 use crate::sample::{HistogramWord, WindowWord};
-use crate::sealed::{SquareSumOps, WindowLane};
+use crate::sealed::{CenteredEnergy, SquareSumOps, WindowLane};
 use crate::view::SampleView;
 use crate::{Error, Quality};
 
@@ -307,20 +307,17 @@ impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord,
     }
 }
 
-const fn fill_slice<T: Copy>(slice: &mut [T], value: T) {
-    let mut rest = slice;
-    while let [slot, tail @ ..] = rest {
-        *slot = value;
-        rest = tail;
-    }
-}
-
-pub(crate) struct HistogramAccum<'a, C, B> {
+pub(super) struct HistogramAccum<'a, const BINS: usize, C, B> {
     bounds: &'a B,
-    counts: &'a mut [C],
+    counts: &'a mut [C; BINS],
     below: &'a mut C,
     above: &'a mut C,
 }
+
+type CenteredScalars<C, S> = (
+    WindowSummary<C, S>,
+    CenteredEnergy<<<S as WindowWord>::Centered as WindowLane>::Unsigned>,
+);
 
 c0nst::c0nst! {
     impl<
@@ -371,9 +368,9 @@ c0nst::c0nst! {
                 Ok(requirements) => requirements,
                 Err(error) => return Err(error),
             };
-            fill_slice(&mut workspace.histogram, C::ZERO);
-            fill_slice(&mut workspace.centered, <S::Centered as WindowLane>::ZERO);
-            fill_slice(&mut workspace.autocorrelation_q30, 0);
+            crate::fill_slice(&mut workspace.histogram, C::ZERO);
+            crate::fill_slice(&mut workspace.centered, <S::Centered as WindowLane>::ZERO);
+            crate::fill_slice(&mut workspace.autocorrelation_q30, 0);
             let mut below = C::ZERO;
             let mut above = C::ZERO;
             let mut accum = HistogramAccum {
@@ -391,7 +388,7 @@ c0nst::c0nst! {
                 Err(error) => return Err(error),
             };
 
-            let autocorrelation = if energy.to_u128() == 0 {
+            let autocorrelation = if energy.get().to_u128() == 0 {
                 Autocorrelation::Undefined(AutocorrelationUndefined::ZeroVariance)
             } else {
                 let Some((values, _)) = workspace
@@ -453,8 +450,8 @@ c0nst::c0nst! {
     >(
         samples: &V,
         centered: &mut [S::Centered],
-        accum: &mut HistogramAccum<'_, C, B>,
-    ) -> Result<(WindowSummary<C, S>, S::SquareSum), Error>
+        accum: &mut HistogramAccum<'_, BINS, C, B>,
+    ) -> Result<CenteredScalars<C, S>, Error>
     where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         S::Sum: [c0nst] crate::sealed::SumOps<S::SquareSum, S::Mean>,
@@ -464,7 +461,7 @@ c0nst::c0nst! {
 
     #[inline(always)]
     #[allow(clippy::question_mark)]
-    pub(crate) c0nst fn scalar_centered<
+    pub(super) c0nst fn scalar_centered<
         const BINS: usize,
         C: [c0nst] CounterWord,
         S: [c0nst] WindowWord,
@@ -473,8 +470,8 @@ c0nst::c0nst! {
     >(
         samples: &V,
         centered: &mut [S::Centered],
-        mut accum: Option<&mut HistogramAccum<'_, C, B>>,
-    ) -> Result<(WindowSummary<C, S>, S::SquareSum), Error>
+        mut accum: Option<&mut HistogramAccum<'_, BINS, C, B>>,
+    ) -> Result<CenteredScalars<C, S>, Error>
     where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         S::Sum: [c0nst] crate::sealed::SumOps<S::SquareSum, S::Mean>,
@@ -612,7 +609,7 @@ c0nst::c0nst! {
                 mean_absolute_difference,
                 quality: Quality::Complete,
             },
-            energy,
+            CenteredEnergy::new(energy),
         ))
     }
 
@@ -623,7 +620,7 @@ c0nst::c0nst! {
         S: [c0nst] WindowWord,
         B: [c0nst] LinearBounds<S>,
     >(
-        accum: &mut HistogramAccum<'_, C, B>,
+        accum: &mut HistogramAccum<'_, BINS, C, B>,
         sample: S,
     ) -> Result<(), Error> {
         match crate::sealed::LinearBounds::classify::<BINS>(accum.bounds, sample) {
@@ -640,9 +637,7 @@ c0nst::c0nst! {
                 *accum.above = next;
             }
             HistogramClass::Bin(bin) => {
-                let Some((_, [slot, ..])) = accum.counts.split_at_mut_checked(bin) else {
-                    return Err(Error::InvalidConfiguration);
-                };
+                let slot = bin.slot_mut(accum.counts);
                 let Some(next) = slot.checked_add(C::ONE) else {
                     return Err(Error::Overflow);
                 };
@@ -657,7 +652,7 @@ c0nst::c0nst! {
         centered: &[C],
         len: usize,
         lag: usize,
-        energy: C::Unsigned,
+        energy: CenteredEnergy<C::Unsigned>,
     ) -> Result<i32, Error> {
         if lag > len {
             return Err(Error::InvalidConfiguration);
@@ -668,18 +663,49 @@ c0nst::c0nst! {
         let Some((_, later)) = window.split_at_checked(lag) else {
             return Err(Error::InvalidConfiguration);
         };
-        let mut left = window;
-        let mut right = later;
+        let energy = energy.get();
+        // Partial product sums over `window` cannot exceed `energy = sum(window^2)` in magnitude.
+        let numerator = if C::fits_wide(energy) {
+            bounded_product_sum(window, later)
+        } else {
+            match checked_product_sum(window, later) {
+                Some(numerator) => numerator,
+                None => return Err(Error::Overflow),
+            }
+        };
+        C::ratio_to_q30(numerator, energy)
+    }
+
+    #[inline(always)]
+    c0nst fn bounded_product_sum<C: [c0nst] WindowLane>(left: &[C], right: &[C]) -> C::Wide {
+        let mut left = left;
+        let mut right = right;
+        let mut numerator = C::ZERO_WIDE;
+        while let ([first, left_rest @ ..], [second, right_rest @ ..]) = (left, right) {
+            numerator = C::wrapping_add_wide(numerator, first.product(*second));
+            left = left_rest;
+            right = right_rest;
+        }
+        numerator
+    }
+
+    #[inline(always)]
+    c0nst fn checked_product_sum<C: [c0nst] WindowLane>(
+        left: &[C],
+        right: &[C],
+    ) -> Option<C::Wide> {
+        let mut left = left;
+        let mut right = right;
         let mut numerator = C::ZERO_WIDE;
         while let ([first, left_rest @ ..], [second, right_rest @ ..]) = (left, right) {
             let Some(next) = C::add_wide(numerator, first.product(*second)) else {
-                return Err(Error::Overflow);
+                return None;
             };
             numerator = next;
             left = left_rest;
             right = right_rest;
         }
-        C::ratio_to_q30(numerator, energy)
+        Some(numerator)
     }
 }
 
@@ -773,7 +799,7 @@ mod tests {
         let energy = u64::try_from(wide_numerator(&centered, 0)).expect("non-negative");
         for lag in 0..=centered.len() {
             assert_eq!(
-                centered_correlation(&centered, centered.len(), lag, energy),
+                centered_correlation(&centered, centered.len(), lag, CenteredEnergy::new(energy)),
                 ratio_to_q30(wide_numerator(&centered, lag), energy),
                 "lag {lag}"
             );
@@ -787,8 +813,8 @@ mod tests {
         let energy = u64::try_from(wide_numerator(selected, 0)).expect("non-negative");
         for lag in 0..=selected.len() {
             assert_eq!(
-                centered_correlation(&centered, selected.len(), lag, energy),
-                centered_correlation(selected, selected.len(), lag, energy),
+                centered_correlation(&centered, selected.len(), lag, CenteredEnergy::new(energy)),
+                centered_correlation(selected, selected.len(), lag, CenteredEnergy::new(energy)),
                 "lag {lag}"
             );
         }
@@ -798,19 +824,19 @@ mod tests {
     fn correlation_reports_each_error() {
         let centered = [1_i32, 2, 3];
         assert_eq!(
-            centered_correlation(&centered, 3, 4, 14),
+            centered_correlation(&centered, 3, 4, CenteredEnergy::new(14)),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            centered_correlation(&centered, 4, 1, 14),
+            centered_correlation(&centered, 4, 1, CenteredEnergy::new(14)),
             Err(Error::CapacityExceeded)
         );
         assert_eq!(
-            centered_correlation(&centered, 4, 4, 14),
+            centered_correlation(&centered, 4, 4, CenteredEnergy::new(14)),
             Err(Error::CapacityExceeded)
         );
         assert_eq!(
-            centered_correlation(&centered, 4, 5, 14),
+            centered_correlation(&centered, 4, 5, CenteredEnergy::new(14)),
             Err(Error::InvalidConfiguration)
         );
     }
@@ -819,10 +845,172 @@ mod tests {
     fn correlation_reports_accumulator_overflow_but_not_a_large_product() {
         let extreme = [i32::MIN; 3];
         assert_eq!(
-            centered_correlation(&extreme, 3, 0, u64::MAX),
+            centered_correlation(&extreme, 3, 0, CenteredEnergy::new(3 << 62)),
             Err(Error::Overflow)
         );
-        assert!(centered_correlation(&extreme, 2, 1, u64::MAX).is_ok());
+        assert!(centered_correlation(&extreme, 2, 1, CenteredEnergy::new(1 << 63)).is_ok());
+    }
+
+    fn oracle_product_sum<C: Copy + Into<i128>>(left: &[C], right: &[C]) -> Option<i128> {
+        let mut acc = 0_i128;
+        let mut carry = 0_i32;
+        for (&left, &right) in left.iter().zip(right) {
+            let product = left.into() * right.into();
+            let (next, overflowed) = acc.overflowing_add(product);
+            if overflowed {
+                carry += if product > 0 { 1 } else { -1 };
+            }
+            acc = next;
+        }
+        (carry == 0).then_some(acc)
+    }
+
+    fn check_window<C>(window: &[C])
+    where
+        C: WindowLane + Into<i128>,
+        C::Wide: Into<i128>,
+        C::Unsigned: TryFrom<u128>,
+    {
+        let energy_exact: u128 = window
+            .iter()
+            .map(|&value| {
+                let value: i128 = value.into();
+                value.unsigned_abs() * value.unsigned_abs()
+            })
+            .sum();
+        let energy = C::Unsigned::try_from(energy_exact).ok().unwrap();
+        for lag in 0..=window.len() {
+            let later = &window[lag..];
+            let exact = oracle_product_sum(window, later);
+            let checked = checked_product_sum(window, later).map(Into::<i128>::into);
+            if let Some(checked) = checked {
+                assert_eq!(Some(checked), exact, "lag {lag}");
+            }
+            if C::fits_wide(energy) {
+                let bounded: i128 = bounded_product_sum(window, later).into();
+                assert_eq!(Some(bounded), exact, "lag {lag}");
+                assert_eq!(checked, exact, "lag {lag}");
+            }
+            let checked_result = match checked_product_sum(window, later) {
+                Some(numerator) => C::ratio_to_q30(numerator, energy),
+                None => Err(Error::Overflow),
+            };
+            assert_eq!(
+                centered_correlation(window, window.len(), lag, CenteredEnergy::new(energy)),
+                checked_result,
+                "lag {lag}"
+            );
+        }
+    }
+
+    fn centered_samples<C: TryFrom<i128>>(samples: &[i128]) -> std::vec::Vec<C>
+    where
+        C::Error: core::fmt::Debug,
+    {
+        let count = samples.len() as i128;
+        let sum: i128 = samples.iter().sum();
+        samples
+            .iter()
+            .map(|&sample| C::try_from(count * sample - sum).unwrap())
+            .collect()
+    }
+
+    fn test_windows(minimum: i128, maximum: i128) -> std::vec::Vec<std::vec::Vec<i128>> {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let span = (maximum - minimum + 1) as u128;
+        let mut random = |len: usize| -> std::vec::Vec<i128> {
+            (0..len)
+                .map(|_| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    minimum + (u128::from(state) % span) as i128
+                })
+                .collect()
+        };
+        let mut windows = std::vec::Vec::new();
+        for len in [
+            1,
+            2,
+            3,
+            7,
+            64,
+            255,
+            MAX_PROVEN_BASIC_SAMPLES,
+            MAX_PROVEN_BASIC_SAMPLES + 1,
+        ] {
+            windows.push(random(len));
+            windows.push(std::vec![maximum; len]);
+            windows.push(
+                (0..len)
+                    .map(|index| if index % 2 == 0 { minimum } else { maximum })
+                    .collect(),
+            );
+            let mut impulse = std::vec![minimum; len];
+            impulse[len / 2] = maximum;
+            windows.push(impulse);
+            let mut impulse = std::vec![maximum; len];
+            impulse[0] = minimum;
+            windows.push(impulse);
+            windows.push(
+                (0..len)
+                    .map(|index| minimum + (maximum - minimum) * index as i128 / len as i128)
+                    .collect(),
+            );
+        }
+        windows
+    }
+
+    #[test]
+    fn both_loops_match_exact_arithmetic_at_every_sample_word() {
+        let narrow = [
+            (i128::from(i8::MIN), i128::from(i8::MAX)),
+            (0, i128::from(u8::MAX)),
+            (i128::from(i16::MIN), i128::from(i16::MAX)),
+            (0, i128::from(u16::MAX)),
+        ];
+        for (minimum, maximum) in narrow {
+            for window in test_windows(minimum, maximum) {
+                check_window::<i32>(&centered_samples(&window));
+            }
+        }
+        let wide = [
+            (i128::from(i32::MIN), i128::from(i32::MAX)),
+            (0, i128::from(u32::MAX)),
+        ];
+        for (minimum, maximum) in wide {
+            for window in test_windows(minimum, maximum) {
+                check_window::<i64>(&centered_samples(&window));
+            }
+        }
+    }
+
+    #[test]
+    fn the_energy_bound_selects_the_loop_at_its_edge() {
+        let at_bound_i32 = [2_147_483_647_i32, -2_147_483_525, 729_778, -17];
+        let at_bound_i64 = [
+            9_223_372_036_854_775_787_i64,
+            -9_223_372_036_854_775_787,
+            27_834_569_165,
+            -3_239_542,
+        ];
+        let energy = |window: &[i128]| -> u128 {
+            window.iter().map(|value| value.unsigned_abs().pow(2)).sum()
+        };
+        let wide_i32: std::vec::Vec<i128> = at_bound_i32.iter().map(|&v| v.into()).collect();
+        let wide_i64: std::vec::Vec<i128> = at_bound_i64.iter().map(|&v| v.into()).collect();
+        assert_eq!(energy(&wide_i32), i64::MAX as u128);
+        assert_eq!(energy(&wide_i64), i128::MAX as u128);
+        assert!(<i32 as WindowLane>::fits_wide(i64::MAX as u64));
+        assert!(!<i32 as WindowLane>::fits_wide(i64::MAX as u64 + 1));
+        assert!(<i64 as WindowLane>::fits_wide(i128::MAX as u128));
+        assert!(!<i64 as WindowLane>::fits_wide(i128::MAX as u128 + 1));
+        check_window(&at_bound_i32);
+        check_window(&at_bound_i64);
+        check_window(&[i32::MIN, i32::MIN]);
+        check_window(&[i32::MIN, i32::MIN, 1]);
+        check_window(&[i64::MIN, i64::MIN]);
+        check_window(&[i64::MIN, i64::MIN, 1]);
     }
 
     struct Model {

@@ -343,9 +343,8 @@ mod tests {
         let (min, max) = (S::MIN.to_i64(), S::MAX.to_i64());
         let quarter = (max - min) / 4;
         let mut extrema = Extrema::<Checked, u32, S>::new();
-        let mut ew_mean = EwMean::<3, 8, NearestTiesAway, Checked, u32, S>::new().expect("valid");
-        let mut ew_variance =
-            EwVariance::<3, 8, NearestTiesAway, Checked, u32, S>::new().expect("valid");
+        let mut ew_mean = EwMean::<3, 8, NearestTiesAway, Checked, u32, S>::new();
+        let mut ew_variance = EwVariance::<3, 8, NearestTiesAway, Checked, u32, S>::new();
         let mut moments = RunningMoments::<Checked, u32, S>::new();
         let mut successive = SuccessiveDifference::<Checked, u32, S>::new();
         let mut crossings = ThresholdCrossings::<Checked, u32, S>::new(word(threshold));
@@ -353,7 +352,7 @@ mod tests {
         let bounds =
             HistogramBounds::<S>::new(word(min + quarter), word(max - quarter)).expect("bounds");
         let mut linear = LinearHistogram::<8, Checked, u32, S>::new(bounds).expect("valid");
-        let mut power = PowerOfTwoHistogram::<8, Checked, u32, S>::new().expect("valid");
+        let mut power = PowerOfTwoHistogram::<8, Checked, u32, S>::new();
         for &sample in samples {
             extrema.update(sample).expect("extrema");
             ew_mean.update(sample).expect("ew mean");
@@ -467,10 +466,8 @@ mod tests {
 
     #[test]
     fn snapshots_add_the_words_fractional_bits() {
-        let mut ew_mean =
-            EwMean::<3, 8, NearestTiesAway, Checked, u32, Amps>::new().expect("valid");
-        let mut ew_variance =
-            EwVariance::<3, 8, NearestTiesAway, Checked, u32, Amps>::new().expect("valid");
+        let mut ew_mean = EwMean::<3, 8, NearestTiesAway, Checked, u32, Amps>::new();
+        let mut ew_variance = EwVariance::<3, 8, NearestTiesAway, Checked, u32, Amps>::new();
         let mut p2 =
             P2Quantile::<u32, Amps>::new(Quantile::new(1, 2).expect("valid")).expect("valid");
         ew_mean.update(Amps::from_num(1.5)).expect("update");
@@ -558,10 +555,8 @@ mod tests {
                 .collect();
             let mut moments = RunningMoments::<Checked, u32, S>::new();
             let mut successive = SuccessiveDifference::<Checked, u32, S>::new();
-            let mut ew_mean =
-                EwMean::<3, 8, NearestTiesAway, Checked, u32, S>::new().expect("valid");
-            let mut ew_variance =
-                EwVariance::<3, 8, NearestTiesAway, Checked, u32, S>::new().expect("valid");
+            let mut ew_mean = EwMean::<3, 8, NearestTiesAway, Checked, u32, S>::new();
+            let mut ew_variance = EwVariance::<3, 8, NearestTiesAway, Checked, u32, S>::new();
             let mut p2 =
                 P2Quantile::<u32, S>::new(Quantile::new(1, 2).expect("valid")).expect("valid");
             for &sample in &samples {
@@ -734,8 +729,7 @@ mod tests {
         );
 
         // `shift == 0` when `EwMean` has `FRACTIONAL_BITS == 0`.
-        let mut q0_mean =
-            EwMean::<3, 0, NearestTiesAway, Checked, u32, Amps>::new().expect("valid");
+        let mut q0_mean = EwMean::<3, 0, NearestTiesAway, Checked, u32, Amps>::new();
         q0_mean.update(Amps::from_num(2.25)).expect("update");
         let q0_snapshot = q0_mean.snapshot().expect("sample");
         assert_eq!(
@@ -766,7 +760,7 @@ mod tests {
         );
 
         // A snapshot from an integer word has fewer fractional bits than the fixed-point word.
-        let mut integer = EwMean::<3, 8, NearestTiesAway, Checked, u32, i32>::new().expect("valid");
+        let mut integer = EwMean::<3, 8, NearestTiesAway, Checked, u32, i32>::new();
         integer.update(5).expect("update");
         let snapshot = integer.snapshot().expect("sample");
         assert_eq!(

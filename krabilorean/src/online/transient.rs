@@ -23,7 +23,7 @@ pub enum TransientDirection {
     Either,
 }
 
-/// Residual-surprise decision rule independent of the EW baseline recurrence.
+/// Runtime description of a [`TransientRulePolicy`], reported by [`TransientConfig::rule`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TransientRule {
     /// Two-sided surprise requiring pre-update `deviation_q > 0`.
@@ -37,21 +37,84 @@ pub enum TransientRule {
     },
 }
 
-/// Runtime decision parameters for [`TransientIndicator`].
+/// Sealed residual-surprise decision rule of a [`TransientIndicator`].
+pub trait TransientRulePolicy:
+    crate::sealed::TransientRulePolicy + Copy + core::fmt::Debug + Eq
+{
+    /// Eligible residual sign, or `None` for [`PositiveDeviation`].
+    const DIRECTION: Option<TransientDirection>;
+}
+
+/// Sealed eligible residual sign of a [`Directional`] rule.
+pub trait TransientDirectionPolicy:
+    crate::sealed::TransientDirectionPolicy + Copy + core::fmt::Debug + Eq
+{
+    /// The selected sign.
+    const DIRECTION: TransientDirection;
+}
+
+/// Two-sided surprise requiring pre-update `deviation_q > 0`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct PositiveDeviation;
+
+/// Sign-filtered surprise with a strict threshold floor; can trigger when pre-update `deviation_q == 0`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Directional<D>(PhantomData<D>);
+
+/// Strictly positive pre-update residuals (`sample_q > mean_q`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Rising;
+
+/// Strictly negative pre-update residuals (`sample_q < mean_q`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Falling;
+
+/// Non-zero residuals of either sign.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Either;
+
+impl crate::sealed::TransientRulePolicy for PositiveDeviation {}
+impl TransientRulePolicy for PositiveDeviation {
+    const DIRECTION: Option<TransientDirection> = None;
+}
+impl<D: TransientDirectionPolicy> crate::sealed::TransientRulePolicy for Directional<D> {}
+impl<D: TransientDirectionPolicy> TransientRulePolicy for Directional<D> {
+    const DIRECTION: Option<TransientDirection> = Some(D::DIRECTION);
+}
+impl crate::sealed::TransientDirectionPolicy for Rising {}
+impl TransientDirectionPolicy for Rising {
+    const DIRECTION: TransientDirection = TransientDirection::Rising;
+}
+impl crate::sealed::TransientDirectionPolicy for Falling {}
+impl TransientDirectionPolicy for Falling {
+    const DIRECTION: TransientDirection = TransientDirection::Falling;
+}
+impl crate::sealed::TransientDirectionPolicy for Either {}
+impl TransientDirectionPolicy for Either {
+    const DIRECTION: TransientDirection = TransientDirection::Either;
+}
+
+/// Runtime decision parameters for [`TransientIndicator`] under rule `T`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TransientConfig {
+pub struct TransientConfig<T> {
     minimum_samples: NonZeroU32,
     surprise_multiplier_q8: NonZeroU16,
-    rule: TransientRule,
+    // `0` under `PositiveDeviation`, which has no floor.
+    absolute_floor: u32,
+    rule: PhantomData<T>,
 }
 
 const _: () = assert!(
-    core::mem::size_of::<Option<TransientConfig>>() == core::mem::size_of::<TransientConfig>()
+    core::mem::size_of::<Option<TransientConfig<PositiveDeviation>>>()
+        == core::mem::size_of::<TransientConfig<PositiveDeviation>>()
 );
 
-impl TransientConfig {
-    /// Creates a [`TransientRule::PositiveDeviation`] configuration (`minimum_samples >= 2`, `surprise_multiplier_q8 >= 1`).
-    pub const fn new(minimum_samples: u32, surprise_multiplier_q8: u16) -> Result<Self, Error> {
+impl<T> TransientConfig<T> {
+    const fn checked(
+        minimum_samples: u32,
+        surprise_multiplier_q8: u16,
+        absolute_floor: u32,
+    ) -> Result<Self, Error> {
         if minimum_samples < 2 {
             return Err(Error::InvalidConfiguration);
         }
@@ -62,31 +125,40 @@ impl TransientConfig {
         Ok(Self {
             minimum_samples,
             surprise_multiplier_q8,
-            rule: TransientRule::PositiveDeviation,
+            absolute_floor,
+            rule: PhantomData,
         })
     }
+}
 
-    /// Creates a [`TransientRule::Directional`] configuration (`minimum_samples >= 2`, `surprise_multiplier_q8 >= 1`; `absolute_floor <= 2^BITS - 1` checked by [`TransientIndicator::new`]).
+impl TransientConfig<PositiveDeviation> {
+    /// Creates a [`PositiveDeviation`] configuration (`minimum_samples >= 2`, `surprise_multiplier_q8 >= 1`).
+    pub const fn new(minimum_samples: u32, surprise_multiplier_q8: u16) -> Result<Self, Error> {
+        Self::checked(minimum_samples, surprise_multiplier_q8, 0)
+    }
+}
+
+impl<D: TransientDirectionPolicy> TransientConfig<Directional<D>> {
+    /// Creates a [`Directional`] configuration (`minimum_samples >= 2`, `surprise_multiplier_q8 >= 1`; `absolute_floor <= 2^BITS - 1` checked by [`TransientIndicator::new`]).
     pub const fn directional(
         minimum_samples: u32,
         surprise_multiplier_q8: u16,
-        direction: TransientDirection,
         absolute_floor: u32,
     ) -> Result<Self, Error> {
-        let mut config = match Self::new(minimum_samples, surprise_multiplier_q8) {
-            Ok(config) => config,
-            Err(error) => return Err(error),
-        };
-        config.rule = TransientRule::Directional {
-            direction,
-            absolute_floor,
-        };
-        Ok(config)
+        Self::checked(minimum_samples, surprise_multiplier_q8, absolute_floor)
     }
+}
 
+impl<T: TransientRulePolicy> TransientConfig<T> {
     /// Returns the configured decision rule.
     pub const fn rule(self) -> TransientRule {
-        self.rule
+        match T::DIRECTION {
+            None => TransientRule::PositiveDeviation,
+            Some(direction) => TransientRule::Directional {
+                direction,
+                absolute_floor: self.absolute_floor,
+            },
+        }
     }
 
     /// Returns the minimum accepted sample count (`>= 2`) before a transient can assert.
@@ -103,8 +175,6 @@ impl TransientConfig {
 /// Current EW prediction baseline, latest residual, and transient episode counters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TransientSnapshot<C: CounterWord> {
-    /// Active decision configuration.
-    pub config: TransientConfig,
     /// Accepted sample count.
     pub samples: C::NonZero,
     /// Post-update EW mean in signed Q`fractional_bits`.
@@ -146,11 +216,11 @@ const _: () = assert!(
 ///
 /// ```
 /// use krabilorean::arithmetic::NearestTiesAway;
-/// use krabilorean::online::{TransientConfig, TransientDirection, TransientIndicator};
+/// use krabilorean::online::{Directional, Falling, TransientConfig, TransientIndicator};
 /// use krabilorean::policy::Checked;
 ///
-/// let cfg = TransientConfig::directional(4, 512, TransientDirection::Falling, 5)?;
-/// let mut det = TransientIndicator::<3, 8, NearestTiesAway, Checked, u32, i16>::new(cfg)?;
+/// let cfg = TransientConfig::<Directional<Falling>>::directional(4, 512, 5)?;
+/// let mut det = TransientIndicator::<3, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg)?;
 /// for x in [100_i16, 100, 100, 90] {
 ///     det.update(x)?;
 /// }
@@ -158,8 +228,8 @@ const _: () = assert!(
 /// # Ok::<(), krabilorean::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TransientIndicator<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C, S> {
-    config: TransientConfig,
+pub struct TransientIndicator<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, T, R, O, C, S> {
+    config: TransientConfig<T>,
     samples: C,
     mean_q: i64,
     deviation_q: i64,
@@ -188,8 +258,8 @@ pub(crate) struct TransientDelta<C> {
 }
 
 /// Q16 [`TransientIndicator`] using [`NearestTiesAway`] rounding.
-pub type Q16TransientIndicator<const ALPHA_SHIFT: u32, O, C, S> =
-    TransientIndicator<ALPHA_SHIFT, 16, NearestTiesAway, O, C, S>;
+pub type Q16TransientIndicator<const ALPHA_SHIFT: u32, T, O, C, S> =
+    TransientIndicator<ALPHA_SHIFT, 16, T, NearestTiesAway, O, C, S>;
 
 /// Largest accepted `ALPHA_SHIFT` (`62`).
 pub const TRANSIENT_MAX_ALPHA_SHIFT: u32 = 62;
@@ -236,20 +306,18 @@ const fn validate_transient(
     fractional_bits: u32,
     bits: u32,
     counter_max: u64,
-    config: TransientConfig,
+    minimum_samples: NonZeroU32,
+    absolute_floor: u32,
 ) -> Result<(), Error> {
     match validate_transient_format(alpha_shift, fractional_bits, bits) {
         Ok(()) => {}
         Err(error) => return Err(error),
     }
-    if config.minimum_samples.get() as u64 > counter_max {
+    if minimum_samples.get() as u64 > counter_max {
         return Err(Error::InvalidConfiguration);
     }
-    if let TransientRule::Directional { absolute_floor, .. } = config.rule {
-        let span = u64::MAX >> (64 - bits);
-        if absolute_floor as u64 > span {
-            return Err(Error::InvalidConfiguration);
-        }
+    if absolute_floor as u64 > u64::MAX >> (64 - bits) {
+        return Err(Error::InvalidConfiguration);
     }
     Ok(())
 }
@@ -264,14 +332,21 @@ const fn rounded_threshold_q(deviation_q: i64, multiplier_q8: NonZeroU16) -> i64
     (high + (low >> 8)) as i64
 }
 
-impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord>
-    TransientIndicator<A, F, R, O, C, S>
+impl<const A: u32, const F: u32, T: TransientRulePolicy, R, O, C: CounterWord, S: SampleWord>
+    TransientIndicator<A, F, T, R, O, C, S>
 {
     const ALPHA: BitIndex<i64> = accepted_shift_i64(validate_transient_format(A, F, S::BITS), A);
 
     /// Creates empty state if `A <=` [`TRANSIENT_MAX_ALPHA_SHIFT`], `F <=` [`transient_max_fractional_bits`]`(S::BITS)`, `config.minimum_samples() <= C::MAX`, and any directional floor fits `2^S::BITS - 1`.
-    pub const fn new(config: TransientConfig) -> Result<Self, Error> {
-        match validate_transient(A, F, S::BITS, u64::MAX >> (64 - C::BITS), config) {
+    pub const fn new(config: TransientConfig<T>) -> Result<Self, Error> {
+        match validate_transient(
+            A,
+            F,
+            S::BITS,
+            u64::MAX >> (64 - C::BITS),
+            config.minimum_samples,
+            config.absolute_floor,
+        ) {
             Ok(()) => Ok(Self {
                 config,
                 samples: C::ZERO,
@@ -291,7 +366,7 @@ impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord>
     }
 
     /// Returns the active runtime configuration.
-    pub const fn config(&self) -> TransientConfig {
+    pub const fn config(&self) -> TransientConfig<T> {
         self.config
     }
 
@@ -311,8 +386,8 @@ impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord>
 }
 
 c0nst::c0nst! {
-    impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord>
-        TransientIndicator<A, F, R, O, C, S>
+    impl<const A: u32, const F: u32, T: TransientRulePolicy, R, O, C: CounterWord, S: SampleWord>
+        TransientIndicator<A, F, T, R, O, C, S>
     {
         /// Returns `None` until the first sample is accepted.
         pub c0nst fn snapshot(&self) -> Option<TransientSnapshot<C>>
@@ -321,7 +396,6 @@ c0nst::c0nst! {
         {
             match self.samples.into_nonzero() {
                 Some(samples) => Some(TransientSnapshot {
-                    config: self.config,
                     samples,
                     mean_q: self.mean_q,
                     deviation_q: self.deviation_q,
@@ -343,11 +417,12 @@ c0nst::c0nst! {
     impl<
         const A: u32,
         const F: u32,
+        T: TransientRulePolicy,
         R: RoundingPolicy,
         O: OverflowPolicy,
         C: CounterWord,
         S: SampleWord,
-    > TransientIndicator<A, F, R, O, C, S>
+    > TransientIndicator<A, F, T, R, O, C, S>
     {
         /// Evaluates `sample` against the pre-update EW baseline and updates state transactionally.
         #[allow(clippy::question_mark)]
@@ -366,6 +441,7 @@ c0nst::c0nst! {
             Ok(())
         }
 
+        #[inline(always)]
         #[allow(clippy::question_mark)]
         pub(crate) c0nst fn prepare(&self, sample: S) -> Result<TransientDelta<C>, Error>
         where
@@ -399,24 +475,22 @@ c0nst::c0nst! {
             let residual_q = signed_residual.abs();
             let relative_threshold_q =
                 rounded_threshold_q(self.deviation_q, self.config.surprise_multiplier_q8);
-            let (eligible, floor_q) = match self.config.rule {
-                TransientRule::PositiveDeviation => (self.deviation_q > 0, 0),
-                TransientRule::Directional {
-                    direction,
-                    absolute_floor,
-                } => {
+            let (eligible, threshold_q) = match T::DIRECTION {
+                None => (self.deviation_q > 0, relative_threshold_q),
+                Some(direction) => {
                     let eligible = match direction {
                         TransientDirection::Rising => signed_residual > 0,
                         TransientDirection::Falling => signed_residual < 0,
                         TransientDirection::Either => signed_residual != 0,
                     };
-                    (eligible, (absolute_floor as i64) << F)
+                    let floor_q = (self.config.absolute_floor as i64) << F;
+                    let threshold_q = if relative_threshold_q >= floor_q {
+                        relative_threshold_q
+                    } else {
+                        floor_q
+                    };
+                    (eligible, threshold_q)
                 }
-            };
-            let threshold_q = if relative_threshold_q >= floor_q {
-                relative_threshold_q
-            } else {
-                floor_q
             };
             let active = samples.value.to_u64() >= self.config.minimum_samples.get() as u64
                 && eligible
@@ -471,6 +545,7 @@ c0nst::c0nst! {
             })
         }
 
+        #[inline(always)]
         pub(crate) const fn commit(&mut self, delta: TransientDelta<C>) {
             self.samples = delta.samples;
             self.mean_q = delta.mean_q;
@@ -488,11 +563,12 @@ c0nst::c0nst! {
     c0nst impl<
         const A: u32,
         const F: u32,
+        T: TransientRulePolicy,
         R: [c0nst] RoundingPolicy,
         O: [c0nst] OverflowPolicy,
         C: [c0nst] CounterWord,
         S: [c0nst] SampleWord,
-    > Slot<S> for TransientIndicator<A, F, R, O, C, S>
+    > Slot<S> for TransientIndicator<A, F, T, R, O, C, S>
     {
         type Delta = TransientDelta<C>;
         type Snapshot<'a>
@@ -529,10 +605,10 @@ mod tests {
     use super::*;
     use crate::policy::{Checked, Saturating};
 
-    type Detector = TransientIndicator<4, 8, NearestTiesAway, Checked, u32, i16>;
+    type Detector<T> = TransientIndicator<4, 8, T, NearestTiesAway, Checked, u32, i16>;
 
-    fn dir_cfg(direction: TransientDirection, floor: u32) -> TransientConfig {
-        TransientConfig::directional(4, 1536, direction, floor).unwrap()
+    fn dir_cfg<D: TransientDirectionPolicy>(floor: u32) -> TransientConfig<Directional<D>> {
+        TransientConfig::<Directional<D>>::directional(4, 1536, floor).unwrap()
     }
 
     fn rounded_oracle(n: i128, divisor: i128) -> i128 {
@@ -579,12 +655,9 @@ mod tests {
 
     #[test]
     fn constant_baseline_departures_ties_and_closed_forms() {
-        for (direction, sign) in [
-            (TransientDirection::Rising, 1_i16),
-            (TransientDirection::Falling, -1_i16),
-        ] {
+        fn check_side<D: TransientDirectionPolicy>(sign: i16) {
             for (distance, expected) in [(0, false), (1, false), (3, false), (4, true)] {
-                let mut det = Detector::new(dir_cfg(direction, 3)).unwrap();
+                let mut det = Detector::new(dir_cfg::<D>(3)).unwrap();
                 assert_eq!(det.snapshot(), None);
                 for _ in 0..4 {
                     det.update(-80).unwrap();
@@ -597,22 +670,22 @@ mod tests {
                 assert_eq!(snap.alpha_shift, 4);
             }
         }
+        check_side::<Rising>(1);
+        check_side::<Falling>(-1);
 
-        type Instant = TransientIndicator<0, 0, NearestTiesAway, Checked, u32, i16>;
-        let mut tie = Instant::new(
-            TransientConfig::directional(2, 384, TransientDirection::Either, 0).unwrap(),
-        )
-        .unwrap();
+        type Instant<T> = TransientIndicator<0, 0, T, NearestTiesAway, Checked, u32, i16>;
+        let mut tie =
+            Instant::new(TransientConfig::<Directional<Either>>::directional(2, 384, 0).unwrap())
+                .unwrap();
         for sample in [0_i16, 2, 5] {
             tie.update(sample).unwrap();
         }
         let s = tie.snapshot().unwrap();
         assert_eq!((s.residual_q, s.threshold_q, s.active), (3, 3, false));
 
-        let mut half = Instant::new(
-            TransientConfig::directional(2, 128, TransientDirection::Either, 0).unwrap(),
-        )
-        .unwrap();
+        let mut half =
+            Instant::new(TransientConfig::<Directional<Either>>::directional(2, 128, 0).unwrap())
+                .unwrap();
         for sample in [0_i16, 1, 2] {
             half.update(sample).unwrap();
         }
@@ -626,9 +699,16 @@ mod tests {
         assert_eq!(pos_cfg.rule(), TransientRule::PositiveDeviation);
         assert_eq!(pos_cfg.minimum_samples().get(), 4);
         assert_eq!(pos_cfg.surprise_multiplier_q8().get(), 1536);
+        assert_eq!(
+            dir_cfg::<Rising>(2).rule(),
+            TransientRule::Directional {
+                direction: TransientDirection::Rising,
+                absolute_floor: 2,
+            }
+        );
 
-        let mut pos = Q16TransientIndicator::<4, Checked, u32, i16>::new(pos_cfg).unwrap();
-        let mut dir = Detector::new(dir_cfg(TransientDirection::Either, 0)).unwrap();
+        let mut pos = Q16TransientIndicator::<4, _, Checked, u32, i16>::new(pos_cfg).unwrap();
+        let mut dir = Detector::new(dir_cfg::<Either>(0)).unwrap();
         for sample in [0_i16, 0, 0, 10] {
             pos.update(sample).unwrap();
             dir.update(sample).unwrap();
@@ -638,8 +718,8 @@ mod tests {
         pos.update(80).unwrap();
         assert!(pos.snapshot().unwrap().active);
 
-        let mut rising = Detector::new(dir_cfg(TransientDirection::Rising, 2)).unwrap();
-        let mut falling = Detector::new(dir_cfg(TransientDirection::Falling, 2)).unwrap();
+        let mut rising = Detector::new(dir_cfg::<Rising>(2)).unwrap();
+        let mut falling = Detector::new(dir_cfg::<Falling>(2)).unwrap();
         for sample in [-80_i16, -80, -80, -80, -60, -60, -90, -90, -80] {
             rising.update(sample).unwrap();
             falling.update(sample).unwrap();
@@ -648,7 +728,7 @@ mod tests {
             assert!(!(r.active && f.active));
         }
         rising.reset();
-        assert_eq!(rising.config(), dir_cfg(TransientDirection::Rising, 2));
+        assert_eq!(rising.config(), dir_cfg::<Rising>(2));
         assert_eq!(rising.snapshot(), None);
     }
 
@@ -676,65 +756,75 @@ mod tests {
             .collect()
     }
 
-    fn oracle_sweep<S: SampleWord, const A: u32, const F: u32>() {
-        use TransientDirection::{Either, Falling, Rising};
-        let samples = stream::<S>();
+    fn oracle_sweep_direction<
+        S: SampleWord,
+        D: TransientDirectionPolicy,
+        const A: u32,
+        const F: u32,
+    >(
+        samples: &[S],
+    ) {
         let span = ((1_u64 << S::BITS) - 1) as u32;
-        for direction in [Rising, Falling, Either] {
-            for floor in [0, 3, span / 2, span] {
-                for multiplier in [1_u16, 256, 1536, u16::MAX] {
-                    let config =
-                        TransientConfig::directional(4, multiplier, direction, floor).unwrap();
-                    let mut det =
-                        TransientIndicator::<A, F, NearestTiesAway, Checked, u32, S>::new(config)
-                            .unwrap();
-                    let (mut mean, mut deviation) = (0_i128, 0_i128);
-                    let (mut events, mut run, mut longest) = (0_u32, 0_u32, 0_u32);
-                    let mut previous = false;
-                    for (index, &sample) in samples.iter().enumerate() {
-                        let value = i128::from(sample.to_i64()) * (1_i128 << F);
-                        let (residual, threshold, active) = if index == 0 {
-                            mean = value;
-                            (0, 0, false)
-                        } else {
-                            let signed = value - mean;
-                            let threshold = rounded_oracle(deviation * i128::from(multiplier), 256)
-                                .max(i128::from(floor) * (1_i128 << F));
-                            let eligible = match direction {
-                                Rising => signed > 0,
-                                Falling => signed < 0,
-                                Either => signed != 0,
-                            };
-                            let active = index + 1 >= 4 && eligible && signed.abs() > threshold;
-                            mean += rounded_oracle(signed, 1_i128 << A);
-                            deviation += rounded_oracle(signed.abs() - deviation, 1_i128 << A);
-                            (signed.abs(), threshold, active)
+        for floor in [0, 3, span / 2, span] {
+            for multiplier in [1_u16, 256, 1536, u16::MAX] {
+                let config =
+                    TransientConfig::<Directional<D>>::directional(4, multiplier, floor).unwrap();
+                let mut det =
+                    TransientIndicator::<A, F, _, NearestTiesAway, Checked, u32, S>::new(config)
+                        .unwrap();
+                let (mut mean, mut deviation) = (0_i128, 0_i128);
+                let (mut events, mut run, mut longest) = (0_u32, 0_u32, 0_u32);
+                let mut previous = false;
+                for (index, &sample) in samples.iter().enumerate() {
+                    let value = i128::from(sample.to_i64()) * (1_i128 << F);
+                    let (residual, threshold, active) = if index == 0 {
+                        mean = value;
+                        (0, 0, false)
+                    } else {
+                        let signed = value - mean;
+                        let threshold = rounded_oracle(deviation * i128::from(multiplier), 256)
+                            .max(i128::from(floor) * (1_i128 << F));
+                        let eligible = match D::DIRECTION {
+                            TransientDirection::Rising => signed > 0,
+                            TransientDirection::Falling => signed < 0,
+                            TransientDirection::Either => signed != 0,
                         };
-                        events += u32::from(active && !previous);
-                        run = if active { run + 1 } else { 0 };
-                        longest = longest.max(run);
-                        previous = active;
-                        det.update(sample).unwrap();
-                        let s = det.snapshot().unwrap();
-                        assert_eq!(s.samples.get(), (index + 1) as u32);
-                        assert_eq!(
-                            (i128::from(s.mean_q), i128::from(s.deviation_q)),
-                            (mean, deviation)
-                        );
-                        assert_eq!(
-                            (i128::from(s.residual_q), i128::from(s.threshold_q)),
-                            (residual, threshold)
-                        );
-                        assert_eq!(
-                            (s.active, s.transient_events, s.current_run, s.longest_run),
-                            (active, events, run, longest)
-                        );
-                        assert_eq!(s.config, config);
-                        assert_eq!(s.fractional_bits, F + S::FRACTIONAL_BITS);
-                    }
+                        let active = index + 1 >= 4 && eligible && signed.abs() > threshold;
+                        mean += rounded_oracle(signed, 1_i128 << A);
+                        deviation += rounded_oracle(signed.abs() - deviation, 1_i128 << A);
+                        (signed.abs(), threshold, active)
+                    };
+                    events += u32::from(active && !previous);
+                    run = if active { run + 1 } else { 0 };
+                    longest = longest.max(run);
+                    previous = active;
+                    det.update(sample).unwrap();
+                    let s = det.snapshot().unwrap();
+                    assert_eq!(s.samples.get(), (index + 1) as u32);
+                    assert_eq!(
+                        (i128::from(s.mean_q), i128::from(s.deviation_q)),
+                        (mean, deviation)
+                    );
+                    assert_eq!(
+                        (i128::from(s.residual_q), i128::from(s.threshold_q)),
+                        (residual, threshold)
+                    );
+                    assert_eq!(
+                        (s.active, s.transient_events, s.current_run, s.longest_run),
+                        (active, events, run, longest)
+                    );
+                    assert_eq!(det.config(), config);
+                    assert_eq!(s.fractional_bits, F + S::FRACTIONAL_BITS);
                 }
             }
         }
+    }
+
+    fn oracle_sweep<S: SampleWord, const A: u32, const F: u32>() {
+        let samples = stream::<S>();
+        oracle_sweep_direction::<S, Rising, A, F>(&samples);
+        oracle_sweep_direction::<S, Falling, A, F>(&samples);
+        oracle_sweep_direction::<S, Either, A, F>(&samples);
     }
 
     fn sweep_word<S: SampleWord, const MAX_F: u32>() {
@@ -765,47 +855,46 @@ mod tests {
         for (n, m) in [(0, 1), (1, 1), (2, 0)] {
             assert_eq!(TransientConfig::new(n, m), Err(Error::InvalidConfiguration));
             assert_eq!(
-                TransientConfig::directional(n, m, TransientDirection::Either, 0),
+                TransientConfig::<Directional<Either>>::directional(n, m, 0),
                 Err(Error::InvalidConfiguration)
             );
         }
         let valid = TransientConfig::new(2, 256).unwrap();
         assert_eq!(
-            TransientIndicator::<63, 8, NearestTiesAway, Checked, u32, i8>::new(valid),
+            TransientIndicator::<63, 8, _, NearestTiesAway, Checked, u32, i8>::new(valid),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            TransientIndicator::<4, 32, NearestTiesAway, Checked, u32, i16>::new(valid),
+            TransientIndicator::<4, 32, _, NearestTiesAway, Checked, u32, i16>::new(valid),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            TransientIndicator::<4, 24, NearestTiesAway, Checked, u32, i32>::new(valid),
+            TransientIndicator::<4, 24, _, NearestTiesAway, Checked, u32, i32>::new(valid),
             Err(Error::InvalidConfiguration)
         );
         let too_many_for_u8 = TransientConfig::new(256, 256).unwrap();
         assert_eq!(
-            TransientIndicator::<4, 8, NearestTiesAway, Checked, u8, i16>::new(too_many_for_u8),
+            TransientIndicator::<4, 8, _, NearestTiesAway, Checked, u8, i16>::new(too_many_for_u8),
             Err(Error::InvalidConfiguration)
         );
-        let floor_256 =
-            TransientConfig::directional(2, 256, TransientDirection::Rising, 256).unwrap();
+        let floor_256 = TransientConfig::<Directional<Rising>>::directional(2, 256, 256).unwrap();
         assert_eq!(
-            TransientIndicator::<4, 8, NearestTiesAway, Checked, u32, i8>::new(floor_256),
+            TransientIndicator::<4, 8, _, NearestTiesAway, Checked, u32, i8>::new(floor_256),
             Err(Error::InvalidConfiguration)
         );
         let floor_65536 =
-            TransientConfig::directional(2, 256, TransientDirection::Rising, 65_536).unwrap();
+            TransientConfig::<Directional<Rising>>::directional(2, 256, 65_536).unwrap();
         assert_eq!(
-            TransientIndicator::<4, 8, NearestTiesAway, Checked, u32, u16>::new(floor_65536),
+            TransientIndicator::<4, 8, _, NearestTiesAway, Checked, u32, u16>::new(floor_65536),
             Err(Error::InvalidConfiguration)
         );
     }
 
     #[test]
     fn checked_rollbacks_saturation_slot_and_clone_hold() {
-        let cfg = TransientConfig::directional(2, 256, TransientDirection::Either, 0).unwrap();
+        let cfg = TransientConfig::<Directional<Either>>::directional(2, 256, 0).unwrap();
         let mut base =
-            TransientIndicator::<4, 8, NearestTiesAway, Checked, u8, i16>::new(cfg).unwrap();
+            TransientIndicator::<4, 8, _, NearestTiesAway, Checked, u8, i16>::new(cfg).unwrap();
         base.update(0).unwrap();
         for field in 0..3 {
             let mut det = base;
@@ -823,13 +912,13 @@ mod tests {
         }
 
         let mut sat =
-            TransientIndicator::<4, 8, NearestTiesAway, Saturating, u8, i16>::new(cfg).unwrap();
+            TransientIndicator::<4, 8, _, NearestTiesAway, Saturating, u8, i16>::new(cfg).unwrap();
         sat.samples = u8::MAX;
         sat.update(0).unwrap();
         assert!(sat.snapshot().unwrap().quality.is_saturated());
 
         let mut sat_runs =
-            TransientIndicator::<4, 8, NearestTiesAway, Saturating, u8, i16>::new(cfg).unwrap();
+            TransientIndicator::<4, 8, _, NearestTiesAway, Saturating, u8, i16>::new(cfg).unwrap();
         sat_runs.update(0).unwrap();
         sat_runs.transient_events = u8::MAX;
         sat_runs.active = false;
@@ -837,7 +926,7 @@ mod tests {
         assert!(sat_runs.snapshot().unwrap().quality.is_saturated());
 
         let mut sat_cur =
-            TransientIndicator::<4, 8, NearestTiesAway, Saturating, u8, i16>::new(cfg).unwrap();
+            TransientIndicator::<4, 8, _, NearestTiesAway, Saturating, u8, i16>::new(cfg).unwrap();
         sat_cur.update(0).unwrap();
         sat_cur.active = true;
         sat_cur.current_run = u8::MAX;
@@ -856,12 +945,12 @@ mod tests {
     #[test]
     fn c0nst_transient_indicator_evaluates_at_compile_time() {
         const ACTIVE: (bool, u32) = {
-            let cfg = match TransientConfig::directional(3, 512, TransientDirection::Rising, 2) {
+            let cfg = match TransientConfig::<Directional<Rising>>::directional(3, 512, 2) {
                 Ok(cfg) => cfg,
                 Err(_) => panic!("valid"),
             };
             let mut det =
-                match TransientIndicator::<3, 8, NearestTiesAway, Checked, u32, i16>::new(cfg) {
+                match TransientIndicator::<3, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg) {
                     Ok(det) => det,
                     Err(_) => panic!("valid"),
                 };

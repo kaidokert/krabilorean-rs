@@ -159,14 +159,25 @@ const fn concatenated_suffix<const L: usize, S: SignedWord>(
     (result, keep)
 }
 
+impl<const LAGS: usize, O, C: CounterWord, S: SignedWord> Default
+    for LagCorrelations<LAGS, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const LAGS: usize, O, C: CounterWord, S: SignedWord> LagCorrelations<LAGS, O, C, S> {
-    /// Creates empty lag state (`LAGS >= 1`); fails to compile unless [`lag_correlations_hold`] holds.
-    pub const fn new() -> Result<Self, Error> {
-        const { assert!(lag_correlations_hold::<S>(C::BITS)) };
-        if LAGS == 0 {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
+    /// Creates empty lag state (`LAGS >= 1` and [`lag_correlations_hold`]`::<S>(C::BITS)`, checked at compile time).
+    pub const fn new() -> Self {
+        const {
+            assert!(
+                lag_correlations_hold::<S>(C::BITS),
+                "LagCorrelations sample and counter widths do not hold"
+            )
+        };
+        const { assert!(LAGS >= 1, "LagCorrelations needs LAGS >= 1") };
+        Self {
             samples: C::ZERO,
             pairs: [PairAccumulator::ZERO; LAGS],
             prefix: [S::ZERO; LAGS],
@@ -175,7 +186,7 @@ impl<const LAGS: usize, O, C: CounterWord, S: SignedWord> LagCorrelations<LAGS, 
             suffix_len: 0,
             quality: Quality::Complete,
             policy: PhantomData,
-        })
+        }
     }
 
     /// Resets accumulated sample count, paired moments, and saturation quality.
@@ -460,9 +471,6 @@ c0nst::c0nst! {
             S::SquareSum: [c0nst] Accumulator,
             S::ProductSum: [c0nst] Accumulator + [c0nst] ProductSumOps,
         {
-            if LAGS == 0 || self.prefix_len > LAGS || self.suffix_len > LAGS {
-                return Err(Error::InvalidConfiguration);
-            }
             let sample_count = match C::add::<O>(self.samples, C::ONE) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -881,9 +889,9 @@ mod tests {
     #[test]
     fn partitions_and_fixed_point_words_match_single_pass_and_oracle() {
         let values = [7_i16, -2, 7, 11, -9, 0, 4, 4, -20, 31, -15];
-        let mut whole = LagCorrelations::<4, Checked, u32, i16>::new().expect("valid lags");
-        let mut fixed =
-            LagCorrelations::<4, Checked, u32, FixedI16<U8>>::new().expect("valid lags");
+        let mut whole = LagCorrelations::<4, Checked, u32, i16>::new();
+        assert_eq!(whole, LagCorrelations::default());
+        let mut fixed = LagCorrelations::<4, Checked, u32, FixedI16<U8>>::new();
         for value in values {
             whole.update(value).expect("lag update");
             fixed
@@ -909,13 +917,13 @@ mod tests {
         }
         for split_a in 0..=values.len() {
             for split_b in split_a..=values.len() {
-                let mut merged = LagCorrelations::<4, Checked, u32, i16>::new().expect("valid");
+                let mut merged = LagCorrelations::<4, Checked, u32, i16>::new();
                 for part in [
                     &values[..split_a],
                     &values[split_a..split_b],
                     &values[split_b..],
                 ] {
-                    let mut shard = LagCorrelations::<4, Checked, u32, i16>::new().expect("valid");
+                    let mut shard = LagCorrelations::<4, Checked, u32, i16>::new();
                     for &v in part {
                         shard.update(v).expect("shard");
                     }
@@ -934,35 +942,35 @@ mod tests {
             .chain([i8::MIN, i8::MAX, i8::MIN, 0, -1])
             .collect();
         let snapshots_i8 = {
-            let mut l = LagCorrelations::<3, Checked, u32, i8>::new().unwrap();
+            let mut l = LagCorrelations::<3, Checked, u32, i8>::new();
             for &x in &narrow {
                 l.update(x).unwrap();
             }
             l.snapshot()
         };
         let snapshots_i16 = {
-            let mut l = LagCorrelations::<3, Checked, u32, i16>::new().unwrap();
+            let mut l = LagCorrelations::<3, Checked, u32, i16>::new();
             for &x in &narrow {
                 l.update(i16::from(x)).unwrap();
             }
             l.snapshot()
         };
         let snapshots_i32 = {
-            let mut l = LagCorrelations::<3, Checked, u32, i32>::new().unwrap();
+            let mut l = LagCorrelations::<3, Checked, u32, i32>::new();
             for &x in &narrow {
                 l.update(i32::from(x)).unwrap();
             }
             l.snapshot()
         };
         let snapshots_fx8 = {
-            let mut l = LagCorrelations::<3, Checked, u16, FixedI8<U4>>::new().unwrap();
+            let mut l = LagCorrelations::<3, Checked, u16, FixedI8<U4>>::new();
             for &x in &narrow {
                 l.update(FixedI8::from_bits(x)).unwrap();
             }
             l.snapshot()
         };
         let snapshots_fx32 = {
-            let mut l = LagCorrelations::<3, Checked, u32, FixedI32<U16>>::new().unwrap();
+            let mut l = LagCorrelations::<3, Checked, u32, FixedI32<U16>>::new();
             for &x in &narrow {
                 l.update(FixedI32::from_bits(i32::from(x))).unwrap();
             }
@@ -992,7 +1000,7 @@ mod tests {
         // Leading impulse: online lag-1 newer side is constant (`None`), windowed is defined.
         let mut impulse = [0_i16; 32];
         impulse[0] = i16::MAX;
-        let mut online_imp = LagCorrelations::<1, Checked, u32, i16>::new().unwrap();
+        let mut online_imp = LagCorrelations::<1, Checked, u32, i16>::new();
         for s in impulse {
             online_imp.update(s).unwrap();
         }
@@ -1017,7 +1025,7 @@ mod tests {
     fn full_scale_i32_and_extreme_sums_normalize_accurately() {
         const LEN: usize = 1 << 14;
         let noise: Vec<i32> = lcg(23).take(LEN).map(|v| v as i32).collect();
-        let mut lags = LagCorrelations::<2, Checked, u32, i32>::new().unwrap();
+        let mut lags = LagCorrelations::<2, Checked, u32, i32>::new();
         for &s in &noise {
             lags.update(s).unwrap();
         }
@@ -1051,7 +1059,7 @@ mod tests {
         assert_eq!(got, flipped);
 
         // Pinned regression vectors across `i8`, `i16`, `i32`.
-        let mut i8_lags = LagCorrelations::<3, Checked, u32, i8>::new().unwrap();
+        let mut i8_lags = LagCorrelations::<3, Checked, u32, i8>::new();
         for s in [0_i8, 7, -3, 12, 12, -40, 5, i8::MAX, i8::MIN, 1] {
             i8_lags.update(s).unwrap();
         }
@@ -1059,7 +1067,7 @@ mod tests {
             i8_lags.snapshot().map(|l| l.correlation_q30),
             [Some(-509_126_307), Some(-260_915_328), Some(901_495_472)]
         );
-        let mut i16_lags = LagCorrelations::<3, Checked, u32, i16>::new().unwrap();
+        let mut i16_lags = LagCorrelations::<3, Checked, u32, i16>::new();
         for s in [0_i16, 7, -3, 12, 12, -40, 5, i16::MAX, i16::MIN, 1] {
             i16_lags.update(s).unwrap();
         }
@@ -1067,8 +1075,8 @@ mod tests {
             i16_lags.snapshot().map(|l| l.correlation_q30),
             [Some(-536_805_184), Some(-1_046_821), Some(891_018_259)]
         );
-        let mut older = LagCorrelations::<2, Checked, u32, i32>::new().unwrap();
-        let mut newer = LagCorrelations::<2, Checked, u32, i32>::new().unwrap();
+        let mut older = LagCorrelations::<2, Checked, u32, i32>::new();
+        let mut newer = LagCorrelations::<2, Checked, u32, i32>::new();
         for s in [i32::MIN, -5, 1_000_000, i32::MAX, 3] {
             older.update(s).unwrap();
         }
@@ -1133,18 +1141,18 @@ mod tests {
     fn transactional_overflow_saturation_and_internal_arithmetic_guards() {
         macro_rules! check_width {
             ($($word:ty => $product_sum:ty),+ $(,)?) => {$({
-                let mut lags = LagCorrelations::<2, Checked, u32, $word>::new().unwrap();
+                let mut lags = LagCorrelations::<2, Checked, u32, $word>::new();
                 lags.update(<$word>::MAX).unwrap();
                 lags.pairs[0].product_sum = <$product_sum>::MAX;
                 let before = lags;
                 assert_eq!(lags.update(<$word>::MAX), Err(Error::Overflow));
                 assert_eq!(lags, before);
-                let mut newer = LagCorrelations::<2, Checked, u32, $word>::new().unwrap();
+                let mut newer = LagCorrelations::<2, Checked, u32, $word>::new();
                 newer.update(1).unwrap();
                 assert_eq!(lags.merge(&newer), Err(Error::Overflow));
                 assert_eq!(lags, before);
 
-                let mut sat = LagCorrelations::<2, Saturating, u32, $word>::new().unwrap();
+                let mut sat = LagCorrelations::<2, Saturating, u32, $word>::new();
                 sat.update(<$word>::MAX).unwrap();
                 sat.pairs[0].product_sum = <$product_sum>::MAX;
                 sat.update(<$word>::MAX).unwrap();
@@ -1157,31 +1165,31 @@ mod tests {
         check_width!(i8 => i64, i16 => i64, i32 => i128);
 
         // Exercise individual accumulator overflow arms on `add` and `merge`.
-        let mut base = LagCorrelations::<1, Checked, u8, i8>::new().unwrap();
+        let mut base = LagCorrelations::<1, Checked, u8, i8>::new();
         base.samples = u8::MAX;
         assert_eq!(base.update(1), Err(Error::Overflow));
 
-        let mut pair_count_max = LagCorrelations::<1, Checked, u8, i8>::new().unwrap();
+        let mut pair_count_max = LagCorrelations::<1, Checked, u8, i8>::new();
         pair_count_max.update(1).unwrap();
         pair_count_max.pairs[0].pairs = u8::MAX;
         assert_eq!(pair_count_max.update(1), Err(Error::Overflow));
 
-        let mut older_sum_max = LagCorrelations::<1, Checked, u32, i8>::new().unwrap();
+        let mut older_sum_max = LagCorrelations::<1, Checked, u32, i8>::new();
         older_sum_max.update(10).unwrap();
         older_sum_max.pairs[0].older_sum = i64::MAX;
         assert_eq!(older_sum_max.update(1), Err(Error::Overflow));
 
-        let mut newer_sum_max = LagCorrelations::<1, Checked, u32, i8>::new().unwrap();
+        let mut newer_sum_max = LagCorrelations::<1, Checked, u32, i8>::new();
         newer_sum_max.update(1).unwrap();
         newer_sum_max.pairs[0].newer_sum = i64::MAX;
         assert_eq!(newer_sum_max.update(10), Err(Error::Overflow));
 
-        let mut older_sq_max = LagCorrelations::<1, Checked, u32, i8>::new().unwrap();
+        let mut older_sq_max = LagCorrelations::<1, Checked, u32, i8>::new();
         older_sq_max.update(10).unwrap();
         older_sq_max.pairs[0].older_sum_of_squares = u64::MAX;
         assert_eq!(older_sq_max.update(1), Err(Error::Overflow));
 
-        let mut newer_sq_max = LagCorrelations::<1, Checked, u32, i8>::new().unwrap();
+        let mut newer_sq_max = LagCorrelations::<1, Checked, u32, i8>::new();
         newer_sq_max.update(1).unwrap();
         newer_sq_max.pairs[0].newer_sum_of_squares = u64::MAX;
         assert_eq!(newer_sq_max.update(10), Err(Error::Overflow));
@@ -1231,16 +1239,16 @@ mod tests {
         assert_eq!(bad_pair.correlation_q30(), None);
 
         // Merge overflow on `samples` and cross-boundary `pair.add`.
-        let mut left = LagCorrelations::<1, Checked, u8, i8>::new().unwrap();
+        let mut left = LagCorrelations::<1, Checked, u8, i8>::new();
         left.samples = u8::MAX;
-        let mut right = LagCorrelations::<1, Checked, u8, i8>::new().unwrap();
+        let mut right = LagCorrelations::<1, Checked, u8, i8>::new();
         right.update(1).unwrap();
         assert_eq!(left.merge(&right), Err(Error::Overflow));
 
-        let mut cross_left = LagCorrelations::<1, Checked, u32, i8>::new().unwrap();
+        let mut cross_left = LagCorrelations::<1, Checked, u32, i8>::new();
         cross_left.update(10).unwrap();
         cross_left.pairs[0].product_sum = i64::MAX;
-        let mut cross_right = LagCorrelations::<1, Checked, u32, i8>::new().unwrap();
+        let mut cross_right = LagCorrelations::<1, Checked, u32, i8>::new();
         cross_right.update(10).unwrap();
         assert_eq!(cross_left.merge(&cross_right), Err(Error::Overflow));
 
@@ -1342,17 +1350,13 @@ mod tests {
         assert!(!lag_correlations_hold::<i16>(0));
         assert!(lag_correlations_hold::<i16>(32));
         assert!(!lag_correlations_hold::<i16>(64));
-        assert_eq!(
-            LagCorrelations::<0, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        let mut slot = LagCorrelations::<2, Checked, u32, i16>::new().unwrap();
+        let mut slot = LagCorrelations::<2, Checked, u32, i16>::new();
         let d = Slot::prepare(&slot, 4).unwrap();
         Slot::commit(&mut slot, d);
         let d2 = Slot::prepare(&slot, -4).unwrap();
         Slot::commit(&mut slot, d2);
         assert_eq!(Slot::snapshot(&slot)[0].pairs, 1);
-        let mut empty = LagCorrelations::<2, Checked, u32, i16>::new().unwrap();
+        let mut empty = LagCorrelations::<2, Checked, u32, i16>::new();
         let md = MergeSlot::prepare_merge(&slot, &empty).unwrap();
         MergeSlot::commit_merge(&mut slot, md);
         Slot::reset(&mut slot);
@@ -1360,7 +1364,6 @@ mod tests {
 
         let mut bad = empty;
         bad.suffix_len = 3;
-        assert_eq!(bad.update(1), Err(Error::InvalidConfiguration));
         assert_eq!(empty.merge(&bad), Err(Error::InvalidConfiguration));
     }
 
@@ -1368,16 +1371,10 @@ mod tests {
     #[test]
     fn c0nst_lag_correlations_evaluate_at_compile_time() {
         const CORR: Option<i32> = {
-            let mut left = match LagCorrelations::<2, Checked, u16, i16>::new() {
-                Ok(v) => v,
-                Err(_) => panic!("valid"),
-            };
+            let mut left = LagCorrelations::<2, Checked, u16, i16>::new();
             assert!(left.update(0).is_ok());
             assert!(left.update(1).is_ok());
-            let mut right = match LagCorrelations::<2, Checked, u16, i16>::new() {
-                Ok(v) => v,
-                Err(_) => panic!("valid"),
-            };
+            let mut right = LagCorrelations::<2, Checked, u16, i16>::new();
             assert!(right.update(2).is_ok());
             assert!(right.update(3).is_ok());
             assert!(left.merge(&right).is_ok());

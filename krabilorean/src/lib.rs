@@ -20,6 +20,17 @@
 //! # Ok::<(), krabilorean::Error>(())
 //! ```
 
+// `?` is not available in `const fn` on MSRV.
+macro_rules! const_try {
+    ($value:expr) => {
+        match $value {
+            Ok(value) => value,
+            Err(error) => return Err(error),
+        }
+    };
+}
+pub(crate) use const_try;
+
 pub mod arithmetic;
 pub mod capture;
 pub mod distribution;
@@ -27,6 +38,7 @@ pub mod error;
 pub mod fixed_point;
 pub mod float;
 pub mod histogram;
+mod index;
 pub mod interval;
 pub mod online;
 pub mod policy;
@@ -43,6 +55,15 @@ pub use const_num_traits::BitIndex;
 pub use error::Error;
 pub use quality::Quality;
 
+/// Writes `value` into every slot of `slice` in `const` contexts.
+pub(crate) const fn fill_slice<T: Copy>(slice: &mut [T], value: T) {
+    let mut rest = slice;
+    while let [slot, tail @ ..] = rest {
+        *slot = value;
+        rest = tail;
+    }
+}
+
 mod sealed {
     /// Crate-private call token.
     #[derive(Clone, Copy)]
@@ -51,6 +72,20 @@ mod sealed {
     impl Internal {
         pub(crate) const fn new() -> Self {
             Self(())
+        }
+    }
+
+    /// Energy `sum(c^2)` of a window's centered samples `c`.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub struct CenteredEnergy<U>(U);
+
+    impl<U: Copy> CenteredEnergy<U> {
+        pub(crate) const fn new(energy: U) -> Self {
+            Self(energy)
+        }
+
+        pub(crate) const fn get(self) -> U {
+            self.0
         }
     }
 
@@ -182,6 +217,7 @@ mod sealed {
             fn add_wide(left: Self::Wide, right: Self::Wide) -> Option<Self::Wide>;
             /// Wrapping `left + right`; callers hold the range proof.
             fn wrapping_add_wide(left: Self::Wide, right: Self::Wide) -> Self::Wide;
+            fn fits_wide(value: Self::Unsigned) -> bool;
             /// Checked `left + right`.
             fn add_unsigned(left: Self::Unsigned, right: Self::Unsigned) -> Option<Self::Unsigned>;
             /// Wrapping `left + right`; callers hold the range proof.
@@ -211,7 +247,7 @@ mod sealed {
                 centered: &[Self],
                 len: usize,
                 lag: usize,
-                energy: Self::Unsigned,
+                energy: CenteredEnergy<Self::Unsigned>,
             ) -> Result<i32, crate::Error>;
             /// Truncating signed Q30 `numerator / denominator` for `denominator > 0` and ratio in `[-1, 1]`.
             fn ratio_to_q30(
@@ -233,7 +269,10 @@ mod sealed {
         pub c0nst trait LinearBounds<S> {
             /// Maps `sample` to its linear bin among `BINS` or its out-of-range side.
             #[allow(private_interfaces)]
-            fn classify<const BINS: usize>(&self, sample: S) -> crate::histogram::HistogramClass;
+            fn classify<const BINS: usize>(
+                &self,
+                sample: S,
+            ) -> crate::histogram::HistogramClass<BINS>;
             /// Whether two histograms with these bounds can merge.
             fn matches(&self, other: &Self) -> bool;
             /// Fails compilation when evaluated for a representation invalid for `S`.
@@ -330,6 +369,9 @@ mod sealed {
 
         pub c0nst trait SpectrumBackend {}
     }
+
+    pub trait TransientRulePolicy {}
+    pub trait TransientDirectionPolicy {}
 }
 
 #[doc(hidden)]
@@ -501,10 +543,7 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0599
     //! use krabilorean::online::OnlineBuilder;
     //! use krabilorean::policy::Checked;
-    //! let builder = match OnlineBuilder::<i16>::new().ew_mean::<2, Checked, u32>() {
-    //!     Ok(value) => value,
-    //!     Err(_) => return,
-    //! };
+    //! let builder = OnlineBuilder::<i16>::new().ew_mean::<2, Checked, u32>();
     //! let mut left = builder.build();
     //! let right = left;
     //! left.merge(&right);
@@ -568,7 +607,7 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::online::{TransientConfig, TransientIndicator};
     //! use krabilorean::policy::Checked;
     //! let cfg = TransientConfig::new(2, 256).unwrap();
-    //! let _ = TransientIndicator::<4, 8, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
+    //! let _ = TransientIndicator::<4, 8, _, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
     //! ```
     //!
     //! ```compile_fail
@@ -578,7 +617,7 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::online::TransientConfig;
     //! use krabilorean::policy::Checked;
     //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(2, 256).unwrap());
-    //! let _ = CaptureTrigger::<4, 2, 4, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
+    //! let _ = CaptureTrigger::<4, 2, 4, _, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
     //! ```
     //!
     //! ```compile_fail
@@ -614,7 +653,7 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0277
     //! use krabilorean::online::{AdaptiveProcessor, Disabled, HigherMoments, LagCorrelations};
     //! use krabilorean::policy::Checked;
-    //! let lags = LagCorrelations::<2, Checked, u32, i16>::new().unwrap();
+    //! let lags = LagCorrelations::<2, Checked, u32, i16>::new();
     //! let _ = AdaptiveProcessor::new(
     //!     Disabled,
     //!     lags,
@@ -785,7 +824,7 @@ pub mod __compile_fail_doctests {
     //! let _ = view.sample(0);
     //! ```
     //!
-    //! ```compile_fail,E0277
+    //! ```compile_fail,E0080
     //! use krabilorean::rolling::distribution::RollingExactCategorical;
     //! let _: RollingExactCategorical<0, u32, i16> = Default::default();
     //! ```
@@ -879,6 +918,101 @@ pub mod __compile_fail_doctests {
     //! ) {
     //!     let _ = B::transform::<S, [S], W, D>(samples, 0, workspace);
     //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::PowerOfTwoHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let _ = PowerOfTwoHistogram::<17, Checked, u32, i8>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::HeavyHitters;
+    //! use krabilorean::policy::Checked;
+    //! let _ = HeavyHitters::<0, Checked, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::LagCorrelations;
+    //! use krabilorean::policy::Checked;
+    //! let _ = LagCorrelations::<0, Checked, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::OrdinalDrift;
+    //! use krabilorean::policy::Checked;
+    //! let _ = OrdinalDrift::<5, 4, Checked, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::arithmetic::NearestTiesAway;
+    //! use krabilorean::online::EwVariance;
+    //! use krabilorean::policy::Checked;
+    //! let _ = EwVariance::<4, 32, NearestTiesAway, Checked, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::interval::IntervalHistory;
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::{CoreMergeProfile, core_merge_empty};
+    //! let _ = IntervalHistory::<CoreMergeProfile<Checked, i16>, 0, u32>::from_empty(core_merge_empty());
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::arithmetic::NearestTiesAway;
+    //! use krabilorean::online::EwMean;
+    //! use krabilorean::policy::Checked;
+    //! let _ = EwMean::<63, 16, NearestTiesAway, Checked, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::ExactCategoricalTable;
+    //! use krabilorean::policy::Checked;
+    //! let _ = ExactCategoricalTable::<0, Checked, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::online::CentroidHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let _ = CentroidHistogram::<2, Checked, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::rolling::{DeferredRolling, scalar_rolling_profile};
+    //! let scalar = scalar_rolling_profile::<0, i16>(0, []).unwrap();
+    //! let mut storage = [0_i16; 0];
+    //! let _ = DeferredRolling::<_, _, _, _, Checked, u64, _>::new(&mut storage, [1_usize], scalar);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::rolling::distribution::RollingPowerOfTwoHistogram;
+    //! let _ = RollingPowerOfTwoHistogram::<0, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::rolling::{DeferredRolling, scalar_rolling_profile};
+    //! let scalar = scalar_rolling_profile::<0, i16>(0, []).unwrap();
+    //! let mut storage = [0_i16; 257];
+    //! let _ = DeferredRolling::<_, _, _, _, Checked, u64, _>::new(&mut storage, [1_usize], scalar);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::rolling::{DeferredRolling, scalar_rolling_profile};
+    //! let scalar = scalar_rolling_profile::<0, i16>(0, []).unwrap();
+    //! let mut storage = [0_i16; 4];
+    //! let _ = DeferredRolling::<_, 0, _, _, Checked, u64, _>::new(&mut storage, [], scalar);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::arithmetic::NearestTiesAway;
+    //! use krabilorean::capture::{CaptureTrigger, CaptureTriggerConfig};
+    //! use krabilorean::online::TransientConfig;
+    //! use krabilorean::policy::Checked;
+    //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(3, 512).unwrap());
+    //! let _ = CaptureTrigger::<2, 8, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg);
     //! ```
 }
 

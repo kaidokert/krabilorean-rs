@@ -240,11 +240,12 @@ const fn calculate_trend(count: u32, sum: i64, weighted_sum: i64) -> Option<Line
     if count < 2 {
         return None;
     }
-    let n = count as u64;
-    let sum_indices = n * (n - 1) / 2;
-    let sum_squared_indices = n * (n - 1) * (2 * n - 1) / 6;
-    let denom_raw = (n * sum_squared_indices - sum_indices * sum_indices) as u32;
-    // `n >= 2`, so `n^2 * (n^2 - 1) / 12 >= 1`.
+    let sum_indices = (count * (count - 1)) >> 1;
+    // Callers bound `count <= MAX_PROVEN_ROLLING_SAMPLES` (256), so every `u32` product fits;
+    // `sum_indices * (2 * count - 1)` is divisible by 3 and `3 * 0xAAAA_AAAB ≡ 1 (mod 2^32)`.
+    let sum_squared_indices = (sum_indices * (2 * count - 1)).wrapping_mul(0xAAAA_AAAB);
+    let denom_raw = count * sum_squared_indices - sum_indices * sum_indices;
+    // `count >= 2`, so `count^2 * (count^2 - 1) / 12 >= 1`.
     let denominator = NonZeroU32::MIN.saturating_add(denom_raw - 1);
     let sum_indices_i64 = sum_indices as i64;
     let sum_squared_indices_i64 = sum_squared_indices as i64;
@@ -661,7 +662,7 @@ mod tests {
             samples: &samples,
             reads: Cell::new(0),
         };
-        let distribution = RollingPowerOfTwoHistogram::<32, u32, i16>::new().expect("valid");
+        let distribution = RollingPowerOfTwoHistogram::<32, u32, i16>::new();
         evaluate(0, &distribution, &lags, &distribution_view).expect("valid bounded view");
         let distribution_work =
             work::<i16, RollingPowerOfTwoHistogram<32, u32, i16>, 3>(samples.len(), &lags)

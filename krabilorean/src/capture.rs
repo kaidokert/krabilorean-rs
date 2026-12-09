@@ -3,30 +3,32 @@
 use core::num::NonZeroU128;
 
 use crate::arithmetic::{RoundingPolicy, SignedRatio, divide_u128};
-use crate::online::{EwVariance, OrdinalDrift, TransientConfig, TransientIndicator};
+use crate::online::{
+    EwVariance, OrdinalDrift, TransientConfig, TransientIndicator, TransientRulePolicy,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
 
 /// Runtime strict thresholds for [`CaptureTrigger`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CaptureTriggerConfig {
+pub struct CaptureTriggerConfig<T> {
     variance_threshold_q32: u128,
     ordinal_divergence_threshold_q16: u32,
-    transient: TransientConfig,
+    transient: TransientConfig<T>,
 }
 
 const _: () = assert!(
-    core::mem::size_of::<Option<CaptureTriggerConfig>>()
-        == core::mem::size_of::<CaptureTriggerConfig>()
+    core::mem::size_of::<Option<CaptureTriggerConfig<crate::online::PositiveDeviation>>>()
+        == core::mem::size_of::<CaptureTriggerConfig<crate::online::PositiveDeviation>>()
 );
 
-impl CaptureTriggerConfig {
+impl<T: TransientRulePolicy> CaptureTriggerConfig<T> {
     /// Creates strict capture thresholds (`0` triggers whenever Q32 variance or truncated-Q16 ordinal distance is non-zero).
     pub const fn new(
         variance_threshold_q32: u128,
         ordinal_divergence_threshold_q16: u32,
-        transient: TransientConfig,
+        transient: TransientConfig<T>,
     ) -> Self {
         Self {
             variance_threshold_q32,
@@ -46,7 +48,7 @@ impl CaptureTriggerConfig {
     }
 
     /// Returns the residual-surprise configuration.
-    pub const fn transient(self) -> TransientConfig {
+    pub const fn transient(self) -> TransientConfig<T> {
         self.transient
     }
 }
@@ -90,24 +92,30 @@ const _: () = assert!(
 
 /// Current [`CaptureTrigger`] state and latest decision.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CaptureTriggerSnapshot<C> {
+pub struct CaptureTriggerSnapshot<C, T> {
     /// Latest accepted sample decision, or `None` before the first sample.
     pub latest: Option<CaptureDecision<C>>,
     /// Total accepted sample count.
     pub samples: C,
     /// Active runtime configuration.
-    pub config: CaptureTriggerConfig,
+    pub config: CaptureTriggerConfig<T>,
 }
 
 const _: () = assert!(
-    core::mem::size_of::<Option<CaptureTriggerSnapshot<u8>>>()
-        == core::mem::size_of::<CaptureTriggerSnapshot<u8>>()
-        && core::mem::size_of::<Option<CaptureTriggerSnapshot<u16>>>()
-            == core::mem::size_of::<CaptureTriggerSnapshot<u16>>()
-        && core::mem::size_of::<Option<CaptureTriggerSnapshot<u32>>>()
-            == core::mem::size_of::<CaptureTriggerSnapshot<u32>>()
-        && core::mem::size_of::<Option<CaptureTriggerSnapshot<u64>>>()
-            == core::mem::size_of::<CaptureTriggerSnapshot<u64>>()
+    core::mem::size_of::<Option<CaptureTriggerSnapshot<u8, crate::online::PositiveDeviation>>>()
+        == core::mem::size_of::<CaptureTriggerSnapshot<u8, crate::online::PositiveDeviation>>()
+        && core::mem::size_of::<
+            Option<CaptureTriggerSnapshot<u16, crate::online::PositiveDeviation>>,
+        >() == core::mem::size_of::<CaptureTriggerSnapshot<u16, crate::online::PositiveDeviation>>(
+        )
+        && core::mem::size_of::<
+            Option<CaptureTriggerSnapshot<u32, crate::online::PositiveDeviation>>,
+        >() == core::mem::size_of::<CaptureTriggerSnapshot<u32, crate::online::PositiveDeviation>>(
+        )
+        && core::mem::size_of::<
+            Option<CaptureTriggerSnapshot<u64, crate::online::PositiveDeviation>>,
+        >() == core::mem::size_of::<CaptureTriggerSnapshot<u64, crate::online::PositiveDeviation>>(
+        )
 );
 
 /// Composite trigger combining Q16 [`EwVariance`], Q16 [`TransientIndicator`], and [`OrdinalDrift`] (`O(LONG)` storage).
@@ -119,7 +127,7 @@ const _: () = assert!(
 /// use krabilorean::policy::Checked;
 ///
 /// let cfg = CaptureTriggerConfig::new(1 << 32, 16_384, TransientConfig::new(3, 512)?);
-/// let mut trigger = CaptureTrigger::<2, 3, 8, NearestTiesAway, Checked, u32, i16>::new(cfg)?;
+/// let mut trigger = CaptureTrigger::<2, 3, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg)?;
 /// for x in [0_i16, 0, 0, 50] {
 ///     trigger.update(x)?;
 /// }
@@ -127,11 +135,21 @@ const _: () = assert!(
 /// # Ok::<(), krabilorean::Error>(())
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CaptureTrigger<const ALPHA_SHIFT: u32, const SHORT: usize, const LONG: usize, R, O, C, W>
-{
-    config: CaptureTriggerConfig,
+pub struct CaptureTrigger<
+    const ALPHA_SHIFT: u32,
+    const SHORT: usize,
+    const LONG: usize,
+    T,
+    R,
+    O,
+    C,
+    W,
+> {
+    // Transient configuration lives in `transient`; `config()` reassembles the whole.
+    variance_threshold_q32: u128,
+    ordinal_divergence_threshold_q16: u32,
     variance: EwVariance<ALPHA_SHIFT, 16, R, O, C, W>,
-    transient: TransientIndicator<ALPHA_SHIFT, 16, R, O, C, W>,
+    transient: TransientIndicator<ALPHA_SHIFT, 16, T, R, O, C, W>,
     ordinal: OrdinalDrift<SHORT, LONG, O, C, W>,
     samples: C,
     events: C,
@@ -139,28 +157,29 @@ pub struct CaptureTrigger<const ALPHA_SHIFT: u32, const SHORT: usize, const LONG
     latest: Option<CaptureDecision<C>>,
 }
 
-impl<const A: u32, const S: usize, const L: usize, R, O, C: CounterWord, W: SampleWord>
-    CaptureTrigger<A, S, L, R, O, C, W>
+impl<
+    const A: u32,
+    const S: usize,
+    const L: usize,
+    T: TransientRulePolicy,
+    R,
+    O,
+    C: CounterWord,
+    W: SampleWord,
+> CaptureTrigger<A, S, L, T, R, O, C, W>
 {
-    /// Creates an empty trigger if `A <= 62`, `2 <= S < L`, and `config.transient()` is valid for `C` and `W`.
-    pub const fn new(config: CaptureTriggerConfig) -> Result<Self, Error> {
-        if S >= L {
-            return Err(Error::InvalidConfiguration);
-        }
-        let variance = match EwVariance::new() {
-            Ok(variance) => variance,
-            Err(error) => return Err(error),
-        };
+    /// Creates an empty trigger (`A <= 62` and `2 <= S < L`, checked at compile time); fails if `config.transient()` is invalid for `C` and `W`.
+    pub const fn new(config: CaptureTriggerConfig<T>) -> Result<Self, Error> {
+        const { assert!(S < L, "CaptureTrigger needs SHORT < LONG") };
+        let variance = EwVariance::new();
         let transient = match TransientIndicator::new(config.transient) {
             Ok(transient) => transient,
             Err(error) => return Err(error),
         };
-        let ordinal = match OrdinalDrift::new() {
-            Ok(ordinal) => ordinal,
-            Err(error) => return Err(error),
-        };
+        let ordinal = OrdinalDrift::new();
         Ok(Self {
-            config,
+            variance_threshold_q32: config.variance_threshold_q32,
+            ordinal_divergence_threshold_q16: config.ordinal_divergence_threshold_q16,
             variance,
             transient,
             ordinal,
@@ -172,14 +191,23 @@ impl<const A: u32, const S: usize, const L: usize, R, O, C: CounterWord, W: Samp
     }
 
     /// Returns the latest decision, sample count, and active configuration.
-    pub const fn snapshot(&self) -> CaptureTriggerSnapshot<C>
+    pub const fn snapshot(&self) -> CaptureTriggerSnapshot<C, T>
     where
         C: Copy,
     {
         CaptureTriggerSnapshot {
             latest: self.latest,
             samples: self.samples,
-            config: self.config,
+            config: self.config(),
+        }
+    }
+
+    /// Returns the active configuration.
+    pub const fn config(&self) -> CaptureTriggerConfig<T> {
+        CaptureTriggerConfig {
+            variance_threshold_q32: self.variance_threshold_q32,
+            ordinal_divergence_threshold_q16: self.ordinal_divergence_threshold_q16,
+            transient: self.transient.config(),
         }
     }
 
@@ -216,11 +244,12 @@ c0nst::c0nst! {
         const A: u32,
         const S: usize,
         const L: usize,
+        T: TransientRulePolicy,
         R: RoundingPolicy,
         O: OverflowPolicy,
         C: CounterWord,
         W: SampleWord,
-    > CaptureTrigger<A, S, L, R, O, C, W>
+    > CaptureTrigger<A, S, L, T, R, O, C, W>
     {
         /// Accepts `sample` across all three detectors transactionally in `O(LONG)` work and returns the [`CaptureDecision`].
         #[allow(clippy::question_mark)]
@@ -264,11 +293,11 @@ c0nst::c0nst! {
                 ordinal.short.balance,
                 ordinal.long.balance,
             ) {
-                Some(distance) => distance > next.config.ordinal_divergence_threshold_q16,
+                Some(distance) => distance > next.ordinal_divergence_threshold_q16,
                 None => false,
             };
             let reasons = CaptureReasons {
-                elevated_variance: variance_q > next.config.variance_threshold_q32,
+                elevated_variance: variance_q > next.variance_threshold_q32,
                 transient: transient_active,
                 ordinal_drift,
             };
@@ -312,10 +341,10 @@ mod tests {
 
     use super::*;
     use crate::arithmetic::NearestTiesAway;
-    use crate::online::TransientDirection;
+    use crate::online::{Directional, Either, PositiveDeviation, Rising};
     use crate::policy::{Checked, Saturating};
 
-    type Trigger<O, C> = CaptureTrigger<2, 3, 8, NearestTiesAway, O, C, i16>;
+    type Trigger<T, O, C> = CaptureTrigger<2, 3, 8, T, NearestTiesAway, O, C, i16>;
 
     fn ratio(numerator: i64, denominator: u32) -> Option<SignedRatio> {
         Some(SignedRatio {
@@ -324,7 +353,7 @@ mod tests {
         })
     }
 
-    fn quiet() -> CaptureTriggerConfig {
+    fn quiet() -> CaptureTriggerConfig<PositiveDeviation> {
         let transient = TransientConfig::new(3, u16::MAX).unwrap();
         CaptureTriggerConfig::new(u128::MAX, u32::MAX, transient)
     }
@@ -356,13 +385,13 @@ mod tests {
 
     #[test]
     fn each_reason_episode_continuing_and_reset_work_independently() {
-        let t_cfg = TransientConfig::directional(3, 512, TransientDirection::Either, 0).unwrap();
+        let t_cfg = TransientConfig::<Directional<Either>>::directional(3, 512, 0).unwrap();
 
         let var_cfg = CaptureTriggerConfig::new(100, u32::MAX, quiet().transient());
         assert_eq!(var_cfg.variance_threshold_q32(), 100);
         assert_eq!(var_cfg.ordinal_divergence_threshold_q16(), u32::MAX);
         assert_eq!(var_cfg.transient(), quiet().transient());
-        let mut var_trig = Trigger::<Checked, u32>::new(var_cfg).unwrap();
+        let mut var_trig = Trigger::<_, Checked, u32>::new(var_cfg).unwrap();
         assert_eq!(var_trig.snapshot().latest, None);
         assert!(!var_trig.update(0).unwrap().triggered);
         let d1 = var_trig.update(50).unwrap();
@@ -371,14 +400,14 @@ mod tests {
         assert!(d2.triggered && d2.continuing && d2.events == 1);
 
         let trans_cfg = CaptureTriggerConfig::new(u128::MAX, u32::MAX, t_cfg);
-        let mut trans_trig = Trigger::<Checked, u32>::new(trans_cfg).unwrap();
+        let mut trans_trig = Trigger::<_, Checked, u32>::new(trans_cfg).unwrap();
         assert!(!trans_trig.update(0).unwrap().triggered);
         assert!(!trans_trig.update(0).unwrap().triggered);
         let dt = trans_trig.update(40).unwrap();
         assert!(dt.triggered && dt.reasons.transient && !dt.reasons.elevated_variance);
 
         let ord_cfg = CaptureTriggerConfig::new(u128::MAX, 16_384, quiet().transient());
-        let mut ord_trig = Trigger::<Checked, u32>::new(ord_cfg).unwrap();
+        let mut ord_trig = Trigger::<_, Checked, u32>::new(ord_cfg).unwrap();
         for x in [50_i16, 40, 30, 20, 10, 0, 10, 20] {
             ord_trig.update(x).unwrap();
         }
@@ -391,32 +420,31 @@ mod tests {
     }
 
     #[test]
-    fn invalid_configs_and_counter_bounds_are_rejected() {
-        let valid_cfg = quiet();
-        assert_eq!(
-            CaptureTrigger::<63, 3, 8, NearestTiesAway, Checked, u32, i16>::new(valid_cfg),
-            Err(Error::InvalidConfiguration)
+    fn the_configuration_is_stored_once_and_read_back_whole() {
+        let config = CaptureTriggerConfig::new(
+            7,
+            9,
+            TransientConfig::<Directional<Rising>>::directional(3, 512, 4).unwrap(),
         );
+        let trigger = Trigger::<_, Checked, u32>::new(config).unwrap();
+        assert_eq!(trigger.config(), config);
+        assert_eq!(trigger.snapshot().config, config);
+    }
+
+    #[test]
+    fn invalid_configs_and_counter_bounds_are_rejected() {
         let unreachable_warmup =
             CaptureTriggerConfig::new(u128::MAX, u32::MAX, TransientConfig::new(256, 512).unwrap());
         assert_eq!(
-            Trigger::<Checked, u8>::new(unreachable_warmup),
+            Trigger::<_, Checked, u8>::new(unreachable_warmup),
             Err(Error::InvalidConfiguration)
         );
-        assert!(Trigger::<Checked, u16>::new(unreachable_warmup).is_ok());
-        assert_eq!(
-            CaptureTrigger::<2, 8, 8, NearestTiesAway, Checked, u32, i16>::new(valid_cfg),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            CaptureTrigger::<2, 1, 8, NearestTiesAway, Checked, u32, i16>::new(valid_cfg),
-            Err(Error::InvalidConfiguration)
-        );
+        assert!(Trigger::<_, Checked, u16>::new(unreachable_warmup).is_ok());
     }
 
     #[test]
     fn checked_rollbacks_saturation_counter_widths_and_words() {
-        let mut full = Trigger::<Checked, u8>::new(quiet()).unwrap();
+        let mut full = Trigger::<_, Checked, u8>::new(quiet()).unwrap();
         for step in 0..255_u8 {
             full.update(i16::from(step % 7)).unwrap();
         }
@@ -427,9 +455,9 @@ mod tests {
         let active_cfg = CaptureTriggerConfig::new(
             0,
             0,
-            TransientConfig::directional(2, 1, TransientDirection::Either, 0).unwrap(),
+            TransientConfig::<Directional<Either>>::directional(2, 1, 0).unwrap(),
         );
-        let mut base = Trigger::<Checked, u8>::new(active_cfg).unwrap();
+        let mut base = Trigger::<_, Checked, u8>::new(active_cfg).unwrap();
         base.update(0).unwrap();
 
         let mut fail_transient = base;
@@ -446,7 +474,7 @@ mod tests {
 
         let mut fail_ordinal = base;
         fail_ordinal.ordinal = {
-            let mut o = OrdinalDrift::new().unwrap();
+            let mut o = OrdinalDrift::new();
             for _ in 0..255 {
                 o.update(0).unwrap();
             }
@@ -469,7 +497,7 @@ mod tests {
         assert_eq!(fail_events.update(10), Err(Error::Overflow));
         assert_eq!(fail_events, snap_before);
 
-        let mut sat = Trigger::<Saturating, u8>::new(active_cfg).unwrap();
+        let mut sat = Trigger::<_, Saturating, u8>::new(active_cfg).unwrap();
         sat.events = u8::MAX;
         for step in 0..260_u16 {
             let d = sat.update((step % 11) as i16).unwrap();
@@ -485,7 +513,7 @@ mod tests {
                 16_384,
                 TransientConfig::new(3, 512).unwrap(),
             );
-            let mut trigger = Trigger::<Checked, C>::new(cfg).unwrap();
+            let mut trigger = Trigger::<_, Checked, C>::new(cfg).unwrap();
             [0_i16, 0, 0, 0, 50, 50, 0, 0, 0, -60, 0, 0]
                 .into_iter()
                 .map(|x| {
@@ -501,16 +529,17 @@ mod tests {
         assert_eq!(narrow, decisions::<u64>());
 
         let bytes = [
-            size_of::<Trigger<Checked, u8>>(),
-            size_of::<Trigger<Checked, u16>>(),
-            size_of::<Trigger<Checked, u32>>(),
-            size_of::<Trigger<Checked, u64>>(),
+            size_of::<Trigger<PositiveDeviation, Checked, u8>>(),
+            size_of::<Trigger<PositiveDeviation, Checked, u16>>(),
+            size_of::<Trigger<PositiveDeviation, Checked, u32>>(),
+            size_of::<Trigger<PositiveDeviation, Checked, u64>>(),
         ];
         assert!(bytes[0] <= bytes[1] && bytes[1] < bytes[2] && bytes[2] < bytes[3]);
 
         fn check_word<W: SampleWord>() {
             let mut trig =
-                CaptureTrigger::<2, 2, 4, NearestTiesAway, Checked, u32, W>::new(quiet()).unwrap();
+                CaptureTrigger::<2, 2, 4, _, NearestTiesAway, Checked, u32, W>::new(quiet())
+                    .unwrap();
             trig.update(W::MIN).unwrap();
             trig.update(W::MAX).unwrap();
             assert_eq!(trig.snapshot().samples, 2);
@@ -539,7 +568,7 @@ mod tests {
             };
             let cfg = CaptureTriggerConfig::new(1 << 32, 16_384, t);
             let mut trigger =
-                match CaptureTrigger::<2, 3, 8, NearestTiesAway, Checked, u32, i16>::new(cfg) {
+                match CaptureTrigger::<2, 3, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg) {
                     Ok(trigger) => trigger,
                     Err(_) => panic!("valid"),
                 };

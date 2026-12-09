@@ -336,49 +336,46 @@ c0nst::c0nst! {
                 return Err(Error::Overflow);
             }
             let slots = self.bucket_slots();
-            let mut below_min = 0_u64;
-            let mut below_max = 0_u64;
-            let mut above_min = 0_u64;
-            let mut above_max = 0_u64;
+            let mut below_min = C::ZERO;
+            let mut below_max = C::ZERO;
+            let mut above_min = C::ZERO;
+            let mut above_max = C::ZERO;
             let mut total = 0_u64;
             let mut index = 0_usize;
             while index < slots {
                 if let Some(bucket) = self.bucket(index) {
-                    let count = bucket.count.to_u64();
-                    total = match total.checked_add(count) {
+                    let count = bucket.count;
+                    total = match total.checked_add(count.to_u64()) {
                         Some(total) => total,
                         None => return Err(Error::ViewContractViolation),
                     };
-                    // Each tail sum is at most `total`, which the checked add above bounds, so
-                    // these plain adds cannot overflow.
+                    // Saturation occurs only when `total > C::MAX`, which `validate_total` rejects.
                     if threshold.at_or_above(bucket.values.upper()) {
-                        below_min += count;
-                        below_max += count;
+                        below_min = below_min.saturating_add(count);
+                        below_max = below_max.saturating_add(count);
                     } else if threshold.at_or_above(bucket.values.lower()) {
-                        below_max += count;
+                        below_max = below_max.saturating_add(count);
                     }
                     if bucket.values.lower().at_or_above(threshold) {
-                        above_min += count;
-                        above_max += count;
+                        above_min = above_min.saturating_add(count);
+                        above_max = above_max.saturating_add(count);
                     } else if bucket.values.upper().at_or_above(threshold) {
-                        above_max += count;
+                        above_max = above_max.saturating_add(count);
                     }
                 }
                 index += 1;
             }
-            // Each partial sum is at most `total`; once `total == self.samples().to_u64()`, all
-            // four bounds are at most `C::MAX` and fit `C`.
             if let Err(error) = validate_total(total, self.samples().to_u64()) {
                 return Err(error);
             }
             Ok(TailBounds {
                 at_or_below: CountBounds {
-                    minimum: to_counter(below_min),
-                    maximum: to_counter(below_max),
+                    minimum: below_min,
+                    maximum: below_max,
                 },
                 at_or_above: CountBounds {
-                    minimum: to_counter(above_min),
-                    maximum: to_counter(above_max),
+                    minimum: above_min,
+                    maximum: above_max,
                 },
             })
         }
@@ -390,15 +387,6 @@ c0nst::c0nst! {
         T: [c0nst] ExactBucketView<C, S> + ?Sized,
     > ExactDistributionQueries<C, S> for T
     {
-    }
-
-    /// Converts a `u64` count proven to be at most `C::MAX` into `C`.
-    c0nst fn to_counter<C: [c0nst] CounterWord>(value: u64) -> C {
-        // Callers validate `value <= samples.to_u64() <= C::MAX.to_u64()`, so `None` is unreachable.
-        match C::from_u64(value) {
-            Some(count) => count,
-            None => C::MAX,
-        }
     }
 }
 

@@ -412,7 +412,9 @@ c0nst::c0nst! {
                 HistogramClass::Below => Band::Below,
                 HistogramClass::Above => Band::Above,
                 // `Banded` enforces `GROUPS >= 1` and `LinearBounds::classify` guarantees `index < GROUPS`.
-                HistogramClass::Bin(index) => Band::Group(GroupId::from_clamped_nonempty(index)),
+                HistogramClass::Bin(index) => {
+                    Band::Group(GroupId::from_clamped_nonempty(index.get()))
+                }
             }
         }
 
@@ -860,7 +862,7 @@ mod tests {
         MergeableOnline::reset(&mut doubled);
         assert_eq!(doubled, fresh);
 
-        let mut history = IntervalHistory::<Groups, 2, u32>::new(fresh).unwrap();
+        let mut history = IntervalHistory::<Groups, 2, u32>::new(fresh);
         for chunk in samples.chunks(8) {
             for &item in chunk {
                 history.update(item).unwrap();
@@ -1111,12 +1113,12 @@ mod tests {
 
         let mut shape_bands = Banded::<IntervalShapeProfile<2, 4, i16>, 2, u32, i16>::from_empty(
             HistogramBounds::new(-50, 49).unwrap(),
-            interval_shape_empty().unwrap(),
+            interval_shape_empty(),
         )
         .unwrap();
         let mut shape_other = Banded::<IntervalShapeProfile<2, 4, i16>, 2, u32, i16>::new(
             HistogramBounds::new(-50, 49).unwrap(),
-            interval_shape_profile().unwrap(),
+            interval_shape_profile(),
         )
         .unwrap();
         MergeableOnline::update(&mut shape_bands, (-25, 10)).unwrap();

@@ -371,13 +371,19 @@ pub(crate) struct HeavyHittersMergeDelta<const CAPACITY: usize, C, S> {
     quality: Quality,
 }
 
+impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> Default
+    for HeavyHitters<CAPACITY, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> HeavyHitters<CAPACITY, O, C, S> {
-    /// Creates an empty bounded candidate table (`CAPACITY >= 1`).
-    pub const fn new() -> Result<Self, Error> {
-        if CAPACITY == 0 {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
+    /// Creates an empty bounded candidate table (`CAPACITY >= 1`, checked at compile time).
+    pub const fn new() -> Self {
+        const { assert!(CAPACITY >= 1, "HeavyHitters needs CAPACITY >= 1") };
+        Self {
             keys: [S::ZERO; CAPACITY],
             counts: [C::ZERO; CAPACITY],
             occupied: 0,
@@ -385,13 +391,13 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> HeavyHitters<CAPA
             maximum_error: C::ZERO,
             quality: Quality::Complete,
             policy: PhantomData,
-        })
+        }
     }
 
     /// Clears all candidates, counts, and accumulated error.
     pub const fn reset(&mut self) {
-        self.keys = [S::ZERO; CAPACITY];
-        self.counts = [C::ZERO; CAPACITY];
+        crate::fill_slice(&mut self.keys, S::ZERO);
+        crate::fill_slice(&mut self.counts, C::ZERO);
         self.occupied = 0;
         self.samples = C::ZERO;
         self.maximum_error = C::ZERO;
@@ -412,42 +418,47 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> HeavyHitters<CAPA
 }
 
 c0nst::c0nst! {
-    /// Subtracts `reduction` from each of the first `occupied` entries, compacts surviving
-    /// positive entries to the front of `keys` and `counts`, and zero-fills vacated slots.
+    /// Subtracts `reduction` from the first `occupied` entries, compacts surviving entries
+    /// in place (`write <= read`), and zero-fills vacated slots.
     c0nst fn reduce_and_compact<const CAPACITY: usize, C: [c0nst] CounterWord, S: [c0nst] SampleValue>(
         keys: &mut [S; CAPACITY],
         counts: &mut [C; CAPACITY],
         occupied: usize,
         reduction: C,
     ) -> usize {
-        let mut next_keys = [S::ZERO; CAPACITY];
-        let mut next_counts = [C::ZERO; CAPACITY];
         let mut write = 0_usize;
-        if let (Some((active_keys, _)), Some((active_counts, _))) = (
-            keys.split_at_checked(occupied),
-            counts.split_at_checked(occupied),
+        if let (Some((kept_keys, _)), Some((kept_counts, _))) = (
+            keys.split_at_mut_checked(occupied),
+            counts.split_at_mut_checked(occupied),
         ) {
-            let mut key_rest = active_keys;
-            let mut count_rest = active_counts;
-            while let ([key, key_tail @ ..], [count, count_tail @ ..]) = (key_rest, count_rest) {
+            let mut read = 0_usize;
+            while let (Some((_, [key, ..])), Some((_, [count, ..]))) = (
+                kept_keys.split_at_checked(read),
+                kept_counts.split_at_checked(read),
+            ) {
+                let (key, count) = (*key, *count);
                 if let Some(remaining) = count.checked_sub(reduction) {
                     if remaining.into_nonzero().is_some() {
                         if let (Some((_, [k_slot, ..])), Some((_, [c_slot, ..]))) = (
-                            next_keys.split_at_mut_checked(write),
-                            next_counts.split_at_mut_checked(write),
+                            kept_keys.split_at_mut_checked(write),
+                            kept_counts.split_at_mut_checked(write),
                         ) {
-                            *k_slot = *key;
+                            *k_slot = key;
                             *c_slot = remaining;
                             write += 1;
                         }
                     }
                 }
-                key_rest = key_tail;
-                count_rest = count_tail;
+                read += 1;
+            }
+            if let (Some((_, vacated_keys)), Some((_, vacated_counts))) = (
+                kept_keys.split_at_mut_checked(write),
+                kept_counts.split_at_mut_checked(write),
+            ) {
+                crate::fill_slice(vacated_keys, S::ZERO);
+                crate::fill_slice(vacated_counts, C::ZERO);
             }
         }
-        *keys = next_keys;
-        *counts = next_counts;
         write
     }
 
@@ -806,12 +817,9 @@ mod tests {
     }
 
     #[test]
-    fn zero_capacity_and_empty_queries_behave_cleanly() {
-        assert_eq!(
-            HeavyHitters::<0, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        let empty = HeavyHitters::<2, Checked, u32, i16>::new().expect("valid");
+    fn empty_queries_behave_cleanly() {
+        let empty = HeavyHitters::<2, Checked, u32, i16>::new();
+        assert_eq!(empty, HeavyHitters::default());
         let snap = empty.snapshot();
         assert_eq!(snap.occupancy().occupied, 0);
         assert_eq!(snap.occupancy().slots, 2);
@@ -829,7 +837,7 @@ mod tests {
 
     #[test]
     fn exact_before_eviction_and_conservative_after_updates_and_merges() {
-        let mut exact = HeavyHitters::<3, Checked, u32, i16>::new().expect("valid");
+        let mut exact = HeavyHitters::<3, Checked, u32, i16>::new();
         for sample in [5_i16, -2, 5, 9] {
             exact.update(sample).expect("three keys fit");
         }
@@ -856,7 +864,7 @@ mod tests {
             7_i16, 1, 7, 2, 7, 3, 7, 4, 7, 5, 7, 2, 7, -1, 7, -2, 7, 6, 7, 8, 7, 9, 7, 10, 7, 7,
         ];
         let model = model_counts(&samples);
-        let mut direct = HeavyHitters::<3, Checked, u32, i16>::new().expect("valid");
+        let mut direct = HeavyHitters::<3, Checked, u32, i16>::new();
         for sample in samples {
             direct.update(sample).expect("bounded update");
             assert_heavy_bounds(
@@ -879,13 +887,13 @@ mod tests {
 
         for split_a in 0..=samples.len() {
             for split_b in split_a..=samples.len() {
-                let mut merged = HeavyHitters::<3, Checked, u32, i16>::new().expect("valid");
+                let mut merged = HeavyHitters::<3, Checked, u32, i16>::new();
                 for part in [
                     &samples[..split_a],
                     &samples[split_a..split_b],
                     &samples[split_b..],
                 ] {
-                    let mut shard = HeavyHitters::<3, Checked, u32, i16>::new().expect("valid");
+                    let mut shard = HeavyHitters::<3, Checked, u32, i16>::new();
                     for &sample in part {
                         shard.update(sample).expect("bounded update");
                     }
@@ -920,7 +928,7 @@ mod tests {
 
     #[test]
     fn mode_distinguishes_guaranteed_winner_from_ambiguous_tie_and_supports_floats() {
-        let mut proven = HeavyHitters::<2, Checked, u32, i16>::new().expect("valid");
+        let mut proven = HeavyHitters::<2, Checked, u32, i16>::new();
         for sample in [7_i16, 7, 7, 1, 2] {
             proven.update(sample).expect("bounded");
         }
@@ -932,7 +940,7 @@ mod tests {
             (2, 3)
         );
 
-        let mut ambiguous = HeavyHitters::<2, Checked, u32, i16>::new().expect("valid");
+        let mut ambiguous = HeavyHitters::<2, Checked, u32, i16>::new();
         for sample in [1_i16, 1, 5, 5, 9, 5, 1] {
             ambiguous.update(sample).expect("bounded");
         }
@@ -941,7 +949,7 @@ mod tests {
 
         // Lower-key rival `1` stays retained; `9` needs `minimum > other.maximum` to be guaranteed
         // because lowest key wins ties.
-        let mut higher_key_leads = HeavyHitters::<2, Checked, u32, i16>::new().expect("valid");
+        let mut higher_key_leads = HeavyHitters::<2, Checked, u32, i16>::new();
         for sample in [1_i16, 1, 9, 9, 9, 9, 2] {
             higher_key_leads.update(sample).expect("bounded");
         }
@@ -953,7 +961,7 @@ mod tests {
         assert_eq!(hk_mode.candidate.value, 9);
         assert!(hk_mode.guaranteed);
 
-        let mut higher_key_tied = HeavyHitters::<2, Checked, u32, i16>::new().expect("valid");
+        let mut higher_key_tied = HeavyHitters::<2, Checked, u32, i16>::new();
         for sample in [1_i16, 1, 9, 9, 9, 2] {
             higher_key_tied.update(sample).expect("bounded");
         }
@@ -965,7 +973,7 @@ mod tests {
         assert_eq!(tied_mode.candidate.value, 9);
         assert!(!tied_mode.guaranteed);
 
-        let mut floats = HeavyHitters::<1, Checked, u16, Finite<f32>>::new().expect("valid");
+        let mut floats = HeavyHitters::<1, Checked, u16, Finite<f32>>::new();
         floats
             .update(Finite::from_f32(-0.0).expect("finite"))
             .expect("ok");
@@ -1018,14 +1026,14 @@ mod tests {
         };
         assert_eq!(max_err.update(8), Err(Error::Overflow));
 
-        let mut one = HeavyHitters::<1, Checked, C, i16>::new().expect("valid");
+        let mut one = HeavyHitters::<1, Checked, C, i16>::new();
         one.update(7).expect("ok");
         let rhs_err = max_err;
         assert_eq!(full_samples.merge(&one), Err(Error::Overflow));
         assert_eq!(max_err.merge(&rhs_err), Err(Error::Overflow));
         assert_eq!(max_candidate.merge(&one), Err(Error::Overflow));
 
-        let mut other_key = HeavyHitters::<1, Checked, C, i16>::new().expect("valid");
+        let mut other_key = HeavyHitters::<1, Checked, C, i16>::new();
         other_key.update(8).expect("ok");
         let mut near_max_err = HeavyHitters::<1, Checked, C, i16> {
             keys: [7],
@@ -1086,12 +1094,12 @@ mod tests {
         assert_eq!(snap.tail_bounds(7), Err(Error::Overflow));
         assert_eq!(snap.bucket(0).expect("raw bucket").count, C::MAX);
 
-        let mut sat_other = HeavyHitters::<1, Saturating, C, i16>::new().expect("valid");
+        let mut sat_other = HeavyHitters::<1, Saturating, C, i16>::new();
         sat_other.update(8).expect("ok");
         sat.merge(&sat_other).expect("saturates and reduces");
         assert_eq!(sat.snapshot().quality, Quality::ApproximateSaturated);
         sat.reset();
-        assert_eq!(sat, HeavyHitters::new().expect("valid"));
+        assert_eq!(sat, HeavyHitters::new());
 
         let short = HeavyHittersSnapshot::<C, i16> {
             keys: &[1],
@@ -1168,10 +1176,7 @@ mod tests {
     #[test]
     fn c0nst_heavy_hitters_evaluates_in_const() {
         const SUMMARY: (u32, u32) = {
-            let mut left = match HeavyHitters::<2, Checked, u32, i16>::new() {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let mut left = HeavyHitters::<2, Checked, u32, i16>::new();
             let mut right = left;
             assert!(left.update(7).is_ok());
             assert!(left.update(7).is_ok());

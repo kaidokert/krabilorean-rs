@@ -222,27 +222,25 @@ c0nst::c0nst! {
                         prospective.above = prospective.above.saturating_add(C::ONE);
                     }
                     HistogramClass::Bin(bin) => {
-                        if let Some((_, [slot, ..])) = prospective.counts.split_at_mut_checked(bin)
-                        {
-                            let next = slot.saturating_add(C::ONE);
-                            *slot = next;
-                            let bin_u32 = bin as u32;
-                            let replaces = match prospective.mode {
-                                None => true,
-                                Some(best) => {
-                                    let best_count = C::nonzero_get(best.count).to_u64();
-                                    let next_count = next.to_u64();
-                                    next_count > best_count
-                                        || (next_count == best_count && bin_u32 < best.bin)
-                                }
-                            };
-                            if replaces {
-                                if let Some(count) = next.into_nonzero() {
-                                    prospective.mode = Some(HistogramMode {
-                                        bin: bin_u32,
-                                        count,
-                                    });
-                                }
+                        let slot = bin.slot_mut(&mut prospective.counts);
+                        let next = slot.saturating_add(C::ONE);
+                        *slot = next;
+                        let bin_u32 = bin.get() as u32;
+                        let replaces = match prospective.mode {
+                            None => true,
+                            Some(best) => {
+                                let best_count = C::nonzero_get(best.count).to_u64();
+                                let next_count = next.to_u64();
+                                next_count > best_count
+                                    || (next_count == best_count && bin_u32 < best.bin)
+                            }
+                        };
+                        if replaces {
+                            if let Some(count) = next.into_nonzero() {
+                                prospective.mode = Some(HistogramMode {
+                                    bin: bin_u32,
+                                    count,
+                                });
                             }
                         }
                     }
@@ -292,14 +290,24 @@ pub struct RollingPowerOfTwoHistogram<const N: usize, C, S> {
     word: PhantomData<fn() -> (C, S)>,
 }
 
+impl<const N: usize, C: CounterWord, S: HistogramWord> Default
+    for RollingPowerOfTwoHistogram<N, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const N: usize, C: CounterWord, S: HistogramWord> RollingPowerOfTwoHistogram<N, C, S> {
-    /// Creates a power-of-two distribution policy, or returns [`Error::InvalidConfiguration`] when
-    /// `N == 0` or `N > S::POWER_OF_TWO_CELLS`.
-    pub const fn new() -> Result<Self, Error> {
-        if !power_of_two_buckets_are_valid::<N, S>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self { word: PhantomData })
+    /// Creates a power-of-two distribution policy (`1 <= N <= S::POWER_OF_TWO_CELLS`, checked at compile time).
+    pub const fn new() -> Self {
+        const {
+            assert!(
+                power_of_two_buckets_are_valid::<N, S>(),
+                "RollingPowerOfTwoHistogram needs 1 <= N <= S::POWER_OF_TWO_CELLS"
+            )
+        };
+        Self { word: PhantomData }
     }
 }
 
@@ -372,16 +380,26 @@ pub struct RollingExactCategorical<const CATEGORIES: usize, C, S> {
     word: PhantomData<fn() -> (C, S)>,
 }
 
+impl<const CATEGORIES: usize, C: CounterWord, S: SampleValue> Default
+    for RollingExactCategorical<CATEGORIES, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const CATEGORIES: usize, C: CounterWord, S: SampleValue>
     RollingExactCategorical<CATEGORIES, C, S>
 {
-    /// Creates a categorical distribution policy, or returns [`Error::InvalidConfiguration`] when
-    /// `CATEGORIES == 0`.
-    pub const fn new() -> Result<Self, Error> {
-        if CATEGORIES == 0 {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self { word: PhantomData })
+    /// Creates a categorical distribution policy (`CATEGORIES >= 1`, checked at compile time).
+    pub const fn new() -> Self {
+        const {
+            assert!(
+                CATEGORIES > 0,
+                "RollingExactCategorical needs CATEGORIES >= 1"
+            )
+        };
+        Self { word: PhantomData }
     }
 }
 
@@ -649,20 +667,21 @@ mod tests {
         let expected_ge_zero = horizon.iter().filter(|&&x| x >= 0).count() as u8;
 
         // Power-of-two: N = 1 and N = S::POWER_OF_TWO_CELLS match online::PowerOfTwoHistogram.
-        let p1 = RollingPowerOfTwoHistogram::<1, u8, i16>::new().unwrap();
+        let p1 = RollingPowerOfTwoHistogram::<1, u8, i16>::new();
+        assert_eq!(p1, RollingPowerOfTwoHistogram::default());
         let mut s1 = RollingPowerOfTwoHistogram::<1, u8, i16>::EMPTY_STATE;
         p1.evaluate(&horizon[..], &mut s1, Internal::new()).unwrap();
-        let mut o1 = PowerOfTwoHistogram::<1, Checked, u8, i16>::new().unwrap();
+        let mut o1 = PowerOfTwoHistogram::<1, Checked, u8, i16>::new();
         for &x in &horizon {
             o1.update(x).unwrap();
         }
         assert_eq!(p1.snapshot(&s1, Internal::new()), o1.snapshot());
 
-        let p32 = RollingPowerOfTwoHistogram::<32, u8, i16>::new().unwrap();
+        let p32 = RollingPowerOfTwoHistogram::<32, u8, i16>::new();
         let mut s32 = RollingPowerOfTwoHistogram::<32, u8, i16>::EMPTY_STATE;
         p32.evaluate(&horizon[..], &mut s32, Internal::new())
             .unwrap();
-        let mut o32 = PowerOfTwoHistogram::<32, Checked, u8, i16>::new().unwrap();
+        let mut o32 = PowerOfTwoHistogram::<32, Checked, u8, i16>::new();
         for &x in &horizon {
             o32.update(x).unwrap();
         }
@@ -691,7 +710,8 @@ mod tests {
         );
 
         // Categorical: matches BTreeMap oracle and supports CATEGORIES = 1 + ExactDistributionQueries.
-        let cat = RollingExactCategorical::<8, u8, i16>::new().unwrap();
+        let cat = RollingExactCategorical::<8, u8, i16>::new();
+        assert_eq!(cat, RollingExactCategorical::default());
         let mut cstate = RollingExactCategorical::<8, u8, i16>::EMPTY_STATE;
         cat.evaluate(&horizon[..], &mut cstate, Internal::new())
             .unwrap();
@@ -733,7 +753,7 @@ mod tests {
         assert_eq!(csnap.mode().unwrap().unwrap().count.get(), 2);
 
         // CATEGORIES = 1 accepts repeated identical keys and rejects a second distinct key.
-        let cat1 = RollingExactCategorical::<1, u8, i16>::new().unwrap();
+        let cat1 = RollingExactCategorical::<1, u8, i16>::new();
         let mut c1 = RollingExactCategorical::<1, u8, i16>::EMPTY_STATE;
         cat1.evaluate(&[42_i16, 42, 42][..], &mut c1, Internal::new())
             .unwrap();
@@ -812,18 +832,8 @@ mod tests {
             RollingLinearHistogram::<0, u32, i16>::new(runtime(-1, 1)),
             Err(Error::InvalidConfiguration)
         );
-        assert_eq!(
-            RollingPowerOfTwoHistogram::<0, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            RollingPowerOfTwoHistogram::<33, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            RollingExactCategorical::<0, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
+        assert!(!super::power_of_two_buckets_are_valid::<0, i16>());
+        assert!(!super::power_of_two_buckets_are_valid::<33, i16>());
 
         let broken = BrokenView(2);
         let lin = RollingLinearHistogram::<4, u8, i16>::new(runtime(-10, 10)).unwrap();
@@ -833,7 +843,7 @@ mod tests {
             Err(Error::ViewContractViolation)
         );
 
-        let pow = RollingPowerOfTwoHistogram::<8, u8, i16>::new().unwrap();
+        let pow = RollingPowerOfTwoHistogram::<8, u8, i16>::new();
         let mut pow_state = RollingPowerOfTwoHistogram::<8, u8, i16>::EMPTY_STATE;
         assert_eq!(
             pow.evaluate(&broken, &mut pow_state, Internal::new()),
@@ -844,7 +854,7 @@ mod tests {
             Err(Error::CapacityExceeded)
         );
 
-        let cat = RollingExactCategorical::<3, u8, i16>::new().unwrap();
+        let cat = RollingExactCategorical::<3, u8, i16>::new();
         let mut cat_state = RollingExactCategorical::<3, u8, i16>::EMPTY_STATE;
         assert_eq!(
             cat.evaluate(&broken, &mut cat_state, Internal::new()),
@@ -914,20 +924,14 @@ mod tests {
                     .is_ok()
             );
 
-            let pow = match RollingPowerOfTwoHistogram::<8, u8, i16>::new() {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let pow = RollingPowerOfTwoHistogram::<8, u8, i16>::new();
             let mut pow_state = RollingPowerOfTwoHistogram::<8, u8, i16>::EMPTY_STATE;
             assert!(
                 pow.evaluate(&[-20_i16, 0, 20], &mut pow_state, Internal::new())
                     .is_ok()
             );
 
-            let cat = match RollingExactCategorical::<4, u8, i16>::new() {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let cat = RollingExactCategorical::<4, u8, i16>::new();
             let mut cat_state = RollingExactCategorical::<4, u8, i16>::EMPTY_STATE;
             assert!(
                 cat.evaluate(&[5_i16, -2, 5], &mut cat_state, Internal::new())

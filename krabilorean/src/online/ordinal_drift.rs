@@ -5,6 +5,7 @@ use core::num::NonZeroU32;
 
 use super::Slot;
 use crate::arithmetic::SignedRatio;
+use crate::index::IndexBelow;
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
@@ -44,18 +45,18 @@ pub struct OrdinalDriftSnapshot<C> {
 pub struct OrdinalDrift<const SHORT: usize, const LONG: usize, O, C, S> {
     ring: [S; LONG],
     retained: usize,
-    next_write: usize,
+    next_write: IndexBelow<LONG>,
     samples_seen: C,
     quality: Quality,
     policy: PhantomData<fn() -> O>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct OrdinalDriftDelta<C, S> {
-    write_index: usize,
+pub(crate) struct OrdinalDriftDelta<const LONG: usize, C, S> {
+    write_index: IndexBelow<LONG>,
     sample: S,
     retained: usize,
-    next_write: usize,
+    next_write: IndexBelow<LONG>,
     samples_seen: C,
     quality: Quality,
 }
@@ -70,41 +71,44 @@ const fn subslice<T>(slice: &[T], start: usize, end: usize) -> &[T] {
     window
 }
 
-const fn write_slot<T: Copy>(slice: &mut [T], index: usize, value: T) {
-    if let Some((_, [slot, ..])) = slice.split_at_mut_checked(index) {
-        *slot = value;
+impl<const SHORT: usize, const LONG: usize, O, C: CounterWord, S: SampleValue> Default
+    for OrdinalDrift<SHORT, LONG, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl<const SHORT: usize, const LONG: usize, O, C: CounterWord, S: SampleValue>
     OrdinalDrift<SHORT, LONG, O, C, S>
 {
-    /// Creates an empty tracker (`2 <= SHORT <= LONG`; `LONG - 1 <= u32::MAX` checked at compile time).
-    pub const fn new() -> Result<Self, Error> {
+    /// Creates an empty tracker (`2 <= SHORT <= LONG` and `LONG - 1 <= u32::MAX`, checked at compile time).
+    pub const fn new() -> Self {
         const {
             assert!(
                 (LONG as u64).saturating_sub(1) <= u32::MAX as u64,
                 "LONG - 1 exceeds u32 comparison counters"
             );
+            assert!(
+                SHORT >= 2 && SHORT <= LONG,
+                "OrdinalDrift needs 2 <= SHORT <= LONG"
+            );
         }
-        if SHORT < 2 || SHORT > LONG {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
+        Self {
             ring: [S::ZERO; LONG],
             retained: 0,
-            next_write: 0,
+            next_write: IndexBelow::ZERO,
             samples_seen: C::ZERO,
             quality: Quality::Complete,
             policy: PhantomData,
-        })
+        }
     }
 
     /// Resets retained samples, `samples_seen`, and `quality`.
     pub const fn reset(&mut self) {
         self.ring = [S::ZERO; LONG];
         self.retained = 0;
-        self.next_write = 0;
+        self.next_write = IndexBelow::ZERO;
         self.samples_seen = C::ZERO;
         self.quality = Quality::Complete;
     }
@@ -124,13 +128,14 @@ c0nst::c0nst! {
                 self.retained
             };
             let empty_slice: &[S] = &[];
-            let (older, newer) = if samples <= self.next_write {
-                (subslice(&self.ring, self.next_write - samples, self.next_write), empty_slice)
+            let next_write = self.next_write.get();
+            let (older, newer) = if samples <= next_write {
+                (subslice(&self.ring, next_write - samples, next_write), empty_slice)
             } else {
-                let wrap = samples - self.next_write;
+                let wrap = samples - next_write;
                 (
                     subslice(&self.ring, LONG.saturating_sub(wrap), LONG),
-                    subslice(&self.ring, 0, self.next_write),
+                    subslice(&self.ring, 0, next_write),
                 )
             };
             let mut rising = 0_u32;
@@ -208,14 +213,11 @@ c0nst::c0nst! {
         }
 
         #[allow(clippy::question_mark)]
-        c0nst fn prepare_word(&self, sample: S) -> Result<OrdinalDriftDelta<C, S>, Error>
+        c0nst fn prepare_word(&self, sample: S) -> Result<OrdinalDriftDelta<LONG, C, S>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
         {
-            if SHORT < 2 || SHORT > LONG || self.next_write >= LONG {
-                return Err(Error::InvalidConfiguration);
-            }
             let samples_seen = match C::add::<O>(self.samples_seen, C::ONE) {
                 Ok(value) => value,
                 Err(error) => return Err(error),
@@ -225,11 +227,7 @@ c0nst::c0nst! {
             } else {
                 LONG
             };
-            let next_write = if self.next_write + 1 == LONG {
-                0
-            } else {
-                self.next_write + 1
-            };
+            let next_write = self.next_write.wrapping_next();
             Ok(OrdinalDriftDelta {
                 write_index: self.next_write,
                 sample,
@@ -242,8 +240,8 @@ c0nst::c0nst! {
             })
         }
 
-        const fn commit_word(&mut self, delta: OrdinalDriftDelta<C, S>) {
-            write_slot(&mut self.ring, delta.write_index, delta.sample);
+        const fn commit_word(&mut self, delta: OrdinalDriftDelta<LONG, C, S>) {
+            *delta.write_index.slot_mut(&mut self.ring) = delta.sample;
             self.retained = delta.retained;
             self.next_write = delta.next_write;
             self.samples_seen = delta.samples_seen;
@@ -259,7 +257,7 @@ c0nst::c0nst! {
         S: [c0nst] SampleValue,
     > Slot<S> for OrdinalDrift<SHORT, LONG, O, C, S>
     {
-        type Delta = OrdinalDriftDelta<C, S>;
+        type Delta = OrdinalDriftDelta<LONG, C, S>;
         type Snapshot<'a>
             = OrdinalDriftSnapshot<C>
         where
@@ -291,7 +289,7 @@ mod tests {
     use const_fixed::FixedI16;
     use const_fixed::types::extra::U8;
 
-    use super::{OrdinalDrift, OrdinalDriftSnapshot, Slot, subslice, write_slot};
+    use super::{OrdinalDrift, OrdinalDriftSnapshot, Slot, subslice};
     use crate::float::Finite;
     use crate::policy::{Checked, CounterWord, OverflowPolicy, Saturating};
     use crate::{Error, Quality};
@@ -314,7 +312,8 @@ mod tests {
 
     #[test]
     fn recent_windows_match_deque_oracle_across_wraps() {
-        let mut drift = OrdinalDrift::<4, 7, Checked, u32, i16>::new().expect("valid horizons");
+        let mut drift = OrdinalDrift::<4, 7, Checked, u32, i16>::new();
+        assert_eq!(drift, OrdinalDrift::default());
         assert_eq!(drift.snapshot().short.balance, None);
         drift.update(3).expect("singleton");
         assert_eq!(drift.snapshot().short.balance, None);
@@ -363,11 +362,9 @@ mod tests {
     #[test]
     fn order_preserving_streams_match_across_integer_fixed_and_float_words() {
         let ints = [-10_i16, 0, 0, 25, -3, 100, 100, 50];
-        let mut int_drift = OrdinalDrift::<3, 6, Checked, u32, i16>::new().expect("int");
-        let mut fixed_drift =
-            OrdinalDrift::<3, 6, Checked, u32, FixedI16<U8>>::new().expect("fixed");
-        let mut float_drift =
-            OrdinalDrift::<3, 6, Checked, u32, Finite<f32>>::new().expect("float");
+        let mut int_drift = OrdinalDrift::<3, 6, Checked, u32, i16>::new();
+        let mut fixed_drift = OrdinalDrift::<3, 6, Checked, u32, FixedI16<U8>>::new();
+        let mut float_drift = OrdinalDrift::<3, 6, Checked, u32, Finite<f32>>::new();
         for &x in &ints {
             int_drift.update(x).expect("int");
             fixed_drift.update(FixedI16::from_bits(x)).expect("fixed");
@@ -384,7 +381,7 @@ mod tests {
         fn signal(step: usize) -> i16 {
             [3, 1, 4, 1, 5, 9, 2, 6][step % 8]
         }
-        let mut checked = OrdinalDrift::<3, 8, Checked, u8, i16>::new().expect("drift");
+        let mut checked = OrdinalDrift::<3, 8, Checked, u8, i16>::new();
         for step in 0..255 {
             checked.update(signal(step)).expect("below max");
         }
@@ -393,7 +390,7 @@ mod tests {
         assert_eq!(checked, before);
 
         fn drive<O: OverflowPolicy, C: CounterWord>() -> OrdinalDriftSnapshot<C> {
-            let mut drift = OrdinalDrift::<3, 8, O, C, i16>::new().expect("drift");
+            let mut drift = OrdinalDrift::<3, 8, O, C, i16>::new();
             for step in 0..300 {
                 drift.update(signal(step)).expect("update");
             }
@@ -407,7 +404,7 @@ mod tests {
         assert_eq!(wide.quality, Quality::Complete);
         assert_eq!((narrow.short, narrow.long), (wide.short, wide.long));
 
-        let mut past_u32 = OrdinalDrift::<2, 4, Checked, u64, i16>::new().expect("drift");
+        let mut past_u32 = OrdinalDrift::<2, 4, Checked, u64, i16>::new();
         past_u32.samples_seen = u64::from(u32::MAX);
         past_u32.update(1).expect("u64 increments past u32::MAX");
         assert_eq!(past_u32.snapshot().samples_seen, u64::from(u32::MAX) + 1);
@@ -422,21 +419,8 @@ mod tests {
     }
 
     #[test]
-    fn configuration_slot_and_defensive_helpers_handle_boundaries() {
-        assert_eq!(
-            OrdinalDrift::<0, 4, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OrdinalDrift::<1, 4, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OrdinalDrift::<5, 4, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-
-        let mut slot = OrdinalDrift::<2, 3, Checked, u32, i16>::new().expect("valid");
+    fn slot_and_defensive_helpers_handle_boundaries() {
+        let mut slot = OrdinalDrift::<2, 3, Checked, u32, i16>::new();
         let d1 = Slot::prepare(&slot, 4).expect("prepare");
         Slot::commit(&mut slot, d1);
         let d2 = Slot::prepare(&slot, 7).expect("prepare");
@@ -445,28 +429,15 @@ mod tests {
         Slot::reset(&mut slot);
         assert_eq!(Slot::snapshot(&slot).samples_seen, 0);
 
-        let mut corrupted = slot;
-        corrupted.next_write = 3;
-        assert_eq!(
-            Slot::prepare(&corrupted, 1),
-            Err(Error::InvalidConfiguration)
-        );
-
         assert_eq!(subslice(&[1_i32, 2, 3], 2, 1), &[] as &[i32]);
         assert_eq!(subslice(&[1_i32, 2, 3], 0, 5), &[] as &[i32]);
-        let mut buf = [1, 2];
-        write_slot(&mut buf, 5, 9);
-        assert_eq!(buf, [1, 2]);
     }
 
     #[cfg(feature = "nightly")]
     #[test]
     fn c0nst_ordinal_drift_evaluates_at_compile_time() {
         const SNAP: OrdinalDriftSnapshot<u16> = {
-            let mut drift = match OrdinalDrift::<2, 4, Checked, u16, i16>::new() {
-                Ok(drift) => drift,
-                Err(_) => panic!("valid"),
-            };
+            let mut drift = OrdinalDrift::<2, 4, Checked, u16, i16>::new();
             assert!(drift.update(1).is_ok());
             assert!(drift.update(5).is_ok());
             assert!(drift.update(2).is_ok());

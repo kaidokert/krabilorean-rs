@@ -8,6 +8,7 @@ use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
     bins_are_valid, linear_bin_bounds, linear_bucket, lowest_mode,
 };
+use crate::index::IndexBelow;
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
@@ -88,15 +89,15 @@ pub struct LinearHistogram<const BINS: usize, O, C, S, B = HistogramBounds<S>> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HistogramCounter<C> {
+pub(crate) enum HistogramCounter<const BINS: usize, C> {
     Below(C),
-    Bin { index: usize, value: C },
+    Bin { index: IndexBelow<BINS>, value: C },
     Above(C),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct HistogramDelta<C> {
-    counter: HistogramCounter<C>,
+pub(crate) struct HistogramDelta<const BINS: usize, C> {
+    counter: HistogramCounter<BINS, C>,
     samples: C,
     quality: Quality,
 }
@@ -237,7 +238,7 @@ c0nst::c0nst! {
 
         #[inline(always)]
         #[allow(clippy::question_mark)]
-        pub(crate) c0nst fn prepare(&self, sample: S) -> Result<HistogramDelta<C>, Error>
+        pub(crate) c0nst fn prepare(&self, sample: S) -> Result<HistogramDelta<BINS, C>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -265,10 +266,7 @@ c0nst::c0nst! {
                         (HistogramCounter::Above(next.value), next.saturated)
                     }
                     HistogramClass::Bin(index) => {
-                        let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
-                            return Err(Error::InvalidConfiguration);
-                        };
-                        let next = match C::add::<O>(*current, C::ONE) {
+                        let next = match C::add::<O>(*index.slot(&self.counts), C::ONE) {
                             Ok(next) => next,
                             Err(error) => return Err(error),
                         };
@@ -292,14 +290,12 @@ c0nst::c0nst! {
         }
 
         #[inline(always)]
-        pub(crate) const fn commit(&mut self, delta: HistogramDelta<C>) {
+        pub(crate) const fn commit(&mut self, delta: HistogramDelta<BINS, C>) {
             match delta.counter {
                 HistogramCounter::Below(value) => self.below = value,
                 HistogramCounter::Above(value) => self.above = value,
                 HistogramCounter::Bin { index, value } => {
-                    if let Some((_, [count, ..])) = self.counts.split_at_mut_checked(index) {
-                        *count = value;
-                    }
+                    *index.slot_mut(&mut self.counts) = value;
                 }
             }
             self.samples = delta.samples;
@@ -374,7 +370,7 @@ c0nst::c0nst! {
         B: [c0nst] LinearBounds<S>,
     > Slot<S> for LinearHistogram<BINS, O, C, S, B>
     {
-        type Delta = HistogramDelta<C>;
+        type Delta = HistogramDelta<BINS, C>;
         type Snapshot<'a>
             = HistogramSnapshot<'a, BINS, C, S>
         where

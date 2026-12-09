@@ -262,6 +262,13 @@ macro_rules! window_lane {
                 }
 
                 #[inline(always)]
+                fn fits_wide(value: $unsigned) -> bool {
+                    // On AVR, keep >64-bit sums on the checked path to avoid duplicating wide arithmetic.
+                    !(cfg!(target_arch = "avr") && <$wide>::BITS > 64)
+                        && value <= <$wide>::MAX as $unsigned
+                }
+
+                #[inline(always)]
                 fn add_unsigned(left: $unsigned, right: $unsigned) -> Option<$unsigned> {
                     left.checked_add(right)
                 }
@@ -327,7 +334,7 @@ macro_rules! window_lane {
                     centered: &[Self],
                     len: usize,
                     lag: usize,
-                    energy: $unsigned,
+                    energy: crate::sealed::CenteredEnergy<$unsigned>,
                 ) -> Result<i32, crate::Error> {
                     crate::windowed::centered_correlation(centered, len, lag, energy)
                 }
