@@ -763,12 +763,20 @@ mod tests {
         const F: u32,
     >(
         samples: &[S],
+        expected_direction: TransientDirection,
     ) {
         let span = ((1_u64 << S::BITS) - 1) as u32;
         for floor in [0, 3, span / 2, span] {
             for multiplier in [1_u16, 256, 1536, u16::MAX] {
                 let config =
                     TransientConfig::<Directional<D>>::directional(4, multiplier, floor).unwrap();
+                assert_eq!(
+                    config.rule(),
+                    TransientRule::Directional {
+                        direction: expected_direction,
+                        absolute_floor: floor,
+                    }
+                );
                 let mut det =
                     TransientIndicator::<A, F, _, NearestTiesAway, Checked, u32, S>::new(config)
                         .unwrap();
@@ -784,7 +792,7 @@ mod tests {
                         let signed = value - mean;
                         let threshold = rounded_oracle(deviation * i128::from(multiplier), 256)
                             .max(i128::from(floor) * (1_i128 << F));
-                        let eligible = match D::DIRECTION {
+                        let eligible = match expected_direction {
                             TransientDirection::Rising => signed > 0,
                             TransientDirection::Falling => signed < 0,
                             TransientDirection::Either => signed != 0,
@@ -822,9 +830,9 @@ mod tests {
 
     fn oracle_sweep<S: SampleWord, const A: u32, const F: u32>() {
         let samples = stream::<S>();
-        oracle_sweep_direction::<S, Rising, A, F>(&samples);
-        oracle_sweep_direction::<S, Falling, A, F>(&samples);
-        oracle_sweep_direction::<S, Either, A, F>(&samples);
+        oracle_sweep_direction::<S, Rising, A, F>(&samples, TransientDirection::Rising);
+        oracle_sweep_direction::<S, Falling, A, F>(&samples, TransientDirection::Falling);
+        oracle_sweep_direction::<S, Either, A, F>(&samples, TransientDirection::Either);
     }
 
     fn sweep_word<S: SampleWord, const MAX_F: u32>() {

@@ -818,6 +818,7 @@ mod tests {
         let outcome = preset.complete_histogram_epoch().unwrap();
         assert_eq!(outcome.next_epoch, 1);
         assert_eq!(preset.histogram().epoch(), 1);
+        assert_eq!(preset.transient().config(), transient);
         assert_eq!(
             preset.snapshot().higher_moments.unwrap().samples.get(),
             stream.len() as u32

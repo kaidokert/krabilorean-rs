@@ -1138,7 +1138,7 @@ mod tests {
         }
         let offset = (sample - lower) as u128;
         let span = (upper - lower + 1) as u128;
-        HistogramClass::Bin(IndexBelow::clamped((offset * BINS as u128 / span) as usize))
+        HistogramClass::Bin(IndexBelow::raw((offset * BINS as u128 / span) as usize))
     }
 
     fn agrees_with_oracle<const BINS: usize, S: HistogramWord>(lower: S, upper: S) {
@@ -1210,14 +1210,13 @@ mod tests {
         for offset in [0, 1, last.saturating_sub(1), last] {
             let sample = S::try_from_i64(lo + offset as i64).expect("in range");
             let expected = bin_oracle::<BINS>(lo, hi, sample.to_i64());
+            let expected_bin = wide_bin(last, BINS as u64, offset);
+            assert_eq!(expected, HistogramClass::Bin(IndexBelow::raw(expected_bin)));
+            let actual = classify::<BINS, S>(bounds, sample);
+            assert_eq!(actual, expected, "bins {BINS} last {last} offset {offset}");
             assert_eq!(
-                expected,
-                HistogramClass::Bin(IndexBelow::clamped(wide_bin(last, BINS as u64, offset)))
-            );
-            assert_eq!(
-                classify::<BINS, S>(bounds, sample),
-                expected,
-                "bins {BINS} last {last} offset {offset}"
+                IndexBelow::<BINS>::clamped(expected_bin).get(),
+                expected_bin
             );
         }
     }
@@ -1270,11 +1269,11 @@ mod tests {
         let bounds = HistogramBounds::<i16>::new(-8, 7).expect("valid test bounds");
         assert_eq!(
             classify::<4, _>(bounds, -8),
-            HistogramClass::Bin(IndexBelow::ZERO)
+            HistogramClass::Bin(IndexBelow::raw(0))
         );
         assert_eq!(
             classify::<4, _>(bounds, 7),
-            HistogramClass::Bin(IndexBelow::clamped(3))
+            HistogramClass::Bin(IndexBelow::raw(3))
         );
         assert_eq!(classify::<4, _>(bounds, -9), HistogramClass::Below);
         assert_eq!(classify::<4, _>(bounds, 8), HistogramClass::Above);
@@ -1286,7 +1285,7 @@ mod tests {
         assert_eq!(bounds.span(), NonZeroU64::MIN);
         assert_eq!(
             classify::<4, _>(bounds, 5),
-            HistogramClass::Bin(IndexBelow::ZERO)
+            HistogramClass::Bin(IndexBelow::raw(0))
         );
         assert_eq!(classify::<4, _>(bounds, 4), HistogramClass::Below);
         assert_eq!(classify::<4, _>(bounds, 6), HistogramClass::Above);
@@ -1321,7 +1320,7 @@ mod tests {
         const BIN: HistogramClass<4> = classify::<4, i16>(BOUNDS, 0);
         const BIN_BOUNDS: Option<HistogramBounds<i16>> = linear_bin_bounds::<i16>(BOUNDS, 4, 2);
         assert_eq!((SPAN.get(), SAME), (16, true));
-        assert_eq!(BIN, HistogramClass::Bin(IndexBelow::clamped(2)));
+        assert_eq!(BIN, HistogramClass::Bin(IndexBelow::raw(2)));
         assert_eq!(BIN_BOUNDS, HistogramBounds::new(0, 3).ok());
     }
 }
@@ -1352,7 +1351,7 @@ pub(crate) mod const_bounds_tests {
         } else {
             let offset = (value - lower) as u128;
             let span = (upper - lower) as u128 + 1;
-            HistogramClass::Bin(IndexBelow::clamped((offset * BINS as u128 / span) as usize))
+            HistogramClass::Bin(IndexBelow::raw((offset * BINS as u128 / span) as usize))
         }
     }
 

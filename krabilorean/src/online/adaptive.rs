@@ -474,6 +474,11 @@ impl<S, V, K, L, D, T, H, Q, C> AdaptiveProcessor<S, V, K, L, D, T, H, Q, C> {
         }
     }
 
+    /// Borrows the transient detector slot.
+    pub const fn transient(&self) -> &T {
+        &self.transient
+    }
+
     /// Borrows the histogram or distribution slot.
     pub const fn histogram(&self) -> &H {
         &self.histogram
@@ -1023,6 +1028,7 @@ mod tests {
                 variance, higher, lags, drift, transient, histogram, p2, centroids,
             )
         );
+        assert_eq!(composed.transient().config(), transient_cfg);
 
         for step in 0..24_i64 {
             let raw = min + ((max - min) * ((step * 7) % 23)) / 22;

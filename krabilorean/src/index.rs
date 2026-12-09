@@ -21,6 +21,12 @@ impl<const N: usize> IndexBelow<N> {
         if index < last { index } else { last }
     }
 
+    /// Unclamped index for test assertions.
+    #[cfg(test)]
+    pub(crate) const fn raw(index: usize) -> Self {
+        Self(index)
+    }
+
     /// Zero-based index below `N`.
     #[inline(always)]
     pub(crate) const fn get(self) -> usize {
