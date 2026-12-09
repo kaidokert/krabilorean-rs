@@ -110,22 +110,40 @@ const fn validate_ew_variance(
     }
 }
 
-impl<const A: u32, const F: u32, R, O, C: CounterWord, S: SampleWord> EwVariance<A, F, R, O, C, S> {
-    const ALPHA: BitIndex<i64> = accepted_shift_i64(validate_ew_variance(A, F, S::BITS), A);
-    const WIDE_ALPHA: BitIndex<i128> = accepted_shift_i128(validate_ew_variance(A, F, S::BITS), A);
+impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S: SampleWord>
+    Default for EwVariance<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
-    /// Creates empty state if `A <=` [`EW_VARIANCE_MAX_ALPHA_SHIFT`] and `F <=` [`ew_variance_max_fractional_bits`]`(S::BITS)`.
-    #[inline]
-    pub const fn new() -> Result<Self, Error> {
-        match validate_ew_variance(A, F, S::BITS) {
-            Ok(()) => Ok(Self {
-                samples: C::ZERO,
-                mean_q: 0,
-                variance_q: 0,
-                quality: Quality::Approximate,
-                policies: PhantomData,
-            }),
-            Err(error) => Err(error),
+impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S: SampleWord>
+    EwVariance<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, C, S>
+{
+    const ALPHA: BitIndex<i64> = accepted_shift_i64(
+        validate_ew_variance(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS),
+        ALPHA_SHIFT,
+    );
+    const WIDE_ALPHA: BitIndex<i128> = accepted_shift_i128(
+        validate_ew_variance(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS),
+        ALPHA_SHIFT,
+    );
+
+    /// Creates empty weighted state (`ALPHA_SHIFT <=` [`EW_VARIANCE_MAX_ALPHA_SHIFT`], `FRACTIONAL_BITS <=` [`ew_variance_max_fractional_bits`]`(S::BITS)`, checked at compile time).
+    pub const fn new() -> Self {
+        const {
+            assert!(
+                validate_ew_variance(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS).is_ok(),
+                "EwVariance: ALPHA_SHIFT or FRACTIONAL_BITS is too large for the sample word"
+            )
+        };
+        Self {
+            samples: C::ZERO,
+            mean_q: 0,
+            variance_q: 0,
+            quality: Quality::Approximate,
+            policies: PhantomData,
         }
     }
 
@@ -281,8 +299,8 @@ mod tests {
         assert!(ew_variance_fits(32, 31));
         assert!(!ew_variance_fits(u32::MAX, 1));
         assert_eq!(ew_variance_max_fractional_bits(40), 23);
-        let mut variance =
-            EwVariance::<2, 8, NearestTiesAway, Checked, u32, i16>::new().expect("valid");
+        let mut variance = EwVariance::<2, 8, NearestTiesAway, Checked, u32, i16>::new();
+        assert_eq!(variance, EwVariance::default());
         assert_eq!(variance.snapshot(), None);
         for _ in 0..8 {
             variance.update(42).expect("representable");
@@ -404,14 +422,16 @@ mod tests {
 
     fn formats_follow_the_validator<S: SampleWord>() {
         assert_eq!(ew_variance_max_fractional_bits(S::BITS), 31);
-        assert!(EwVariance::<0, 31, NearestTiesAway, Checked, u32, S>::new().is_ok());
-        assert!(EwVariance::<62, 0, NearestTiesAway, Checked, u32, S>::new().is_ok());
+        assert_eq!(super::validate_ew_variance(0, 31, S::BITS), Ok(()));
+        assert_eq!(super::validate_ew_variance(62, 0, S::BITS), Ok(()));
+        let _ = EwVariance::<0, 31, NearestTiesAway, Checked, u32, S>::new();
+        let _ = EwVariance::<62, 0, NearestTiesAway, Checked, u32, S>::new();
         assert_eq!(
-            EwVariance::<4, 32, NearestTiesAway, Checked, u32, S>::new(),
+            super::validate_ew_variance(4, 32, S::BITS),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            EwVariance::<63, 4, NearestTiesAway, Checked, u32, S>::new(),
+            super::validate_ew_variance(63, 4, S::BITS),
             Err(Error::InvalidConfiguration)
         );
     }
@@ -427,8 +447,7 @@ mod tests {
     }
 
     fn full_swing<const A: u32>() {
-        let mut variance =
-            EwVariance::<A, 31, NearestTiesAway, Checked, u32, i32>::new().expect("valid");
+        let mut variance = EwVariance::<A, 31, NearestTiesAway, Checked, u32, i32>::new();
         for index in 0..64 {
             let sample = if index % 2 == 0 { i32::MIN } else { i32::MAX };
             variance.update(sample).expect("proven not to overflow");
@@ -448,10 +467,7 @@ mod tests {
     #[test]
     fn c0nst_ew_variance_is_const_evaluable_on_nightly() {
         const SNAPSHOT: super::EwVarianceSnapshot<u16> = {
-            let mut variance = match EwVariance::<1, 4, NearestTiesAway, Checked, u16, i16>::new() {
-                Ok(v) => v,
-                Err(_) => unreachable!(),
-            };
+            let mut variance = EwVariance::<1, 4, NearestTiesAway, Checked, u16, i16>::new();
             assert!(variance.update(10).is_ok());
             assert!(variance.update(20).is_ok());
             match variance.snapshot() {

@@ -88,6 +88,14 @@ const fn validate_ew_mean(alpha_shift: u32, fractional_bits: u32, bits: u32) -> 
 }
 
 impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S: SampleWord>
+    Default for EwMean<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S: SampleWord>
     EwMean<ALPHA_SHIFT, FRACTIONAL_BITS, R, O, C, S>
 {
     const ALPHA: BitIndex<i64> = accepted_shift_i64(
@@ -95,17 +103,19 @@ impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S
         ALPHA_SHIFT,
     );
 
-    /// Creates an empty EWMA if `ALPHA_SHIFT <=` [`EW_MEAN_MAX_ALPHA_SHIFT`] and `FRACTIONAL_BITS <=` [`ew_mean_max_fractional_bits`]`(S::BITS)`.
-    #[inline]
-    pub const fn new() -> Result<Self, Error> {
-        match validate_ew_mean(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS) {
-            Ok(()) => Ok(Self {
-                samples: C::ZERO,
-                mean_q: 0,
-                quality: Quality::Approximate,
-                policies: PhantomData,
-            }),
-            Err(error) => Err(error),
+    /// Creates an empty EWMA (`ALPHA_SHIFT <=` [`EW_MEAN_MAX_ALPHA_SHIFT`], `FRACTIONAL_BITS <=` [`ew_mean_max_fractional_bits`]`(S::BITS)`, checked at compile time).
+    pub const fn new() -> Self {
+        const {
+            assert!(
+                validate_ew_mean(ALPHA_SHIFT, FRACTIONAL_BITS, S::BITS).is_ok(),
+                "EwMean: ALPHA_SHIFT or FRACTIONAL_BITS is too large for the sample word"
+            )
+        };
+        Self {
+            samples: C::ZERO,
+            mean_q: 0,
+            quality: Quality::Approximate,
+            policies: PhantomData,
         }
     }
 
@@ -246,7 +256,7 @@ mod tests {
     use core::mem::size_of;
     use core::num::NonZeroU32;
 
-    use super::{EwMean, ew_mean_max_fractional_bits};
+    use super::{EwMean, ew_mean_max_fractional_bits, validate_ew_mean};
     use crate::arithmetic::NearestTiesAway;
     use crate::policy::{Checked, CounterWord, Saturating};
     use crate::sample::SampleWord;
@@ -254,8 +264,8 @@ mod tests {
 
     #[test]
     fn q_zero_ties_round_away_from_zero() {
-        let mut positive =
-            EwMean::<1, 0, NearestTiesAway, Checked, u32, i16>::new().expect("valid format");
+        let mut positive = EwMean::<1, 0, NearestTiesAway, Checked, u32, i16>::new();
+        assert_eq!(positive, EwMean::default());
         assert_eq!(positive.snapshot(), None);
         positive.update(0).expect("representable");
         positive.update(1).expect("representable");
@@ -266,8 +276,7 @@ mod tests {
         assert_eq!(snap.alpha_shift, 1);
         assert_eq!(snap.quality, Quality::Approximate);
 
-        let mut negative =
-            EwMean::<1, 0, NearestTiesAway, Saturating, u32, i16>::new().expect("valid format");
+        let mut negative = EwMean::<1, 0, NearestTiesAway, Saturating, u32, i16>::new();
         negative.update(0).expect("representable");
         negative.update(-1).expect("representable");
         assert_eq!(negative.snapshot().expect("defined").mean_q, -1);
@@ -277,14 +286,16 @@ mod tests {
 
     fn formats_follow_the_validator<S: SampleWord>() {
         assert_eq!(ew_mean_max_fractional_bits(S::BITS), 31);
-        assert!(EwMean::<0, 31, NearestTiesAway, Checked, u32, S>::new().is_ok());
-        assert!(EwMean::<62, 0, NearestTiesAway, Checked, u32, S>::new().is_ok());
+        assert_eq!(validate_ew_mean(0, 31, S::BITS), Ok(()));
+        assert_eq!(validate_ew_mean(62, 0, S::BITS), Ok(()));
+        let _ = EwMean::<0, 31, NearestTiesAway, Checked, u32, S>::new();
+        let _ = EwMean::<62, 0, NearestTiesAway, Checked, u32, S>::new();
         assert_eq!(
-            EwMean::<4, 32, NearestTiesAway, Checked, u32, S>::new(),
+            validate_ew_mean(4, 32, S::BITS),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            EwMean::<63, 4, NearestTiesAway, Checked, u32, S>::new(),
+            validate_ew_mean(63, 4, S::BITS),
             Err(Error::InvalidConfiguration)
         );
     }
@@ -355,8 +366,7 @@ mod tests {
     #[test]
     fn i32_full_swing_at_q31_never_overflows() {
         for index in 0..64 {
-            let mut mean =
-                EwMean::<1, 31, NearestTiesAway, Checked, u32, i32>::new().expect("valid format");
+            let mut mean = EwMean::<1, 31, NearestTiesAway, Checked, u32, i32>::new();
             let first = if index % 2 == 0 { i32::MIN } else { i32::MAX };
             let second = if index % 2 == 0 { i32::MAX } else { i32::MIN };
             mean.update(first).expect("proven");
@@ -371,10 +381,7 @@ mod tests {
     #[test]
     fn c0nst_ew_mean_is_const_evaluable_on_nightly() {
         const SNAPSHOT: super::EwMeanSnapshot<u16> = {
-            let mut mean = match EwMean::<1, 4, NearestTiesAway, Checked, u16, i16>::new() {
-                Ok(m) => m,
-                Err(_) => unreachable!(),
-            };
+            let mut mean = EwMean::<1, 4, NearestTiesAway, Checked, u16, i16>::new();
             assert!(mean.update(10).is_ok());
             assert!(mean.update(20).is_ok());
             match mean.snapshot() {

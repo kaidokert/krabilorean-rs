@@ -3,6 +3,8 @@
 use core::marker::PhantomData;
 use core::num::NonZeroU64;
 
+use crate::index::IndexBelow;
+
 use crate::Error;
 use crate::distribution::{Bucket, ValueBounds};
 use crate::policy::CounterWord;
@@ -171,9 +173,9 @@ c0nst::c0nst! {
 
 /// Classification of one sample relative to histogram bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HistogramClass {
+pub(crate) enum HistogramClass<const BINS: usize> {
     Below,
-    Bin(usize),
+    Bin(IndexBelow<BINS>),
     Above,
 }
 
@@ -227,7 +229,7 @@ c0nst::c0nst! {
     pub(crate) c0nst fn classify<const BINS: usize, S: [c0nst] HistogramWord>(
         bounds: HistogramBounds<S>,
         sample: S,
-    ) -> HistogramClass {
+    ) -> HistogramClass<BINS> {
         if !sample.at_or_above(bounds.lower) {
             return HistogramClass::Below;
         }
@@ -258,7 +260,7 @@ c0nst::c0nst! {
                 }
             }
         };
-        HistogramClass::Bin(index)
+        HistogramClass::Bin(IndexBelow::clamped(index))
     }
 
     /// Inclusive sample bounds of bin `bin` (`ceil(bin * span / bins) ..= ceil((bin + 1) * span / bins) - 1`
@@ -309,13 +311,9 @@ c0nst::c0nst! {
             return None;
         }
         if index == 0 {
-            if !bounds.lower.above(S::MIN) {
+            // `bounds.lower - 1` fits `S` iff `bounds.lower > S::MIN`, which is when a below bucket exists.
+            let Some(upper) = S::try_from_i64(bounds.lower.to_i64() - 1) else {
                 return None;
-            }
-            // `bounds.lower > S::MIN`, so `bounds.lower - 1` lies within `S::MIN..=S::MAX`.
-            let upper = match S::try_from_i64(bounds.lower.to_i64() - 1) {
-                Some(value) => value,
-                None => S::MIN,
             };
             return Some(Bucket {
                 values: ValueBounds::from_ordered(S::MIN, upper),
@@ -324,13 +322,9 @@ c0nst::c0nst! {
         }
         let bin = index - 1;
         if bin == bins {
-            if !S::MAX.above(bounds.upper) {
+            // `bounds.upper + 1` fits `S` iff `bounds.upper < S::MAX`, which is when an above bucket exists.
+            let Some(lower) = S::try_from_i64(bounds.upper.to_i64() + 1) else {
                 return None;
-            }
-            // `bounds.upper < S::MAX`, so `bounds.upper + 1` lies within `S::MIN..=S::MAX`.
-            let lower = match S::try_from_i64(bounds.upper.to_i64() + 1) {
-                Some(value) => value,
-                None => S::MAX,
             };
             return Some(Bucket {
                 values: ValueBounds::from_ordered(lower, S::MAX),
@@ -365,7 +359,7 @@ c0nst::c0nst! {
         const BINS: usize = 0;
 
         #[inline(always)]
-        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass<BINS> {
             classify::<BINS, S>(*self, sample)
         }
 
@@ -398,7 +392,7 @@ c0nst::c0nst! {
         const BINS: usize = 0;
 
         #[inline(always)]
-        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass<BINS> {
             let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             classify_raw::<LOWER, UPPER, BINS, S>(sample)
         }
@@ -436,7 +430,7 @@ c0nst::c0nst! {
         const BINS: usize = 0;
 
         #[inline(always)]
-        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass<BINS> {
             let () = <Self as crate::sealed::LinearBounds<S>>::VALID;
             classify_raw::<LOWER_BITS, UPPER_BITS, BINS, S>(sample)
         }
@@ -512,7 +506,7 @@ c0nst::c0nst! {
         S: [c0nst] HistogramWord,
     >(
         sample: S,
-    ) -> HistogramClass {
+    ) -> HistogramClass<BINS> {
         let value = sample.to_i64();
         if value < LOWER {
             return HistogramClass::Below;
@@ -523,7 +517,7 @@ c0nst::c0nst! {
         let offset = (value - LOWER) as u64;
         #[cfg(krabilorean_narrow_multiply)]
         if let Some(bin) = classify_raw_reciprocal::<LOWER, UPPER, BINS, S>(offset) {
-            return HistogramClass::Bin(bin);
+            return HistogramClass::Bin(IndexBelow::clamped(bin));
         }
         let index = if const { (UPPER - LOWER) as u64 <= narrow_bin_last(BINS as u64) } {
             // Unreached when `span > u32::MAX`, but `const {}` evaluates in every instantiation.
@@ -535,7 +529,7 @@ c0nst::c0nst! {
         } else {
             ((offset * BINS as u64) / const { (UPPER - LOWER) as u64 + 1 }) as u32
         };
-        HistogramClass::Bin(index as usize)
+        HistogramClass::Bin(IndexBelow::clamped(index as usize))
     }
 }
 
@@ -816,7 +810,7 @@ c0nst::c0nst! {
         const BINS: usize = PRECOMPUTED;
 
         #[inline(always)]
-        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass {
+        fn classify<const BINS: usize>(&self, sample: S) -> HistogramClass<BINS> {
             if !sample.at_or_above(self.bounds.lower) {
                 return HistogramClass::Below;
             }
@@ -824,10 +818,12 @@ c0nst::c0nst! {
                 return HistogramClass::Above;
             }
             let offset = sample.offset_from(self.bounds.lower, crate::sealed::Internal::new());
-            HistogramClass::Bin(<S as crate::sealed::ReciprocalWord>::reciprocal_bin(
-                offset,
-                self.reciprocal,
-                crate::sealed::Internal::new(),
+            HistogramClass::Bin(IndexBelow::clamped(
+                <S as crate::sealed::ReciprocalWord>::reciprocal_bin(
+                    offset,
+                    self.reciprocal,
+                    crate::sealed::Internal::new(),
+                ),
             ))
         }
 
@@ -860,6 +856,7 @@ mod tests {
     };
     use crate::Error;
     use crate::distribution::ValueBounds;
+    use crate::index::IndexBelow;
     use crate::sample::HistogramWord;
 
     #[test]
@@ -1132,7 +1129,7 @@ mod tests {
     }
 
     /// Independent oracle: `floor((sample - lower) * bins / (upper - lower + 1))` in `u128`.
-    fn bin_oracle(lower: i64, upper: i64, bins: u128, sample: i64) -> HistogramClass {
+    fn bin_oracle<const BINS: usize>(lower: i64, upper: i64, sample: i64) -> HistogramClass<BINS> {
         if sample < lower {
             return HistogramClass::Below;
         }
@@ -1141,7 +1138,7 @@ mod tests {
         }
         let offset = (sample - lower) as u128;
         let span = (upper - lower + 1) as u128;
-        HistogramClass::Bin((offset * bins / span) as usize)
+        HistogramClass::Bin(IndexBelow::raw((offset * BINS as u128 / span) as usize))
     }
 
     fn agrees_with_oracle<const BINS: usize, S: HistogramWord>(lower: S, upper: S) {
@@ -1165,7 +1162,7 @@ mod tests {
         for sample in samples {
             assert_eq!(
                 classify::<BINS, S>(bounds, sample),
-                bin_oracle(lo, hi, BINS as u128, sample.to_i64()),
+                bin_oracle::<BINS>(lo, hi, sample.to_i64()),
                 "bins {BINS} bounds {lo}..={hi} sample {}",
                 sample.to_i64()
             );
@@ -1212,15 +1209,14 @@ mod tests {
         let bounds = HistogramBounds::new(lower, upper).expect("valid bounds");
         for offset in [0, 1, last.saturating_sub(1), last] {
             let sample = S::try_from_i64(lo + offset as i64).expect("in range");
-            let expected = bin_oracle(lo, hi, BINS as u128, sample.to_i64());
+            let expected = bin_oracle::<BINS>(lo, hi, sample.to_i64());
+            let expected_bin = wide_bin(last, BINS as u64, offset);
+            assert_eq!(expected, HistogramClass::Bin(IndexBelow::raw(expected_bin)));
+            let actual = classify::<BINS, S>(bounds, sample);
+            assert_eq!(actual, expected, "bins {BINS} last {last} offset {offset}");
             assert_eq!(
-                expected,
-                HistogramClass::Bin(wide_bin(last, BINS as u64, offset))
-            );
-            assert_eq!(
-                classify::<BINS, S>(bounds, sample),
-                expected,
-                "bins {BINS} last {last} offset {offset}"
+                IndexBelow::<BINS>::clamped(expected_bin).get(),
+                expected_bin
             );
         }
     }
@@ -1271,8 +1267,14 @@ mod tests {
     #[test]
     fn inclusive_extrema_map_to_edge_bins() {
         let bounds = HistogramBounds::<i16>::new(-8, 7).expect("valid test bounds");
-        assert_eq!(classify::<4, _>(bounds, -8), HistogramClass::Bin(0));
-        assert_eq!(classify::<4, _>(bounds, 7), HistogramClass::Bin(3));
+        assert_eq!(
+            classify::<4, _>(bounds, -8),
+            HistogramClass::Bin(IndexBelow::raw(0))
+        );
+        assert_eq!(
+            classify::<4, _>(bounds, 7),
+            HistogramClass::Bin(IndexBelow::raw(3))
+        );
         assert_eq!(classify::<4, _>(bounds, -9), HistogramClass::Below);
         assert_eq!(classify::<4, _>(bounds, 8), HistogramClass::Above);
     }
@@ -1281,7 +1283,10 @@ mod tests {
     fn a_single_value_range_is_valid() {
         let bounds = HistogramBounds::<i16>::new(5, 5).expect("one included value is non-empty");
         assert_eq!(bounds.span(), NonZeroU64::MIN);
-        assert_eq!(classify::<4, _>(bounds, 5), HistogramClass::Bin(0));
+        assert_eq!(
+            classify::<4, _>(bounds, 5),
+            HistogramClass::Bin(IndexBelow::raw(0))
+        );
         assert_eq!(classify::<4, _>(bounds, 4), HistogramClass::Below);
         assert_eq!(classify::<4, _>(bounds, 6), HistogramClass::Above);
     }
@@ -1297,7 +1302,7 @@ mod tests {
                 HistogramClass::Bin(index) => {
                     assert!(value >= bounds.lower());
                     assert!(value <= bounds.upper());
-                    assert!(index < 17);
+                    assert!(index.get() < 17);
                 }
             }
         }
@@ -1312,10 +1317,10 @@ mod tests {
         };
         const SPAN: NonZeroU64 = BOUNDS.span();
         const SAME: bool = BOUNDS.eq_bounds(BOUNDS);
-        const BIN: HistogramClass = classify::<4, i16>(BOUNDS, 0);
+        const BIN: HistogramClass<4> = classify::<4, i16>(BOUNDS, 0);
         const BIN_BOUNDS: Option<HistogramBounds<i16>> = linear_bin_bounds::<i16>(BOUNDS, 4, 2);
         assert_eq!((SPAN.get(), SAME), (16, true));
-        assert_eq!(BIN, HistogramClass::Bin(2));
+        assert_eq!(BIN, HistogramClass::Bin(IndexBelow::raw(2)));
         assert_eq!(BIN_BOUNDS, HistogramBounds::new(0, 3).ok());
     }
 }
@@ -1331,9 +1336,14 @@ pub(crate) mod const_bounds_tests {
         ConstBounds, ConstFixedBounds, HistogramBounds, HistogramClass, LinearBounds, classify,
         linear_bin_bounds, narrow_bin_last, raw_bounds_fit,
     };
+    use crate::index::IndexBelow;
     use crate::sample::HistogramWord;
 
-    pub(crate) fn oracle(lower: i64, upper: i64, bins: usize, value: i64) -> HistogramClass {
+    pub(crate) fn oracle<const BINS: usize>(
+        lower: i64,
+        upper: i64,
+        value: i64,
+    ) -> HistogramClass<BINS> {
         if value < lower {
             HistogramClass::Below
         } else if value > upper {
@@ -1341,7 +1351,7 @@ pub(crate) mod const_bounds_tests {
         } else {
             let offset = (value - lower) as u128;
             let span = (upper - lower) as u128 + 1;
-            HistogramClass::Bin((offset * bins as u128 / span) as usize)
+            HistogramClass::Bin(IndexBelow::raw((offset * BINS as u128 / span) as usize))
         }
     }
 
@@ -1393,7 +1403,7 @@ pub(crate) mod const_bounds_tests {
                 classify::<BINS, S>(runtime, sample),
                 "{LOWER}..={UPPER}, {BINS} bins"
             );
-            assert_eq!(constant, oracle(LOWER, UPPER, BINS, sample.to_i64()));
+            assert_eq!(constant, oracle::<BINS>(LOWER, UPPER, sample.to_i64()));
         }
     }
 
@@ -1595,7 +1605,7 @@ mod precomputed_bounds_tests {
     fn classify_precomputed<const BINS: usize, S: HistogramWord>(
         precomputed: &PrecomputedBounds<BINS, S>,
         sample: S,
-    ) -> HistogramClass {
+    ) -> HistogramClass<BINS> {
         crate::sealed::LinearBounds::classify::<BINS>(precomputed, sample)
     }
 
@@ -1612,7 +1622,7 @@ mod precomputed_bounds_tests {
                 classify::<BINS, S>(runtime, sample),
                 "{lower}..={upper}, {BINS} bins"
             );
-            assert_eq!(bin, oracle(lower, upper, BINS, sample.to_i64()));
+            assert_eq!(bin, oracle::<BINS>(lower, upper, sample.to_i64()));
         }
     }
 
@@ -1660,7 +1670,7 @@ mod precomputed_bounds_tests {
                         let sample = S::try_from_i64(value).expect("in the word");
                         assert_eq!(
                             classify_precomputed(&precomputed, sample),
-                            oracle(lower, upper, BINS, value),
+                            oracle::<BINS>(lower, upper, value),
                             "{lower}..={upper}, {BINS} bins, {value}"
                         );
                     }

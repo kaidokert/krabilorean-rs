@@ -14,6 +14,7 @@ use crate::arithmetic::{SignedRatio, UnsignedRatio, widen_count};
 use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, PrecomputedBounds, classify,
 };
+use crate::index::IndexBelow;
 use crate::sample::{SampleWord, WindowWord};
 use crate::sealed::WindowLane;
 use crate::view::SampleView;
@@ -235,20 +236,17 @@ const fn lowest_mode_u8(counts: &[u16]) -> HistogramMode<u16, u8> {
 }
 
 #[inline(always)]
-const fn increment_slot(counts: &mut [u16], index: usize) -> Result<(), Error> {
-    // `split_at_mut_checked` tests `<=`; guarding `<` folds it and `[count, ..]` into one check.
-    if index < counts.len()
-        && let Some((_, [count, ..])) = counts.split_at_mut_checked(index)
-    {
-        match count.checked_add(1) {
-            Some(next) => {
-                *count = next;
-                Ok(())
-            }
-            None => Err(Error::Overflow),
+const fn increment_slot<const BINS: usize>(
+    counts: &mut [u16; BINS],
+    index: IndexBelow<BINS>,
+) -> Result<(), Error> {
+    let count = index.slot_mut(counts);
+    match count.checked_add(1) {
+        Some(next) => {
+            *count = next;
+            Ok(())
         }
-    } else {
-        Err(Error::InvalidConfiguration)
+        None => Err(Error::Overflow),
     }
 }
 
@@ -549,7 +547,7 @@ c0nst::c0nst! {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
-            match increment_slot(five, bin / 2) {
+            match increment_slot(five, IndexBelow::clamped(bin.get() / 2)) {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
@@ -1350,12 +1348,11 @@ mod tests {
             Err(Error::ViewContractViolation)
         );
 
-        // Direct `increment_slot` and `increment_bin` / `count_by_reciprocal` overflow & index guards.
+        // Direct `increment_slot` and `count_by_reciprocal` overflow guards.
         let mut tiny = [u16::MAX];
-        assert_eq!(increment_slot(&mut tiny, 0), Err(Error::Overflow));
         assert_eq!(
-            increment_slot(&mut tiny, 1),
-            Err(Error::InvalidConfiguration)
+            increment_slot(&mut tiny, IndexBelow::ZERO),
+            Err(Error::Overflow)
         );
         let mut five_max = [u16::MAX; 5];
         let mut ten_zero = [0_u16; 10];

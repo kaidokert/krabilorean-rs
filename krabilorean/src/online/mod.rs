@@ -55,8 +55,10 @@ pub use successive_difference::{
 };
 pub use threshold::{ConstFixedThreshold, ConstThreshold, ThresholdSource};
 pub use transient::{
-    Q16TransientIndicator, TRANSIENT_MAX_ALPHA_SHIFT, TransientConfig, TransientDirection,
-    TransientIndicator, TransientRule, TransientSnapshot, transient_max_fractional_bits,
+    Directional, Either, Falling, PositiveDeviation, Q16TransientIndicator, Rising,
+    TRANSIENT_MAX_ALPHA_SHIFT, TransientConfig, TransientDirection, TransientDirectionPolicy,
+    TransientIndicator, TransientRule, TransientRulePolicy, TransientSnapshot,
+    transient_max_fractional_bits,
 };
 
 use core::marker::PhantomData;
@@ -307,22 +309,19 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
     #[allow(clippy::type_complexity)]
     pub const fn ew_mean<const ALPHA_SHIFT: u32, O: OverflowPolicy, Count: CounterWord>(
         self,
-    ) -> Result<WithQ16EwMean<ALPHA_SHIFT, S, E, M, D, H, C, U, O, Count>, Error>
+    ) -> WithQ16EwMean<ALPHA_SHIFT, S, E, M, D, H, C, U, O, Count>
     where
         S: SampleWord,
     {
-        match EwMean::new() {
-            Ok(ew_mean) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram: self.histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: EwMean::new(),
+            moments: self.moments,
+            difference: self.difference,
+            histogram: self.histogram,
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 
@@ -336,22 +335,19 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
         Count: CounterWord,
     >(
         self,
-    ) -> Result<WithEwMean<ALPHA_SHIFT, FRACTIONAL_BITS, S, E, M, D, H, C, U, R, O, Count>, Error>
+    ) -> WithEwMean<ALPHA_SHIFT, FRACTIONAL_BITS, S, E, M, D, H, C, U, R, O, Count>
     where
         S: SampleWord,
     {
-        match EwMean::new() {
-            Ok(ew_mean) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram: self.histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: EwMean::new(),
+            moments: self.moments,
+            difference: self.difference,
+            histogram: self.histogram,
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 
@@ -359,22 +355,20 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
     #[allow(clippy::type_complexity)]
     pub const fn ew_variance<const ALPHA_SHIFT: u32, O: OverflowPolicy, Count: CounterWord>(
         self,
-    ) -> Result<WithQ16EwVariance<ALPHA_SHIFT, S, E, M, D, H, C, U, O, Count>, Error>
+    ) -> WithQ16EwVariance<ALPHA_SHIFT, S, E, M, D, H, C, U, O, Count>
     where
         S: SampleWord,
     {
-        match EwVariance::new() {
-            Ok(ew_mean) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram: self.histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+        let ew_mean = EwVariance::new();
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: self.histogram,
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 
@@ -388,22 +382,20 @@ impl<S: SampleValue, E: Copy, M: Copy, D: Copy, H: Copy, C: Copy, U: Copy>
         Count: CounterWord,
     >(
         self,
-    ) -> Result<WithEwVariance<ALPHA_SHIFT, FRACTIONAL_BITS, S, E, M, D, H, C, U, R, O, Count>, Error>
+    ) -> WithEwVariance<ALPHA_SHIFT, FRACTIONAL_BITS, S, E, M, D, H, C, U, R, O, Count>
     where
         S: SampleWord,
     {
-        match EwVariance::new() {
-            Ok(ew_mean) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram: self.histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+        let ew_mean = EwVariance::new();
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: self.histogram,
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 }
@@ -516,22 +508,20 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
     #[allow(clippy::type_complexity)]
     pub const fn power_of_two_histogram<const N: usize, O: OverflowPolicy, Count: CounterWord>(
         self,
-    ) -> Result<OnlineBuilder<S, E, W, M, D, PowerOfTwoHistogram<N, O, Count, S>, C, R>, Error>
+    ) -> OnlineBuilder<S, E, W, M, D, PowerOfTwoHistogram<N, O, Count, S>, C, R>
     where
         S: HistogramWord,
     {
-        match PowerOfTwoHistogram::new() {
-            Ok(histogram) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean: self.ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+        let histogram = PowerOfTwoHistogram::new();
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: self.ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram,
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 
@@ -539,22 +529,16 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
     #[allow(clippy::type_complexity)]
     pub const fn exact_categorical<const CAPACITY: usize, O: OverflowPolicy, Count: CounterWord>(
         self,
-    ) -> Result<
-        OnlineBuilder<S, E, W, M, D, ExactCategoricalTable<CAPACITY, O, Count, S>, C, R>,
-        Error,
-    > {
-        match ExactCategoricalTable::new() {
-            Ok(histogram) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean: self.ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+    ) -> OnlineBuilder<S, E, W, M, D, ExactCategoricalTable<CAPACITY, O, Count, S>, C, R> {
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: self.ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: ExactCategoricalTable::new(),
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 
@@ -562,20 +546,16 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
     #[allow(clippy::type_complexity)]
     pub const fn heavy_hitters<const CAPACITY: usize, O: OverflowPolicy, Count: CounterWord>(
         self,
-    ) -> Result<OnlineBuilder<S, E, W, M, D, HeavyHitters<CAPACITY, O, Count, S>, C, R>, Error>
-    {
-        match HeavyHitters::new() {
-            Ok(histogram) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean: self.ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+    ) -> OnlineBuilder<S, E, W, M, D, HeavyHitters<CAPACITY, O, Count, S>, C, R> {
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: self.ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: HeavyHitters::new(),
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 }
@@ -1030,37 +1010,9 @@ mod tests {
 
     #[test]
     fn builder_rejects_invalid_configurations() {
-        assert_eq!(
-            OnlineBuilder::<i16>::default().ew_mean::<63, Checked, u32>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OnlineBuilder::<i16>::new().ew_mean_with::<3, 32, NearestTiesAway, Checked, u32>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OnlineBuilder::<i16>::new().ew_variance::<63, Checked, u32>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OnlineBuilder::<i16>::new().ew_variance_with::<3, 32, NearestTiesAway, Checked, u32>(),
-            Err(Error::InvalidConfiguration)
-        );
         let bounds = HistogramBounds::<i16>::new(-10, 10).expect("valid");
         assert_eq!(
-            OnlineBuilder::<i16>::new().linear_histogram::<0, Checked, u32>(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OnlineBuilder::<i16>::new().power_of_two_histogram::<0, Checked, u32>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OnlineBuilder::<i16>::new().exact_categorical::<0, Checked, u32>(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            OnlineBuilder::<i16>::new().heavy_hitters::<0, Checked, u32>(),
+            OnlineBuilder::<i16>::default().linear_histogram::<0, Checked, u32>(bounds),
             Err(Error::InvalidConfiguration)
         );
     }
@@ -1249,9 +1201,7 @@ mod tests {
         let mut min_pow_ew = OnlineBuilder::<i16>::new()
             .minimum::<Saturating, u16>()
             .ew_mean::<3, Saturating, u16>()
-            .expect("valid")
             .power_of_two_histogram::<8, Saturating, u16>()
-            .expect("valid")
             .build();
         for &s in &samples {
             min_pow_ew.update(s).expect("update");
@@ -1267,12 +1217,10 @@ mod tests {
         let mut max_var = OnlineBuilder::<i16>::new()
             .maximum::<Checked, u16>()
             .ew_variance::<3, Checked, u16>()
-            .expect("valid")
             .build();
         let mut min_pow_merge_left = OnlineBuilder::<i16>::new()
             .minimum::<Checked, u16>()
             .power_of_two_histogram::<8, Checked, u16>()
-            .expect("valid")
             .build();
         let mut min_pow_merge_right = min_pow_merge_left;
         let mut max_merge_left = OnlineBuilder::<i16>::new()
@@ -1307,11 +1255,9 @@ mod tests {
 
         let mut custom_ew = OnlineBuilder::<i16>::new()
             .ew_mean_with::<2, 8, NearestTiesAway, Checked, u16>()
-            .expect("valid")
             .build();
         let mut custom_var = OnlineBuilder::<i16>::new()
             .ew_variance_with::<2, 8, NearestTiesAway, Checked, u16>()
-            .expect("valid")
             .build();
         assert!(custom_ew.snapshot().ew_mean.is_none());
         assert!(custom_var.snapshot().ew_mean.is_none());
@@ -1332,7 +1278,6 @@ mod tests {
         let mut cat_left = OnlineBuilder::<crate::float::Finite<f32>>::new()
             .extrema::<Checked, u16>()
             .exact_categorical::<4, Checked, u16>()
-            .expect("valid")
             .build();
         let mut cat_right = cat_left;
         let f_neg = crate::float::Finite::from_f32(-1.5).expect("finite");
@@ -1347,7 +1292,6 @@ mod tests {
 
         let mut hh_left = OnlineBuilder::<i16>::new()
             .heavy_hitters::<2, Checked, u16>()
-            .expect("valid")
             .build();
         let mut hh_right = hh_left;
         hh_left.update(7).expect("update");
@@ -1404,17 +1348,15 @@ mod tests {
             cleared.reset();
             assert!(cleared.snapshot().extrema.is_none());
 
-            let mut cat = match OnlineBuilder::<i16>::new().exact_categorical::<2, Checked, u16>() {
-                Ok(b) => b.build(),
-                Err(_) => panic!("valid categorical"),
-            };
+            let mut cat = OnlineBuilder::<i16>::new()
+                .exact_categorical::<2, Checked, u16>()
+                .build();
             assert!(cat.update(4).is_ok());
             assert!(cat.snapshot().histogram.occupied == 1);
 
-            let mut hh = match OnlineBuilder::<i16>::new().heavy_hitters::<2, Checked, u16>() {
-                Ok(b) => b.build(),
-                Err(_) => panic!("valid heavy hitters"),
-            };
+            let mut hh = OnlineBuilder::<i16>::new()
+                .heavy_hitters::<2, Checked, u16>()
+                .build();
             assert!(hh.update(4).is_ok());
             assert!(hh.snapshot().histogram.samples == 1);
 

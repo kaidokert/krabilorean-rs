@@ -5,6 +5,7 @@ use core::marker::PhantomData;
 use super::{MergeSlot, Slot};
 use crate::distribution::{Bucket, BucketView, ExactBucketView, ValueBounds};
 use crate::histogram::HistogramBounds;
+use crate::index::IndexBelow;
 use crate::policy::{Checked, CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
@@ -100,8 +101,8 @@ pub struct PowerOfTwoHistogram<const N: usize, O, C, S> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct PowerOfTwoDelta<C> {
-    index: usize,
+pub(crate) struct PowerOfTwoDelta<const N: usize, C> {
+    index: IndexBelow<N>,
     count: C,
     samples: C,
     quality: Quality,
@@ -114,18 +115,30 @@ pub(crate) struct PowerOfTwoMergeDelta<const N: usize, C> {
     quality: Quality,
 }
 
+impl<const N: usize, O, C: CounterWord, S: HistogramWord> Default
+    for PowerOfTwoHistogram<N, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<const N: usize, O, C, S: HistogramWord> PowerOfTwoHistogram<N, O, C, S> {
+    const VALID: () = assert!(
+        power_of_two_buckets_are_valid::<N, S>(),
+        "PowerOfTwoHistogram needs 1 <= N <= S::POWER_OF_TWO_CELLS"
+    );
+}
+
 impl<const N: usize, O, C: CounterWord, S: HistogramWord> PowerOfTwoHistogram<N, O, C, S> {
-    /// Creates an empty power-of-two histogram.
-    pub const fn new() -> Result<Self, Error> {
-        if power_of_two_buckets_are_valid::<N, S>() {
-            Ok(Self {
-                counts: [C::ZERO; N],
-                samples: C::ZERO,
-                quality: Quality::Complete,
-                policy: PhantomData,
-            })
-        } else {
-            Err(Error::InvalidConfiguration)
+    /// Creates an empty power-of-two histogram (`1 <= N <= S::POWER_OF_TWO_CELLS`, checked at compile time).
+    pub const fn new() -> Self {
+        let () = Self::VALID;
+        Self {
+            counts: [C::ZERO; N],
+            samples: C::ZERO,
+            quality: Quality::Complete,
+            policy: PhantomData,
         }
     }
 
@@ -144,23 +157,22 @@ impl<const N: usize, O, C: CounterWord, S: HistogramWord> PowerOfTwoHistogram<N,
 
 c0nst::c0nst! {
     impl<const N: usize, O, C, S: HistogramWord> PowerOfTwoHistogram<N, O, C, S> {
-        /// Returns the bucket that `sample` falls in, without integer division.
-        pub c0nst fn bucket_index(sample: S) -> Result<usize, Error>
+        /// Returns the bucket that `sample` falls in without division (`1 <= N <= S::POWER_OF_TWO_CELLS`, checked at compile time).
+        pub c0nst fn bucket_index(sample: S) -> usize
         where
             S: [c0nst] HistogramWord,
         {
-            if !power_of_two_buckets_are_valid::<N, S>() {
-                return Err(Error::InvalidConfiguration);
-            }
-            Ok((sample.power_of_two_cell() * N) / S::POWER_OF_TWO_CELLS)
+            let () = Self::VALID;
+            (sample.power_of_two_cell() * N) / S::POWER_OF_TWO_CELLS
         }
 
-        /// Returns the inclusive sample bounds of bucket `index`, or `None` past the last bucket.
+        /// Returns the inclusive sample bounds of bucket `index`, or `None` past the last bucket (`1 <= N <= S::POWER_OF_TWO_CELLS`, checked at compile time).
         pub c0nst fn bucket_bounds(index: usize) -> Option<HistogramBounds<S>>
         where
             S: [c0nst] HistogramWord,
         {
-            if !power_of_two_buckets_are_valid::<N, S>() || index >= N {
+            let () = Self::VALID;
+            if index >= N {
                 return None;
             }
             // Cells `c` with `floor(c * N / M) == index`; `1 <= N <= M` keeps the run non-empty.
@@ -215,16 +227,17 @@ c0nst::c0nst! {
         }
 
         #[allow(clippy::question_mark)]
-        pub(crate) c0nst fn prepare(&self, sample: S) -> Result<PowerOfTwoDelta<C>, Error>
+        pub(crate) c0nst fn prepare(&self, sample: S) -> Result<PowerOfTwoDelta<N, C>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] HistogramWord,
         {
-            let index = (sample.power_of_two_cell() * N) / S::POWER_OF_TWO_CELLS;
-            let Some((_, [current, ..])) = self.counts.split_at_checked(index) else {
-                return Err(Error::InvalidConfiguration);
-            };
+            // `cell < POWER_OF_TWO_CELLS`, so the index is below `N`.
+            let index = IndexBelow::<N>::clamped(
+                (sample.power_of_two_cell() * N) / S::POWER_OF_TWO_CELLS,
+            );
+            let current = index.slot(&self.counts);
             let samples = match C::add::<O>(self.samples, C::ONE) {
                 Ok(samples) => samples,
                 Err(error) => return Err(error),
@@ -244,10 +257,8 @@ c0nst::c0nst! {
             })
         }
 
-        pub(crate) const fn commit(&mut self, delta: PowerOfTwoDelta<C>) {
-            if let Some((_, [count, ..])) = self.counts.split_at_mut_checked(delta.index) {
-                *count = delta.count;
-            }
+        pub(crate) const fn commit(&mut self, delta: PowerOfTwoDelta<N, C>) {
+            *delta.index.slot_mut(&mut self.counts) = delta.count;
             self.samples = delta.samples;
             self.quality = delta.quality;
         }
@@ -299,7 +310,7 @@ c0nst::c0nst! {
         S: [c0nst] HistogramWord,
     > Slot<S> for PowerOfTwoHistogram<N, O, C, S>
     {
-        type Delta = PowerOfTwoDelta<C>;
+        type Delta = PowerOfTwoDelta<N, C>;
         type Snapshot<'a>
             = PowerOfTwoHistogramSnapshot<'a, N, C, S>
         where
@@ -370,8 +381,7 @@ mod tests {
         }
         assert_eq!(previous_upper, Some(i16::MAX));
         for value in i16::MIN..=i16::MAX {
-            let index =
-                PowerOfTwoHistogram::<N, Checked, u32, i16>::bucket_index(value).expect("valid N");
+            let index = PowerOfTwoHistogram::<N, Checked, u32, i16>::bucket_index(value);
             let bounds = PowerOfTwoHistogram::<N, Checked, u32, i16>::bucket_bounds(index)
                 .expect("valid index");
             assert!(value >= bounds.lower() && value <= bounds.upper());
@@ -397,29 +407,14 @@ mod tests {
         assert!(power_of_two_buckets_are_valid::<8, u8>());
         assert!(!power_of_two_buckets_are_valid::<9, u8>());
         assert_eq!(
-            PowerOfTwoHistogram::<0, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            PowerOfTwoHistogram::<33, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            PowerOfTwoHistogram::<0, Checked, u32, i16>::bucket_index(0),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            PowerOfTwoHistogram::<33, Checked, u32, i16>::bucket_bounds(0),
-            None
-        );
-        assert_eq!(
             PowerOfTwoHistogram::<8, Checked, u32, i16>::bucket_bounds(8),
             None
         );
     }
 
     fn check_word_lifecycle_and_queries<const N: usize, S: HistogramWord>(stream: [S; 6]) {
-        let mut histogram = PowerOfTwoHistogram::<N, Checked, u32, S>::new().expect("valid");
+        let mut histogram = PowerOfTwoHistogram::<N, Checked, u32, S>::new();
+        assert_eq!(histogram, PowerOfTwoHistogram::default());
         let empty = histogram.snapshot();
         assert_eq!(empty.bucket_slots(), N);
         assert_eq!(empty.samples(), 0);
@@ -458,8 +453,8 @@ mod tests {
         assert!(tails.at_or_above.minimum <= above && above <= tails.at_or_above.maximum);
 
         for split in 0..=stream.len() {
-            let mut left = PowerOfTwoHistogram::<N, Checked, u32, S>::new().expect("valid");
-            let mut right = PowerOfTwoHistogram::<N, Checked, u32, S>::new().expect("valid");
+            let mut left = PowerOfTwoHistogram::<N, Checked, u32, S>::new();
+            let mut right = PowerOfTwoHistogram::<N, Checked, u32, S>::new();
             for &sample in &stream[..split] {
                 left.update(sample).expect("representable");
             }
@@ -508,7 +503,7 @@ mod tests {
         }
         assert_eq!(histogram, full_counts);
 
-        let mut other = PowerOfTwoHistogram::<N, Checked, C, S>::new().expect("valid");
+        let mut other = PowerOfTwoHistogram::<N, Checked, C, S>::new();
         other.update(S::MAX).expect("representable");
         assert_eq!(histogram.merge(&other), Err(Error::Overflow));
         assert_eq!(histogram, full_counts);
@@ -543,7 +538,7 @@ mod tests {
             quality: Quality::Complete,
             policy: PhantomData,
         };
-        let mut sat_right = PowerOfTwoHistogram::<N, Saturating, C, S>::new().expect("valid");
+        let mut sat_right = PowerOfTwoHistogram::<N, Saturating, C, S>::new();
         sat_right.update(S::MIN).expect("representable");
         sat_left
             .merge(&sat_right)
@@ -592,8 +587,7 @@ mod tests {
         let samples = [-9_i16, -1, 0, 0, 2, 3, 3, 3, 7, 12, 15, 15, 40];
         macro_rules! answers {
             ($counter:ty) => {{
-                let mut histogram =
-                    PowerOfTwoHistogram::<8, Checked, $counter, i16>::new().expect("valid");
+                let mut histogram = PowerOfTwoHistogram::<8, Checked, $counter, i16>::new();
                 for sample in samples {
                     histogram.update(sample).expect("fits");
                 }
@@ -635,14 +629,8 @@ mod tests {
     #[test]
     fn c0nst_power_of_two_histogram_is_const_evaluable_on_nightly() {
         const UPDATED: PowerOfTwoHistogram<8, Checked, u32, i16> = {
-            let mut left = match PowerOfTwoHistogram::new() {
-                Ok(h) => h,
-                Err(_) => unreachable!(),
-            };
-            let mut right = match PowerOfTwoHistogram::new() {
-                Ok(h) => h,
-                Err(_) => unreachable!(),
-            };
+            let mut left = PowerOfTwoHistogram::new();
+            let mut right = PowerOfTwoHistogram::new();
             assert!(left.update(i16::MIN).is_ok());
             assert!(left.update(0).is_ok());
             assert!(right.update(0).is_ok());
@@ -652,12 +640,11 @@ mod tests {
         };
         const SNAPSHOT: super::PowerOfTwoHistogramSnapshot<'static, 8, u32, i16> =
             UPDATED.snapshot();
-        const ZERO_INDEX: Result<usize, Error> =
-            PowerOfTwoHistogram::<8, Checked, u32, i16>::bucket_index(0);
+        const ZERO_INDEX: usize = PowerOfTwoHistogram::<8, Checked, u32, i16>::bucket_index(0);
         const BOUNDS_4: Option<crate::histogram::HistogramBounds<i16>> = SNAPSHOT.bucket_bounds(4);
         const OCC: Result<crate::distribution::Occupancy, Error> = SNAPSHOT.occupancy();
         const MODE: Result<Option<BucketMode<u32, i16>>, Error> = SNAPSHOT.mode();
-        assert_eq!(ZERO_INDEX, Ok(4));
+        assert_eq!(ZERO_INDEX, 4);
         assert_eq!(SNAPSHOT.samples, 4);
         assert_eq!(BOUNDS_4.unwrap().lower(), 0);
         assert_eq!(OCC.unwrap().occupied, 3);

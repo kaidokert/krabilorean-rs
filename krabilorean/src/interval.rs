@@ -100,15 +100,18 @@ impl<'a, P: MergeableOnline, const INTERVALS: usize, C: CounterWord>
 }
 
 impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory<P, INTERVALS, C> {
-    /// Creates an empty history from an [`EmptyOnlineProfile`], usable in `const` contexts.
-    pub const fn from_empty(template: EmptyOnlineProfile<P>) -> Result<Self, Error> {
-        if !interval_capacity_is_valid::<INTERVALS>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self::assemble_empty(template.into_profile()))
+    /// Creates an empty history from an [`EmptyOnlineProfile`] in `const` contexts (`1 <= INTERVALS < usize::MAX`, checked at compile time).
+    pub const fn from_empty(template: EmptyOnlineProfile<P>) -> Self {
+        Self::assemble_empty(template.into_profile())
     }
 
     const fn assemble_empty(profile: P) -> Self {
+        const {
+            assert!(
+                interval_capacity_is_valid::<INTERVALS>(),
+                "IntervalHistory needs 1 <= INTERVALS < usize::MAX"
+            )
+        };
         Self {
             active: profile,
             completed: [profile; INTERVALS],
@@ -167,16 +170,13 @@ impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory
 
 c0nst::c0nst! {
     impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory<P, INTERVALS, C> {
-        /// Creates an empty history with `profile`'s configuration, resetting any accumulated state.
-        pub c0nst fn new(mut profile: P) -> Result<Self, Error>
+        /// Creates an empty history with `profile`'s configuration, resetting any accumulated state (`1 <= INTERVALS < usize::MAX`, checked at compile time).
+        pub c0nst fn new(mut profile: P) -> Self
         where
             P: [c0nst] MergeableOnline,
         {
-            if !interval_capacity_is_valid::<INTERVALS>() {
-                return Err(Error::InvalidConfiguration);
-            }
             profile.reset();
-            Ok(Self::assemble_empty(profile))
+            Self::assemble_empty(profile)
         }
 
         /// Accepts one sample into the active interval transactionally.
@@ -518,28 +518,17 @@ mod tests {
         assert!(interval_capacity_is_valid::<1>());
 
         const TEMPLATE: EmptyOnlineProfile<CoreMergeProfile<Checked, i16>> = core_merge_empty();
-        const HISTORY: Result<IntervalHistory<CoreMergeProfile<Checked, i16>, 4, u32>, Error> =
+        const HISTORY: IntervalHistory<CoreMergeProfile<Checked, i16>, 4, u32> =
             IntervalHistory::from_empty(TEMPLATE);
-        const ZERO_CAP: Result<IntervalHistory<CoreMergeProfile<Checked, i16>, 0, u32>, Error> =
-            IntervalHistory::from_empty(TEMPLATE);
-        assert_eq!(ZERO_CAP, Err(Error::InvalidConfiguration));
-        assert_eq!(
-            IntervalHistory::<_, 0, u32>::from_empty(core_merge_empty::<Checked, i16>()),
-            Err(Error::InvalidConfiguration)
-        );
         assert_eq!(
             IntervalHistory::<_, 4, u32>::from_empty(core_merge_empty::<Checked, i16>()),
             HISTORY
         );
-        assert_eq!(
-            IntervalHistory::<Profile, 0, u32>::new(full_profile()),
-            Err(Error::InvalidConfiguration)
-        );
 
         let mut dirty: CoreMergeProfile<Checked, i16> = core_merge_profile();
         dirty.update(42).expect("ok");
-        let from_dirty = IntervalHistory::<_, 4, u32>::new(dirty).expect("clears state");
-        assert_eq!(HISTORY.expect("valid"), from_dirty);
+        let from_dirty = IntervalHistory::<_, 4, u32>::new(dirty);
+        assert_eq!(HISTORY, from_dirty);
 
         let req = from_dirty.requirements();
         assert_eq!(req.retained_intervals, 4);
@@ -560,7 +549,7 @@ mod tests {
 
     #[test]
     fn rotation_ring_replacement_queries_and_resets_match_deque_oracle() {
-        let mut single = IntervalHistory::<Profile, 1, u32>::new(full_profile()).expect("valid");
+        let mut single = IntervalHistory::<Profile, 1, u32>::new(full_profile());
         single.update(4).expect("ok");
         assert_eq!(single.rotate().expect("rot1").samples.get(), 1);
         single.update(5).expect("ok");
@@ -568,7 +557,7 @@ mod tests {
         assert!(replaced.replaced_oldest);
         assert_eq!(replaced.samples.get(), 1);
 
-        let mut history = IntervalHistory::<Profile, 4, u32>::new(full_profile()).expect("valid");
+        let mut history = IntervalHistory::<Profile, 4, u32>::new(full_profile());
         assert_eq!(history.rotate(), Err(Error::EmptyInput));
         assert_eq!(history.merged_recent(0), Err(Error::InvalidConfiguration));
         assert_eq!(history.merged_recent(1), Err(Error::CapacityExceeded));
@@ -664,7 +653,7 @@ mod tests {
         let profile = OnlineBuilder::<i16>::new()
             .extrema::<Checked, u32>()
             .build();
-        let mut narrow_active = IntervalHistory::<_, 2, u8>::new(profile).expect("valid");
+        let mut narrow_active = IntervalHistory::<_, 2, u8>::new(profile);
         for _ in 0..u8::MAX {
             narrow_active.update(1).expect("fits u8");
         }
@@ -673,7 +662,7 @@ mod tests {
         assert_eq!(narrow_active, before);
 
         let narrow_slot = OnlineBuilder::<i16>::new().extrema::<Checked, u8>().build();
-        let mut history = IntervalHistory::<_, 2, C>::new(narrow_slot).expect("valid");
+        let mut history = IntervalHistory::<_, 2, C>::new(narrow_slot);
         for _ in 0..200 {
             history.update(3).expect("fits u8");
         }
@@ -716,12 +705,9 @@ mod tests {
     #[test]
     fn c0nst_interval_history_evaluates_in_const() {
         const SUMMARY: (u32, i64, u32) = {
-            let mut history = match IntervalHistory::<CoreMergeProfile<Checked, i16>, 3, u32>::new(
+            let mut history = IntervalHistory::<CoreMergeProfile<Checked, i16>, 3, u32>::new(
                 core_merge_profile(),
-            ) {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            );
             assert!(history.update(-4).is_ok());
             assert!(history.update(10).is_ok());
             let rot = match history.rotate() {

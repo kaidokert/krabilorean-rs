@@ -58,7 +58,7 @@ impl_active_slot!(
 impl_active_slot!(
     TransientSlot,
     ActiveTransientSlot,
-    [const A: u32, const F: u32, R, O, C, S] TransientIndicator<A, F, R, O, C, S>
+    [const A: u32, const F: u32, T, R, O, C, S] TransientIndicator<A, F, T, R, O, C, S>
 );
 impl_active_slot!(
     HistogramSlot,
@@ -125,8 +125,8 @@ c0nst::c0nst! {
 /// use krabilorean::policy::Checked;
 ///
 /// let mut processor = AdaptiveBuilder::<i32>::new()
-///     .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u32, _>::new()?)
-///     .lag_correlations(LagCorrelations::<2, Checked, u32, _>::new()?)
+///     .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u32, _>::new())
+///     .lag_correlations(LagCorrelations::<2, Checked, u32, _>::new())
 ///     .quantile(P2Quantile::<u32, _>::new(Quantile::new(1, 2)?)?)
 ///     .build();
 /// for sample in [-100_000_i32, 40_000, 70_000, -20_000, 15_000] {
@@ -402,8 +402,8 @@ impl<S, V, K, L, D, T, H, Q, C> AdaptiveBuilder<S, V, K, L, D, T, H, Q, C> {
 /// use krabilorean::policy::Checked;
 ///
 /// let mut processor = AdaptiveBuilder::<i32>::new()
-///     .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u32, _>::new()?)
-///     .lag_correlations(LagCorrelations::<2, Checked, u32, _>::new()?)
+///     .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u32, _>::new())
+///     .lag_correlations(LagCorrelations::<2, Checked, u32, _>::new())
 ///     .quantile(P2Quantile::<u32, _>::new(Quantile::new(1, 2)?)?)
 ///     .build();
 /// for sample in [-100_000_i32, 40_000, 70_000, -20_000, 15_000] {
@@ -472,6 +472,11 @@ impl<S, V, K, L, D, T, H, Q, C> AdaptiveProcessor<S, V, K, L, D, T, H, Q, C> {
             centroids,
             word: PhantomData,
         }
+    }
+
+    /// Borrows the transient detector slot.
+    pub const fn transient(&self) -> &T {
+        &self.transient
     }
 
     /// Borrows the histogram or distribution slot.
@@ -582,6 +587,7 @@ c0nst::c0nst! {
         }
 
         /// Borrows or copies each selected slot's result under that slot's own history contract.
+        #[inline(never)]
         #[allow(private_bounds)]
         pub c0nst fn snapshot(&self) -> AdaptiveSnapshot<'_, S, V, K, L, D, T, H, Q, C>
         where
@@ -995,16 +1001,16 @@ mod tests {
         let quantile = Quantile::new(1, 2).expect("valid");
         let transient_cfg = TransientConfig::new(3, 512).expect("valid");
 
-        let mut variance = EwVariance::<3, 16, NearestTiesAway, Checked, u32, S>::new().unwrap();
+        let mut variance = EwVariance::<3, 16, NearestTiesAway, Checked, u32, S>::new();
         let mut higher = HigherMoments::<Checked, u32, S>::new();
-        let mut lags = LagCorrelations::<2, Checked, u32, S>::new().unwrap();
-        let mut drift = OrdinalDrift::<3, 6, Checked, u32, S>::new().unwrap();
+        let mut lags = LagCorrelations::<2, Checked, u32, S>::new();
+        let mut drift = OrdinalDrift::<3, 6, Checked, u32, S>::new();
         let mut transient =
-            TransientIndicator::<3, 16, NearestTiesAway, Checked, u32, S>::new(transient_cfg)
+            TransientIndicator::<3, 16, _, NearestTiesAway, Checked, u32, S>::new(transient_cfg)
                 .unwrap();
         let mut histogram = LinearHistogram::<4, Checked, u32, S>::new(bounds).unwrap();
         let mut p2 = P2Quantile::<u32, S>::new(quantile).unwrap();
-        let mut centroids = CentroidHistogram::<5, Checked, u32, S>::new().unwrap();
+        let mut centroids = CentroidHistogram::<5, Checked, u32, S>::new();
 
         let mut composed = AdaptiveBuilder::<S>::new()
             .centroids(centroids)
@@ -1022,6 +1028,7 @@ mod tests {
                 variance, higher, lags, drift, transient, histogram, p2, centroids,
             )
         );
+        assert_eq!(composed.transient().config(), transient_cfg);
 
         for step in 0..24_i64 {
             let raw = min + ((max - min) * ((step * 7) % 23)) / 22;
@@ -1073,15 +1080,15 @@ mod tests {
         let transient_cfg = TransientConfig::new(2, 512).expect("valid");
 
         let mut composed = AdaptiveProcessor::new(
-            EwVariance::<2, 8, NearestTiesAway, Checked, u32, S>::new().unwrap(),
+            EwVariance::<2, 8, NearestTiesAway, Checked, u32, S>::new(),
             HigherMoments::<Checked, u32, S>::new(),
             Disabled,
-            OrdinalDrift::<2, 5, Checked, u32, S>::new().unwrap(),
-            TransientIndicator::<2, 8, NearestTiesAway, Checked, u32, S>::new(transient_cfg)
+            OrdinalDrift::<2, 5, Checked, u32, S>::new(),
+            TransientIndicator::<2, 8, _, NearestTiesAway, Checked, u32, S>::new(transient_cfg)
                 .unwrap(),
             LinearHistogram::<4, Checked, u32, S>::new(bounds).unwrap(),
             P2Quantile::<u32, S>::new(quantile).unwrap(),
-            CentroidHistogram::<4, Checked, u32, S>::new().unwrap(),
+            CentroidHistogram::<4, Checked, u32, S>::new(),
         );
         for step in 0..16_i64 {
             let raw = min + ((max - min) * ((step * 5) % 15)) / 14;
@@ -1114,12 +1121,12 @@ mod tests {
     #[test]
     fn distribution_histogram_slots_and_saturating_counters_work() {
         let mut p2_hist = AdaptiveProcessor::new(
-            EwVariance::<2, 8, NearestTiesAway, Saturating, u8, i16>::new().unwrap(),
+            EwVariance::<2, 8, NearestTiesAway, Saturating, u8, i16>::new(),
             Disabled,
             Disabled,
-            OrdinalDrift::<2, 4, Saturating, u8, i16>::new().unwrap(),
+            OrdinalDrift::<2, 4, Saturating, u8, i16>::new(),
             Disabled,
-            PowerOfTwoHistogram::<4, Saturating, u8, i16>::new().unwrap(),
+            PowerOfTwoHistogram::<4, Saturating, u8, i16>::new(),
             Disabled,
             Disabled,
         );
@@ -1137,7 +1144,7 @@ mod tests {
             Disabled,
             Disabled,
             Disabled,
-            ExactCategoricalTable::<4, Checked, u32, i16>::new().unwrap(),
+            ExactCategoricalTable::<4, Checked, u32, i16>::new(),
             Disabled,
             Disabled,
         );
@@ -1150,7 +1157,7 @@ mod tests {
             Disabled,
             Disabled,
             Disabled,
-            HeavyHitters::<4, Checked, u32, i16>::new().unwrap(),
+            HeavyHitters::<4, Checked, u32, i16>::new(),
             Disabled,
             Disabled,
         );
@@ -1164,7 +1171,7 @@ mod tests {
         let empty = AdaptiveProcessor::new(
             Disabled,
             HigherMoments::<Checked, u32, i16>::new(),
-            LagCorrelations::<2, Checked, u32, i16>::new().unwrap(),
+            LagCorrelations::<2, Checked, u32, i16>::new(),
             Disabled,
             Disabled,
             LinearHistogram::<4, Checked, u32, i16>::new(bounds).unwrap(),
@@ -1251,10 +1258,7 @@ mod tests {
                 Ok(b) => b,
                 Err(_) => panic!("valid"),
             };
-            let lags = match LagCorrelations::<2, Checked, u32, i16>::new() {
-                Ok(l) => l,
-                Err(_) => panic!("valid"),
-            };
+            let lags = LagCorrelations::<2, Checked, u32, i16>::new();
             let hist = match RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(bounds) {
                 Ok(h) => h,
                 Err(_) => panic!("valid"),

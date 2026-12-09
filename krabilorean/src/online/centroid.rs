@@ -163,7 +163,7 @@ c0nst::c0nst! {
 /// use krabilorean::online::CentroidHistogram;
 /// use krabilorean::policy::Checked;
 ///
-/// let mut h = CentroidHistogram::<3, Checked, u32, i16>::new()?;
+/// let mut h = CentroidHistogram::<3, Checked, u32, i16>::new();
 /// for sample in [0_i16, 2, 10, 1] {
 ///     h.update(sample)?;
 /// }
@@ -222,13 +222,19 @@ const fn shift_left_fill<T: Copy>(mut slice: &mut [T], mut incoming: T) {
     }
 }
 
+impl<const CAPACITY: usize, O, C: CounterWord, S: SampleWord> Default
+    for CentroidHistogram<CAPACITY, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const CAPACITY: usize, O, C: CounterWord, S: SampleWord> CentroidHistogram<CAPACITY, O, C, S> {
-    /// Creates an empty estimator (`CAPACITY >= 3`).
-    pub const fn new() -> Result<Self, Error> {
-        if CAPACITY < 3 {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
+    /// Creates an empty estimator (`CAPACITY >= 3`, checked at compile time).
+    pub const fn new() -> Self {
+        const { assert!(CAPACITY >= 3, "CentroidHistogram needs CAPACITY >= 3") };
+        Self {
             centers_q16: [0; CAPACITY],
             counts: [C::ZERO; CAPACITY],
             occupied: 0,
@@ -238,7 +244,7 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleWord> CentroidHistogram<
             compressed: false,
             quality: Quality::Complete,
             policy: PhantomData,
-        })
+        }
     }
 
     /// Resets all centroids, counts, extrema, and `quality`.
@@ -759,7 +765,7 @@ mod tests {
         let (lo, hi) = (raw(S::MIN), raw(S::MAX));
         for seed in [5, 23] {
             let samples = stream(lo, hi, 180, seed);
-            let mut histogram = CentroidHistogram::<6, Checked, u32, S>::new().expect("valid");
+            let mut histogram = CentroidHistogram::<6, Checked, u32, S>::new();
             let mut model = CentroidModel::new(6);
             for &x in &samples {
                 histogram.update(value(x)).expect("update");
@@ -769,8 +775,8 @@ mod tests {
             assert!(model.compressed);
 
             let (first, second) = samples.split_at(samples.len() / 3);
-            let mut left = CentroidHistogram::<6, Checked, u32, S>::new().expect("valid");
-            let mut right = CentroidHistogram::<6, Checked, u32, S>::new().expect("valid");
+            let mut left = CentroidHistogram::<6, Checked, u32, S>::new();
+            let mut right = CentroidHistogram::<6, Checked, u32, S>::new();
             let (mut left_model, mut right_model) = (CentroidModel::new(6), CentroidModel::new(6));
             for &x in first {
                 left.update(value(x)).expect("update");
@@ -785,7 +791,7 @@ mod tests {
             assert_centroids(&left, &left_model);
         }
 
-        let mut exact = CentroidHistogram::<4, Checked, u32, S>::new().expect("valid");
+        let mut exact = CentroidHistogram::<4, Checked, u32, S>::new();
         let mut model = CentroidModel::new(4);
         for x in [hi, lo, hi, lo, hi] {
             exact.update(value(x)).expect("update");
@@ -817,8 +823,8 @@ mod tests {
         centroids_every_case::<FixedU32<U24>>();
 
         let samples = stream(i128::from(i32::MIN), i128::from(i32::MAX), 120, 7);
-        let mut integer = CentroidHistogram::<5, Checked, u32, i32>::new().expect("valid");
-        let mut fixed = CentroidHistogram::<5, Checked, u32, FixedI32<U16>>::new().expect("valid");
+        let mut integer = CentroidHistogram::<5, Checked, u32, i32>::new();
+        let mut fixed = CentroidHistogram::<5, Checked, u32, FixedI32<U16>>::new();
         for &x in &samples {
             let bits = i32::try_from(x).expect("i32");
             integer.update(bits).expect("int");
@@ -834,7 +840,8 @@ mod tests {
 
     #[test]
     fn mode_quantile_overflow_and_saturation_refuse_corrupted_counts() {
-        let mut empty = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        let mut empty = CentroidHistogram::<3, Checked, u32, i16>::new();
+        assert_eq!(empty, CentroidHistogram::default());
         assert_eq!(empty.snapshot().mode(), Ok(None));
         let median = Quantile::new(1, 2).expect("median");
         assert_eq!(empty.snapshot().quantile(median), Ok(None));
@@ -867,7 +874,7 @@ mod tests {
             Some(30 << 16)
         );
 
-        let mut checked = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        let mut checked = CentroidHistogram::<3, Checked, u32, i16>::new();
         checked.centers_q16[0] = 0;
         checked.counts[0] = u32::MAX;
         checked.occupied = 1;
@@ -878,13 +885,13 @@ mod tests {
         assert_eq!(checked.update(0), Err(Error::Overflow));
         assert_eq!(checked, before);
 
-        let mut other = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        let mut other = CentroidHistogram::<3, Checked, u32, i16>::new();
         other.update(1).expect("one");
         assert_eq!(checked.merge(&other), Err(Error::Overflow));
         assert_eq!(checked, before);
 
         // Checked duplicate overflow and checked compress overflow when `samples` had headroom.
-        let mut dup_overflow = CentroidHistogram::<3, Checked, u8, i16>::new().expect("valid");
+        let mut dup_overflow = CentroidHistogram::<3, Checked, u8, i16>::new();
         dup_overflow.centers_q16[0] = 0;
         dup_overflow.counts[0] = u8::MAX;
         dup_overflow.occupied = 1;
@@ -893,7 +900,7 @@ mod tests {
         assert_eq!(dup_overflow.update(0), Err(Error::Overflow));
         assert_eq!(dup_overflow, before_dup);
 
-        let mut comp_overflow = CentroidHistogram::<3, Checked, u8, i16>::new().expect("valid");
+        let mut comp_overflow = CentroidHistogram::<3, Checked, u8, i16>::new();
         comp_overflow.centers_q16 = [0, 1 << 16, 10 << 16];
         comp_overflow.counts = [200, 100, 1];
         comp_overflow.occupied = 3;
@@ -903,13 +910,13 @@ mod tests {
         assert_eq!(comp_overflow, before_comp);
 
         // Closest pair `(0, 2)` compresses to midpoint `1`, colliding with incoming `1` so it coalesces in place.
-        let mut coalesced = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        let mut coalesced = CentroidHistogram::<3, Checked, u32, i16>::new();
         for sample in [0_i16, 2, 10, 10, 10] {
             coalesced.update(sample).expect("seed");
         }
         let mut via_merge = coalesced;
         coalesced.update(1).expect("coalesce after compress");
-        let mut rhs = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        let mut rhs = CentroidHistogram::<3, Checked, u32, i16>::new();
         rhs.update(1).expect("rhs");
         via_merge.merge(&rhs).expect("coalesce in merge");
         assert_eq!(coalesced, via_merge);
@@ -944,19 +951,19 @@ mod tests {
         }
         assert_centroids(&coalesced, &coal_model);
 
-        let mut coal_overflow = CentroidHistogram::<3, Checked, u8, i16>::new().expect("valid");
+        let mut coal_overflow = CentroidHistogram::<3, Checked, u8, i16>::new();
         coal_overflow.centers_q16 = [0, 2 << 16, 10 << 16];
         coal_overflow.counts = [127, 127, 1];
         coal_overflow.occupied = 3;
         coal_overflow.samples = 10;
-        let mut two_ones = CentroidHistogram::<3, Checked, u8, i16>::new().expect("valid");
+        let mut two_ones = CentroidHistogram::<3, Checked, u8, i16>::new();
         two_ones.update(1).expect("first");
         two_ones.update(1).expect("second");
         let before_coal = coal_overflow;
         assert_eq!(coal_overflow.merge(&two_ones), Err(Error::Overflow));
         assert_eq!(coal_overflow, before_coal);
 
-        let mut saturating = CentroidHistogram::<3, Saturating, u8, i16>::new().expect("valid");
+        let mut saturating = CentroidHistogram::<3, Saturating, u8, i16>::new();
         for (sample, repeats) in [(100_i16, 150), (101, 150), (110, 1), (200, 1)] {
             for _ in 0..repeats {
                 saturating.update(sample).expect("saturating update");
@@ -978,14 +985,6 @@ mod tests {
 
     #[test]
     fn layout_slot_merge_empty_and_defensive_invariants() {
-        assert_eq!(
-            CentroidHistogram::<0, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            CentroidHistogram::<2, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
         assert!(
             size_of::<CentroidHistogram<16, Checked, u8, i16>>()
                 < size_of::<CentroidHistogram<16, Checked, u16, i16>>()
@@ -995,7 +994,7 @@ mod tests {
                     < size_of::<CentroidHistogram<16, Checked, u64, i16>>()
         );
 
-        let mut empty = CentroidHistogram::<3, Checked, u32, i16>::new().expect("valid");
+        let mut empty = CentroidHistogram::<3, Checked, u32, i16>::new();
         let mut left = empty;
         let d = Slot::prepare(&left, 5).expect("prepare");
         Slot::commit(&mut left, d);
@@ -1109,7 +1108,7 @@ mod tests {
         fn assert_clone<T: Clone>() {}
         assert_copy_clone::<CentroidHistogram<4, NonCopyPolicy, u32, i16>>();
         assert_clone::<CentroidHistogram<4, NonCopyPolicy, CloneOnly, CloneOnly>>();
-        let mut hist = CentroidHistogram::<3, Checked, u32, i16>::new().unwrap();
+        let mut hist = CentroidHistogram::<3, Checked, u32, i16>::new();
         for sample in [-5_i16, 4, 12, 20] {
             hist.update(sample).unwrap();
         }
@@ -1120,19 +1119,13 @@ mod tests {
     #[test]
     fn c0nst_centroid_histogram_evaluates_at_compile_time() {
         const MODE: Centroid<u16> = {
-            let mut h = match CentroidHistogram::<3, Checked, u16, i16>::new() {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let mut h = CentroidHistogram::<3, Checked, u16, i16>::new();
             assert!(h.update(-20).is_ok());
             assert!(h.update(-10).is_ok());
             assert!(h.update(20).is_ok());
             assert!(h.update(20).is_ok());
             assert!(h.update(21).is_ok());
-            let mut newer = match CentroidHistogram::<3, Checked, u16, i16>::new() {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let mut newer = CentroidHistogram::<3, Checked, u16, i16>::new();
             assert!(newer.update(20).is_ok());
             assert!(h.merge(&newer).is_ok());
             let snap = h.snapshot();

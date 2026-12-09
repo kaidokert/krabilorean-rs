@@ -153,7 +153,7 @@ c0nst::c0nst! {
                 Err(error) => return Err(error),
             };
             let mut next = CompactWorkspace::<N, L, S>::new();
-            let (summary, energy) = match scalar_centered::<0, C, S, HistogramBounds<S>, V>(
+            let (summary, energy) = match scalar_centered::<1, C, S, HistogramBounds<S>, V>(
                 samples,
                 &mut next.centered,
                 None,
@@ -165,7 +165,7 @@ c0nst::c0nst! {
             else {
                 return Err(Error::CapacityExceeded);
             };
-            let defined = energy.to_u128() != 0;
+            let defined = energy.get().to_u128() != 0;
             if defined {
                 let mut lag_rest = lags;
                 let mut corr_rest: &mut [i32] = &mut next.correlations;

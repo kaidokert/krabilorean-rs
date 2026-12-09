@@ -1,7 +1,7 @@
 //! Online five-marker piecewise-parabolic quantile estimator in signed Q16 raw sample units.
 
 use core::marker::PhantomData;
-use core::num::{NonZeroU32, NonZeroU64, NonZeroU128};
+use core::num::{NonZeroU64, NonZeroU128};
 
 use super::Slot;
 use crate::distribution::Quantile;
@@ -221,40 +221,38 @@ const fn linear<const NARROW: bool>(current: i64, adjacent: i64, spacing: NonZer
 }
 
 #[inline(always)]
-const fn swap_if_gt(left: &mut i64, right: &mut i64) {
-    if *left > *right {
-        core::mem::swap(left, right);
-    }
-}
-
-#[inline(always)]
 const fn insert_warmup(markers: &mut [i64; 5], retained: u64, sample_q16: i64) {
     let [m0, m1, m2, m3, m4] = markers;
-    match retained {
-        0 => *m0 = sample_q16,
-        1 => {
-            *m1 = sample_q16;
-            swap_if_gt(m0, m1);
-        }
-        2 => {
-            *m2 = sample_q16;
-            swap_if_gt(m1, m2);
-            swap_if_gt(m0, m1);
-        }
-        3 => {
-            *m3 = sample_q16;
-            swap_if_gt(m2, m3);
-            swap_if_gt(m1, m2);
-            swap_if_gt(m0, m1);
-        }
-        _ => {
-            *m4 = sample_q16;
-            swap_if_gt(m3, m4);
-            swap_if_gt(m2, m3);
-            swap_if_gt(m1, m2);
-            swap_if_gt(m0, m1);
-        }
+    let mut v = sample_q16;
+    if retained == 0 {
+        *m0 = v;
+        return;
     }
+    if v < *m0 {
+        core::mem::swap(&mut v, m0);
+    }
+    if retained == 1 {
+        *m1 = v;
+        return;
+    }
+    if v < *m1 {
+        core::mem::swap(&mut v, m1);
+    }
+    if retained == 2 {
+        *m2 = v;
+        return;
+    }
+    if v < *m2 {
+        core::mem::swap(&mut v, m2);
+    }
+    if retained == 3 {
+        *m3 = v;
+        return;
+    }
+    if v < *m3 {
+        core::mem::swap(&mut v, m3);
+    }
+    *m4 = v;
 }
 
 c0nst::c0nst! {
@@ -438,42 +436,37 @@ c0nst::c0nst! {
                 return None;
             };
             let n = C::nonzero_get(samples).to_u64();
-            let (estimate_q16, markers, quality) = if n <= 5 {
-                // `1 <= n <= 5` and `0 < numerator < denominator`, so `rank = floor(q * (n - 1))` is in `0..=3`.
-                let retained = NonZeroU32::MIN.saturating_add((n as u32) - 1);
-                let rank = self.quantile.rank(retained);
+            let (estimate_q16, quality) = if n <= 5 {
+                // `1 <= n <= 5` and `0 < numerator < denominator`, so `scaled < 4 * den` and `floor(scaled / den)` is in `0..=3`.
+                let scaled = (self.quantile.numerator() as u64) * (n - 1);
+                let den = self.quantile.denominator().get() as u64;
                 let [m0, m1, m2, m3, _] = self.markers_q16;
-                let estimate = match rank {
-                    0 => m0,
-                    1 => m1,
-                    2 => m2,
-                    _ => m3,
+                let estimate = if scaled < den {
+                    m0
+                } else if scaled < 2 * den {
+                    m1
+                } else if scaled < 3 * den {
+                    m2
+                } else {
+                    m3
                 };
-                let markers = if n == 5 {
+                (estimate, Quality::Complete)
+            } else {
+                let [_, _, m2, _, _] = self.markers_q16;
+                (m2, Quality::Approximate)
+            };
+            Some(P2QuantileSnapshot {
+                samples,
+                quantile: self.quantile,
+                estimate_q16,
+                markers: if n >= 5 {
                     Some(P2Markers {
                         heights_q16: self.markers_q16,
                         positions: self.positions,
                     })
                 } else {
                     None
-                };
-                (estimate, markers, Quality::Complete)
-            } else {
-                let [_, _, m2, _, _] = self.markers_q16;
-                (
-                    m2,
-                    Some(P2Markers {
-                        heights_q16: self.markers_q16,
-                        positions: self.positions,
-                    }),
-                    Quality::Approximate,
-                )
-            };
-            Some(P2QuantileSnapshot {
-                samples,
-                quantile: self.quantile,
-                estimate_q16,
-                markers,
+                },
                 fractional_bits: 16_u32.saturating_add(S::FRACTIONAL_BITS),
                 quality,
             })

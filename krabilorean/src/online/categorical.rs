@@ -163,28 +163,34 @@ pub(crate) struct ExactCategoricalMergeDelta<const CAPACITY: usize, C, S> {
     quality: Quality,
 }
 
+impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> Default
+    for ExactCategoricalTable<CAPACITY, O, C, S>
+{
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue>
     ExactCategoricalTable<CAPACITY, O, C, S>
 {
-    /// Creates an empty table (`CAPACITY >= 1`).
-    pub const fn new() -> Result<Self, Error> {
-        if CAPACITY == 0 {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
+    /// Creates an empty table (`CAPACITY >= 1`, checked at compile time).
+    pub const fn new() -> Self {
+        const { assert!(CAPACITY > 0, "ExactCategoricalTable needs CAPACITY >= 1") };
+        Self {
             keys: [S::ZERO; CAPACITY],
             counts: [C::ZERO; CAPACITY],
             occupied: 0,
             samples: C::ZERO,
             quality: Quality::Complete,
             policy: PhantomData,
-        })
+        }
     }
 
     /// Clears all categories and counts.
     pub const fn reset(&mut self) {
-        self.keys = [S::ZERO; CAPACITY];
-        self.counts = [C::ZERO; CAPACITY];
+        crate::fill_slice(&mut self.keys, S::ZERO);
+        crate::fill_slice(&mut self.counts, C::ZERO);
         self.occupied = 0;
         self.samples = C::ZERO;
         self.quality = Quality::Complete;
@@ -543,18 +549,11 @@ mod tests {
     }
 
     #[test]
-    fn zero_capacity_is_rejected() {
-        assert_eq!(
-            ExactCategoricalTable::<0, Checked, u32, i16>::new(),
-            Err(Error::InvalidConfiguration)
-        );
-    }
-
-    #[test]
     fn matches_btree_model_and_rejects_new_key_transactionally() {
         let samples = [3_i16, -1, 3, 7, -1, 3, 5, 7];
         let model = model_counts(&samples);
-        let mut table = ExactCategoricalTable::<4, Checked, u32, i16>::new().expect("valid");
+        let mut table = ExactCategoricalTable::<4, Checked, u32, i16>::new();
+        assert_eq!(table, ExactCategoricalTable::default());
         for sample in samples {
             table.update(sample).expect("four distinct keys fit");
         }
@@ -604,13 +603,13 @@ mod tests {
 
     #[test]
     fn supports_fixed_point_and_finite_float_keys() {
-        let mut fixed = ExactCategoricalTable::<3, Checked, u16, FixedI16<U8>>::new().expect("ok");
+        let mut fixed = ExactCategoricalTable::<3, Checked, u16, FixedI16<U8>>::new();
         for raw in [256_i16, -128, 256] {
             fixed.update(FixedI16::from_bits(raw)).expect("fits");
         }
         assert_eq!(fixed.snapshot().occupied, 2);
 
-        let mut floats = ExactCategoricalTable::<2, Checked, u16, Finite<f32>>::new().expect("ok");
+        let mut floats = ExactCategoricalTable::<2, Checked, u16, Finite<f32>>::new();
         floats
             .update(Finite::from_f32(-0.0).expect("finite"))
             .expect("fits");
@@ -627,15 +626,13 @@ mod tests {
         let model = model_counts(&samples);
         for split_a in 0..=samples.len() {
             for split_b in split_a..=samples.len() {
-                let mut merged =
-                    ExactCategoricalTable::<8, Checked, u32, i16>::new().expect("valid");
+                let mut merged = ExactCategoricalTable::<8, Checked, u32, i16>::new();
                 for part in [
                     &samples[..split_a],
                     &samples[split_a..split_b],
                     &samples[split_b..],
                 ] {
-                    let mut shard =
-                        ExactCategoricalTable::<8, Checked, u32, i16>::new().expect("valid");
+                    let mut shard = ExactCategoricalTable::<8, Checked, u32, i16>::new();
                     for &sample in part {
                         shard.update(sample).expect("fits");
                     }
@@ -650,8 +647,8 @@ mod tests {
             }
         }
 
-        let mut left = ExactCategoricalTable::<2, Checked, u32, i16>::new().expect("valid");
-        let mut right = ExactCategoricalTable::<2, Checked, u32, i16>::new().expect("valid");
+        let mut left = ExactCategoricalTable::<2, Checked, u32, i16>::new();
+        let mut right = ExactCategoricalTable::<2, Checked, u32, i16>::new();
         left.update(1).expect("fits");
         left.update(2).expect("fits");
         right.update(3).expect("fits");
@@ -694,7 +691,7 @@ mod tests {
             quality: Quality::Complete,
             policy: PhantomData,
         };
-        let mut right = ExactCategoricalTable::<2, Checked, C, i16>::new().expect("valid");
+        let mut right = ExactCategoricalTable::<2, Checked, C, i16>::new();
         right.update(7).expect("fits");
         let before_merge = left;
         assert_eq!(left.merge(&right), Err(Error::Overflow));
@@ -721,7 +718,7 @@ mod tests {
             policy: PhantomData,
         };
         assert_eq!(invalid.update(1), Err(Error::InvalidConfiguration));
-        let mut valid = ExactCategoricalTable::<1, Checked, C, i16>::new().expect("valid");
+        let mut valid = ExactCategoricalTable::<1, Checked, C, i16>::new();
         assert_eq!(invalid.merge(&valid), Err(Error::InvalidConfiguration));
         assert_eq!(valid.merge(&invalid), Err(Error::InvalidConfiguration));
     }
@@ -745,12 +742,12 @@ mod tests {
         };
         table.update(7).expect("saturating policy accepts");
         assert_eq!(table.snapshot().quality, Quality::Saturated);
-        let mut other = ExactCategoricalTable::<1, Saturating, C, i16>::new().expect("valid");
+        let mut other = ExactCategoricalTable::<1, Saturating, C, i16>::new();
         other.update(7).expect("fits");
         table.merge(&other).expect("saturating merge accepts");
         assert_eq!(table.snapshot().quality, Quality::Saturated);
         table.reset();
-        assert_eq!(table, ExactCategoricalTable::new().expect("valid"));
+        assert_eq!(table, ExactCategoricalTable::new());
 
         let mismatched = ExactCategoricalSnapshot::<C, i16> {
             keys: &[1, 2],
@@ -790,10 +787,7 @@ mod tests {
     #[test]
     fn c0nst_categorical_table_evaluates_in_const() {
         const RESULT: (usize, u32) = {
-            let mut left = match ExactCategoricalTable::<4, Checked, u32, i16>::new() {
-                Ok(t) => t,
-                Err(_) => panic!("valid"),
-            };
+            let mut left = ExactCategoricalTable::<4, Checked, u32, i16>::new();
             let mut right = left;
             assert!(left.update(5).is_ok());
             assert!(left.update(-2).is_ok());

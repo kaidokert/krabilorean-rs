@@ -16,6 +16,7 @@ use distribution::{Distribution, RollingDistributionKind};
 use evaluate::{HorizonState, empty_state, evaluate, evaluate_into, work, work_bounded};
 
 use crate::histogram::{HistogramBounds, LinearBounds};
+use crate::index::IndexBelow;
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::WindowWord;
 use crate::sealed::{SumOps, WindowLane};
@@ -28,13 +29,6 @@ pub const MAX_PROVEN_ROLLING_SAMPLES: usize = 256;
 /// Returns whether static ring capacity (`1..=256`) and horizon count (`>= 1`) are valid.
 pub const fn rolling_capacities_are_valid<const CAPACITY: usize, const HORIZONS: usize>() -> bool {
     CAPACITY > 0 && CAPACITY <= MAX_PROVEN_ROLLING_SAMPLES && HORIZONS > 0
-}
-
-// Identity for valid rings (`CAPACITY >= 1`, `index < CAPACITY`); keeps indexing statically in bounds.
-#[inline(always)]
-const fn clamped_slot<const CAPACITY: usize>(index: usize) -> usize {
-    let last = CAPACITY.saturating_sub(1);
-    if index < last { index } else { last }
 }
 
 /// Work-placement strategy of a rolling engine.
@@ -256,10 +250,11 @@ pub const fn power_of_two_rolling_profile<
     threshold: S,
     selected_lags: [u8; LAGS],
 ) -> Result<PowerOfTwoRollingProfile<N, LAGS, C, S>, Error> {
-    match distribution::RollingPowerOfTwoHistogram::new() {
-        Ok(histogram) => RollingProfile::new(threshold, histogram, selected_lags),
-        Err(error) => Err(error),
-    }
+    RollingProfile::new(
+        threshold,
+        distribution::RollingPowerOfTwoHistogram::new(),
+        selected_lags,
+    )
 }
 
 /// Rolling profile with exact sorted reject-new categorical counts.
@@ -276,10 +271,11 @@ pub const fn categorical_rolling_profile<
     threshold: S,
     selected_lags: [u8; LAGS],
 ) -> Result<CategoricalRollingProfile<CATEGORIES, LAGS, C, S>, Error> {
-    match distribution::RollingExactCategorical::new() {
-        Ok(categorical) => RollingProfile::new(threshold, categorical, selected_lags),
-        Err(error) => Err(error),
-    }
+    RollingProfile::new(
+        threshold,
+        distribution::RollingExactCategorical::new(),
+        selected_lags,
+    )
 }
 
 /// Chronological borrowed view of one current rolling horizon of `S` samples.
@@ -287,7 +283,7 @@ pub const fn categorical_rolling_profile<
 pub struct HorizonView<'a, const CAPACITY: usize, S> {
     storage: &'a [S; CAPACITY],
     retained_len: usize,
-    next_write: usize,
+    next_write: IndexBelow<CAPACITY>,
     len: usize,
 }
 
@@ -320,11 +316,10 @@ c0nst::c0nst! {
             let oldest = if self.retained_len == CAPACITY {
                 self.next_write
             } else {
-                0
+                IndexBelow::ZERO
             };
             let offset = (self.retained_len - self.len) + index;
-            let physical = ring_add::<CAPACITY>(oldest, offset);
-            Some(self.storage[clamped_slot::<CAPACITY>(physical)])
+            Some(*oldest.wrapping_add(offset).slot(self.storage))
         }
     }
 }
@@ -333,7 +328,7 @@ struct RingCore<'a, const CAPACITY: usize, const HORIZONS: usize, C, S> {
     storage: &'a mut [S; CAPACITY],
     horizons: [usize; HORIZONS],
     retained_len: usize,
-    next_write: usize,
+    next_write: IndexBelow<CAPACITY>,
     samples_seen: C,
     quality: Quality,
     revision: u64,
@@ -341,10 +336,10 @@ struct RingCore<'a, const CAPACITY: usize, const HORIZONS: usize, C, S> {
 }
 
 #[derive(Clone, Copy)]
-struct PreparedUpdate<C> {
-    target: usize,
+struct PreparedUpdate<const CAPACITY: usize, C> {
+    target: IndexBelow<CAPACITY>,
     retained_len: usize,
-    next_write: usize,
+    next_write: IndexBelow<CAPACITY>,
     samples_seen: C,
     saturated: bool,
     revision: u64,
@@ -364,6 +359,12 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
         storage: &'a mut [S; CAPACITY],
         horizons: [usize; HORIZONS],
     ) -> Result<Self, Error> {
+        const {
+            assert!(
+                rolling_capacities_are_valid::<CAPACITY, HORIZONS>(),
+                "rolling ring needs 1 <= CAPACITY <= MAX_PROVEN_ROLLING_SAMPLES and HORIZONS >= 1"
+            )
+        };
         if let Err(error) = validate_configuration::<CAPACITY, HORIZONS>(&horizons) {
             return Err(error);
         }
@@ -371,7 +372,7 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
             storage,
             horizons,
             retained_len: 0,
-            next_write: 0,
+            next_write: IndexBelow::ZERO,
             samples_seen: C::ZERO,
             quality: Quality::Complete,
             revision: 0,
@@ -386,12 +387,12 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
             quality: self.quality,
             revision: self.revision,
             configuration_epoch: self.configuration_epoch,
-            next_write_index: self.next_write,
+            next_write_index: self.next_write.get(),
         }
     }
 
-    const fn commit_update(&mut self, sample: S, update: PreparedUpdate<C>) {
-        self.storage[clamped_slot::<CAPACITY>(update.target)] = sample;
+    const fn commit_update(&mut self, sample: S, update: PreparedUpdate<CAPACITY, C>) {
+        *update.target.slot_mut(self.storage) = sample;
         self.retained_len = update.retained_len;
         self.next_write = update.next_write;
         self.samples_seen = update.samples_seen;
@@ -427,10 +428,9 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
         let oldest = if self.retained_len == CAPACITY {
             self.next_write
         } else {
-            0
+            IndexBelow::ZERO
         };
-        let physical = ring_add::<CAPACITY>(oldest, index);
-        self.storage[clamped_slot::<CAPACITY>(physical)]
+        *oldest.wrapping_add(index).slot(self.storage)
     }
 
     const fn prospective_view(
@@ -497,7 +497,7 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
         };
         let cleared_samples = self.retained_len;
         self.retained_len = 0;
-        self.next_write = 0;
+        self.next_write = IndexBelow::ZERO;
         self.samples_seen = C::ZERO;
         self.quality = Quality::Complete;
         self.revision = revision;
@@ -514,7 +514,9 @@ c0nst::c0nst! {
         RingCore<'_, CAPACITY, HORIZONS, C, S>
     {
         #[allow(clippy::question_mark)]
-        c0nst fn prepare_update<O: [c0nst] OverflowPolicy>(&self) -> Result<PreparedUpdate<C>, Error>
+        c0nst fn prepare_update<O: [c0nst] OverflowPolicy>(
+            &self,
+        ) -> Result<PreparedUpdate<CAPACITY, C>, Error>
         where
             C: [c0nst] CounterWord,
         {
@@ -525,11 +527,7 @@ c0nst::c0nst! {
                 Ok(counted) => counted,
                 Err(error) => return Err(error),
             };
-            let next_write = if self.next_write + 1 == CAPACITY {
-                0
-            } else {
-                self.next_write + 1
-            };
+            let next_write = self.next_write.wrapping_next();
             let retained_len = if self.retained_len < CAPACITY {
                 self.retained_len + 1
             } else {
@@ -631,8 +629,7 @@ impl<
     S: WindowWord,
 > DeferredRolling<'a, CAPACITY, HORIZONS, D, LAGS, O, C, S>
 {
-    /// Creates an empty engine borrowing `storage`; fails to compile if `D`'s counter cannot hold
-    /// `CAPACITY`, or returns [`Error::InvalidConfiguration`] for invalid capacities, horizons, or lags.
+    /// Creates an empty engine borrowing `storage` (invalid `CAPACITY`, `HORIZONS`, or distribution counter width fails at compile time; invalid horizons or lags return [`Error::InvalidConfiguration`]).
     pub const fn new(
         storage: &'a mut [S; CAPACITY],
         horizons: [usize; HORIZONS],
@@ -879,8 +876,7 @@ impl<
     S: WindowWord,
 > EagerRolling<'a, CAPACITY, HORIZONS, D, LAGS, O, C, S>
 {
-    /// Creates an empty eager engine borrowing `storage`; fails to compile if `D`'s counter cannot
-    /// hold `CAPACITY`, or returns [`Error::InvalidConfiguration`] for invalid capacities, horizons, or lags.
+    /// Creates an empty eager engine borrowing `storage` (invalid `CAPACITY`, `HORIZONS`, or distribution counter width fails at compile time; invalid horizons or lags return [`Error::InvalidConfiguration`]).
     pub const fn new(
         storage: &'a mut [S; CAPACITY],
         horizons: [usize; HORIZONS],
@@ -1246,9 +1242,6 @@ const fn requirements<
 const fn validate_configuration<const CAPACITY: usize, const HORIZONS: usize>(
     horizons: &[usize; HORIZONS],
 ) -> Result<(), Error> {
-    if !rolling_capacities_are_valid::<CAPACITY, HORIZONS>() {
-        return Err(Error::InvalidConfiguration);
-    }
     let mut previous = 0_usize;
     let mut index = 0_usize;
     while index < HORIZONS {
@@ -1301,17 +1294,6 @@ const fn horizons_equal<const HORIZONS: usize>(
         index += 1;
     }
     true
-}
-
-// `base < CAPACITY` and `offset < CAPACITY`.
-#[inline(always)]
-const fn ring_add<const CAPACITY: usize>(base: usize, offset: usize) -> usize {
-    let until_wrap = CAPACITY - base;
-    if offset >= until_wrap {
-        offset - until_wrap
-    } else {
-        base + offset
-    }
 }
 
 #[cfg(test)]
@@ -1624,7 +1606,7 @@ mod tests {
             for (h_idx, &h_len) in [2_usize, 6].iter().enumerate() {
                 let d_res = deferred_p.evaluate(h_idx, &mut ws_p).unwrap();
                 assert_eq!(d_res, eager_p.snapshot().horizon(h_idx).unwrap());
-                let mut oracle = PowerOfTwoHistogram::<4, Checked, u8, S>::new().unwrap();
+                let mut oracle = PowerOfTwoHistogram::<4, Checked, u8, S>::new();
                 for x in suffix(&model_p, h_len) {
                     oracle.update(x).unwrap();
                 }
@@ -2069,14 +2051,8 @@ mod tests {
             linear_rolling_profile::<0, 1, u8, i16>(0, HistogramBounds::new(-1, 1).unwrap(), [0]),
             Err(Error::InvalidConfiguration)
         );
-        assert_eq!(
-            power_of_two_rolling_profile::<0, 1, u8, i16>(0, [0]),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            categorical_rolling_profile::<0, 1, u8, i16>(0, [0]),
-            Err(Error::InvalidConfiguration)
-        );
+        assert!(!rolling_capacities_are_valid::<0, 1>());
+        assert!(!rolling_capacities_are_valid::<257, 1>());
 
         // Lag >= CAPACITY, zero horizon, > CAPACITY horizon, non-increasing horizons.
         let lag_profile = scalar_rolling_profile(0_i16, [4]).unwrap();
@@ -2110,18 +2086,8 @@ mod tests {
             );
         }
 
-        // Invalid static capacity / zero horizons rejected cleanly.
-        let mut empty_ring = [0_i16; 0];
-        let zero_lag = scalar_rolling_profile(0_i16, []).unwrap();
-        assert!(
-            DeferredRolling::<0, 1, _, 0, Checked, u32, i16>::new(&mut empty_ring, [1], zero_lag)
-                .is_err()
-        );
-        assert!(
-            DeferredRolling::<4, 0, _, 0, Checked, u32, i16>::new(&mut ring, [], zero_lag).is_err()
-        );
-
         // Minimal CAPACITY = 1, HORIZONS = 1 with both LAGS = 0 and LAGS = [0].
+        let zero_lag = scalar_rolling_profile(0_i16, []).unwrap();
         let mut ring1 = [0_i16; 1];
         let mut d_nolag =
             DeferredRolling::<1, 1, _, 0, Checked, u32, i16>::new(&mut ring1, [1], zero_lag)

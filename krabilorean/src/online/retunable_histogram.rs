@@ -13,13 +13,6 @@ use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
 
-// Identity for valid histograms (`BINS >= 1`, `index < BINS`); keeps array indexing statically in bounds.
-#[inline(always)]
-const fn clamped_bin<const BINS: usize>(index: usize) -> usize {
-    let last = BINS.saturating_sub(1);
-    if index < last { index } else { last }
-}
-
 c0nst::c0nst! {
     /// Sealed policy selecting the next epoch's inclusive bounds from the current and observed ranges.
     pub c0nst trait RetunePolicy:
@@ -368,8 +361,8 @@ pub struct RetunableHistogram<const BINS: usize, O, P, C: CounterWord, S, B = Hi
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RetunableHistogramDelta<C: CounterWord, S> {
-    counter: HistogramCounter<C>,
+pub(crate) struct RetunableHistogramDelta<const BINS: usize, C: CounterWord, S> {
+    counter: HistogramCounter<BINS, C>,
     active: ObservedEpoch<C, S>,
     quality: Quality,
 }
@@ -569,7 +562,10 @@ c0nst::c0nst! {
         }
 
         #[allow(clippy::question_mark)]
-        c0nst fn prepare_slot(&self, sample: S) -> Result<RetunableHistogramDelta<C, S>, Error>
+        c0nst fn prepare_slot(
+            &self,
+            sample: S,
+        ) -> Result<RetunableHistogramDelta<BINS, C, S>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -621,13 +617,10 @@ c0nst::c0nst! {
                     HistogramClass::Above => {
                         HistogramCounter::Above(self.above.saturating_add(C::ONE))
                     }
-                    HistogramClass::Bin(index) => {
-                        let bin = clamped_bin::<BINS>(index);
-                        HistogramCounter::Bin {
-                            index: bin,
-                            value: self.counts[bin].saturating_add(C::ONE),
-                        }
-                    }
+                    HistogramClass::Bin(index) => HistogramCounter::Bin {
+                        index,
+                        value: index.slot(&self.counts).saturating_add(C::ONE),
+                    },
                 };
             Ok(RetunableHistogramDelta {
                 counter,
@@ -641,12 +634,12 @@ c0nst::c0nst! {
 
         // Out of line to keep composite `AdaptiveProcessor::update` stack frames small.
         #[inline(never)]
-        const fn commit_slot(&mut self, delta: RetunableHistogramDelta<C, S>) {
+        const fn commit_slot(&mut self, delta: RetunableHistogramDelta<BINS, C, S>) {
             match delta.counter {
                 HistogramCounter::Below(value) => self.below = value,
                 HistogramCounter::Above(value) => self.above = value,
                 HistogramCounter::Bin { index, value } => {
-                    self.counts[clamped_bin::<BINS>(index)] = value;
+                    *index.slot_mut(&mut self.counts) = value;
                 }
             }
             self.active = Some(delta.active);
@@ -740,7 +733,7 @@ c0nst::c0nst! {
         B: [c0nst] RetunableBounds<S>,
     > Slot<S> for RetunableHistogram<BINS, O, P, C, S, B>
     {
-        type Delta = RetunableHistogramDelta<C, S>;
+        type Delta = RetunableHistogramDelta<BINS, C, S>;
         type Snapshot<'a>
             = RetunableHistogramSnapshot<'a, BINS, C, S>
         where
