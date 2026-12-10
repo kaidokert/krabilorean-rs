@@ -207,7 +207,10 @@ macro_rules! window_lane {
         $wide:ty,
         $unsigned:ty,
         $ratio:path,
+        $proven_ratio:path,
         |$sample:ident| $sample_square:expr,
+        |$index:ident, $weighted:ident| $weighted_sample:expr,
+        |$count:ident, $centered_sample:ident, $window_sum:ident| $centered_value:expr,
         |$sum:ident, $difference:ident| $add_cube:expr
     ) => {
         c0nst::c0nst! {
@@ -231,13 +234,23 @@ macro_rules! window_lane {
                 }
 
                 #[inline(always)]
-                fn from_centered_i64(value: i64, _: crate::sealed::Internal) -> Self {
-                    value as Self
+                fn sample_square($sample: i64) -> $unsigned {
+                    $sample_square
                 }
 
                 #[inline(always)]
-                fn sample_square($sample: i64) -> $unsigned {
-                    $sample_square
+                fn weighted_sample($index: u32, $weighted: i64) -> i64 {
+                    $weighted_sample
+                }
+
+                #[inline(always)]
+                fn centered_sample(
+                    $count: u32,
+                    $centered_sample: i64,
+                    $window_sum: i64,
+                    _: crate::sealed::Internal,
+                ) -> Self {
+                    $centered_value
                 }
 
                 #[inline(always)]
@@ -346,6 +359,15 @@ macro_rules! window_lane {
                 ) -> Result<i32, crate::Error> {
                     $ratio(numerator, denominator)
                 }
+
+                #[inline(always)]
+                fn proven_ratio_to_q30(
+                    numerator: $wide,
+                    denominator: $unsigned,
+                    _: crate::sealed::Internal,
+                ) -> i32 {
+                    $proven_ratio(numerator, denominator)
+                }
             }
         }
     };
@@ -358,7 +380,16 @@ window_lane!(
     i64,
     u64,
     crate::arithmetic::ratio_to_q30,
-    |sample| (sample * sample) as u64,
+    crate::arithmetic::proven_ratio_to_q30,
+    // `|sample| <= 2^16 - 1`, so its square fits `u32` without a 64-bit multiply.
+    |sample| {
+        let magnitude = sample.unsigned_abs() as u32;
+        (magnitude * magnitude) as u64
+    },
+    // `index < 256` and `|sample| < 2^16`: `|index * sample| < 2^24`.
+    |index, sample| ((index as i32) * (sample as i32)) as i64,
+    // `count <= 256`, `|sample| < 2^16`, and `|sum| < 2^24`: `count * sample - sum` fits `±2^25`.
+    |count, sample, sum| (count as i32) * (sample as i32) - (sum as i32),
     // `|difference| < 2^16`: `difference^3 < 2^48`, and `<= 255` cubes stay below `2^56`.
     |sum, difference| sum + (difference * difference) * difference
 );
@@ -368,10 +399,15 @@ window_lane!(
     i128,
     u128,
     crate::arithmetic::ratio_to_q30_wide,
+    crate::arithmetic::proven_ratio_to_q30_wide,
     |sample| {
         let magnitude = sample.unsigned_abs();
         (magnitude * magnitude) as u128
     },
+    // `index < 256` and `|sample| < 2^32`: `|index * sample| < 2^40`.
+    |index, sample| (index as i64) * sample,
+    // `count <= 256`, `|sample| < 2^32`, and `|sum| < 2^40`: `count * sample - sum` fits `±2^41`.
+    |count, sample, sum| (count as i64) * sample - sum,
     |sum, difference| {
         // `|difference| < 2^32`: `magnitude^2` fits `u64`, and `<= 255` cubes stay below `2^104`.
         let magnitude = difference.unsigned_abs();
@@ -1489,6 +1525,59 @@ mod tests {
         assert_eq!(DIFF, 22);
         assert_eq!(SUM, -12);
         assert_eq!(BOUNDS, crate::histogram::HistogramBounds::new(-15, -8).ok());
+    }
+
+    #[test]
+    fn narrow_lane_products_match_i64_at_extreme_words() {
+        use crate::rolling::MAX_PROVEN_ROLLING_SAMPLES;
+        use crate::sealed::{Internal, WindowLane};
+        let max = MAX_PROVEN_ROLLING_SAMPLES as i64;
+        for sample in [
+            i64::from(i8::MIN),
+            i64::from(u8::MAX),
+            i64::from(i16::MIN),
+            i64::from(i16::MAX),
+            i64::from(u16::MAX),
+            0,
+            -1,
+        ] {
+            assert_eq!(
+                <i32 as WindowLane>::sample_square(sample),
+                (sample * sample) as u64
+            );
+            for index in [0, 1, max - 1] {
+                assert_eq!(
+                    <i32 as WindowLane>::weighted_sample(index as u32, sample),
+                    index * sample
+                );
+            }
+            for count in [1, max] {
+                for sum in [count * i64::from(i16::MIN), 0, count * i64::from(u16::MAX)] {
+                    assert_eq!(
+                        i64::from(<i32 as WindowLane>::centered_sample(
+                            count as u32,
+                            sample,
+                            sum,
+                            Internal::new()
+                        )),
+                        count * sample - sum
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            <i64 as WindowLane>::weighted_sample(255, i64::from(u32::MAX)),
+            255 * i64::from(u32::MAX)
+        );
+        assert_eq!(
+            <i64 as WindowLane>::centered_sample(
+                256,
+                i64::from(i32::MIN),
+                256 * i64::from(i32::MAX),
+                Internal::new()
+            ),
+            256 * i64::from(i32::MIN) - 256 * i64::from(i32::MAX)
+        );
     }
 
     #[test]

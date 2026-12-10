@@ -347,15 +347,15 @@ pub(crate) const fn isqrt(value: u128) -> u128 {
 
 /// Wide (`i128` / `u128`) counterpart of [`ratio_to_q30`].
 pub(crate) const fn ratio_to_q30_wide(numerator: i128, denominator: u128) -> Result<i32, Error> {
-    if denominator == 0 {
+    if denominator == 0 || numerator.unsigned_abs() > denominator {
         return Err(Error::InvalidConfiguration);
     }
+    Ok(proven_ratio_to_q30_wide(numerator, denominator))
+}
 
+/// Infallible wide signed Q30 ratio for caller-proven `denominator > 0` and `|numerator| <= denominator`.
+pub(crate) const fn proven_ratio_to_q30_wide(numerator: i128, denominator: u128) -> i32 {
     let magnitude = numerator.unsigned_abs();
-    if magnitude > denominator {
-        return Err(Error::InvalidConfiguration);
-    }
-
     let whole = magnitude == denominator;
     let mut remainder = if whole { 0 } else { magnitude };
     let mut fraction = 0_u32;
@@ -381,20 +381,20 @@ pub(crate) const fn ratio_to_q30_wide(numerator: i128, denominator: u128) -> Res
     } else {
         positive
     };
-    Ok(signed as i32)
+    signed as i32
 }
 
 /// Truncating signed Q30 ratio `numerator / denominator` for ratios in `[-1, 1]` (`±1 -> ±2^30`).
 pub(crate) const fn ratio_to_q30(numerator: i64, denominator: u64) -> Result<i32, Error> {
-    if denominator == 0 {
+    if denominator == 0 || numerator.unsigned_abs() > denominator {
         return Err(Error::InvalidConfiguration);
     }
+    Ok(proven_ratio_to_q30(numerator, denominator))
+}
 
+/// Infallible signed Q30 ratio for caller-proven `denominator > 0` and `|numerator| <= denominator`.
+pub(crate) const fn proven_ratio_to_q30(numerator: i64, denominator: u64) -> i32 {
     let magnitude = numerator.unsigned_abs();
-    if magnitude > denominator {
-        return Err(Error::InvalidConfiguration);
-    }
-
     let whole = magnitude == denominator;
     let mut remainder = if whole { 0 } else { magnitude };
     let mut fraction = 0_u32;
@@ -420,7 +420,7 @@ pub(crate) const fn ratio_to_q30(numerator: i64, denominator: u64) -> Result<i32
     } else {
         positive
     };
-    Ok(signed as i32)
+    signed as i32
 }
 
 /// Truncated `log2(value)` in unsigned Q16 (63-bit mantissa); `0` for `value <= 1`.

@@ -7,7 +7,7 @@ use crate::rolling::MAX_PROVEN_ROLLING_SAMPLES;
 use crate::rolling::distribution::Distribution;
 use crate::sample::WindowWord;
 use crate::sealed::{SumOps, WindowLane};
-use crate::view::SampleView;
+use crate::view::SampleRun;
 
 /// Signed centered product-sum type at word `S` (`i64` for 8/16-bit words, `i128` for 32-bit words).
 pub type RollingProductSum<S> = <<S as WindowWord>::Centered as WindowLane>::Wide;
@@ -177,7 +177,7 @@ pub struct EvaluationWork {
     pub lag_pair_products: u32,
     /// Two sample reads per selected lag pair.
     pub lag_pair_reads: u32,
-    /// Total calls to [`SampleView::sample`] on success (upper bound on error).
+    /// Total sample reads on success (upper bound on error).
     pub total_sample_reads: u32,
 }
 
@@ -269,13 +269,12 @@ c0nst::c0nst! {
     pub(crate) c0nst fn evaluate<
         S: [c0nst] WindowWord,
         D: [c0nst] Distribution<S>,
-        V: [c0nst] SampleView<S> + ?Sized,
         const LAGS: usize,
     >(
         threshold: S,
         distribution: &D,
         selected_lags: &[u8; LAGS],
-        samples: &V,
+        samples: SampleRun<'_, S>,
     ) -> Result<HorizonState<D::State, LAGS, S>, Error>
     where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
@@ -294,13 +293,12 @@ c0nst::c0nst! {
     pub(crate) c0nst fn evaluate_into<
         S: [c0nst] WindowWord,
         D: [c0nst] Distribution<S>,
-        V: [c0nst] SampleView<S> + ?Sized,
         const LAGS: usize,
     >(
         threshold: S,
         distribution: &D,
         selected_lags: &[u8; LAGS],
-        samples: &V,
+        samples: SampleRun<'_, S>,
         state: &mut HorizonState<D::State, LAGS, S>,
     ) -> Result<(), Error>
     where
@@ -312,40 +310,34 @@ c0nst::c0nst! {
             return Err(Error::CapacityExceeded);
         }
         if let Err(error) =
-            distribution.evaluate(samples, &mut state.distribution, crate::sealed::Internal::new())
+            distribution.evaluate(&samples, &mut state.distribution, crate::sealed::Internal::new())
         {
             return Err(error);
         }
-        evaluate_scalars_and_lags::<S, V>(
+        evaluate_scalars_and_lags::<S>(
             threshold,
             selected_lags,
             samples,
-            len,
             &mut state.scalars,
             &mut state.lags,
-        )
+        );
+        Ok(())
     }
 
-    // Out of line and independent of `D` and `LAGS` so one kernel serves all distribution and lag counts.
+    // Out of line and independent of `D`, `LAGS`, and the ring layout so one kernel per word serves all engines.
     #[inline(never)]
-    #[allow(clippy::question_mark)]
-    c0nst fn evaluate_scalars_and_lags<
-        S: [c0nst] WindowWord,
-        V: [c0nst] SampleView<S> + ?Sized,
-    >(
+    c0nst fn evaluate_scalars_and_lags<S: [c0nst] WindowWord>(
         threshold: S,
         selected_lags: &[u8],
-        samples: &V,
-        len: usize,
+        samples: SampleRun<'_, S>,
         scalars_out: &mut Option<RollingScalars<S>>,
         lags_out: &mut [SelectedLag<S>],
-    ) -> Result<(), Error>
-    where
+    ) where
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         S::Sum: [c0nst] SumOps<S::SquareSum, S::Mean>,
     {
-        let count = len as u32;
-        let Some(nonzero_count) = NonZeroU32::new(count) else {
+        let mut cursor = samples.cursor();
+        let Some(first) = cursor.next() else {
             *scalars_out = None;
             let mut lag_rest = selected_lags;
             let mut out_rest = lags_out;
@@ -354,13 +346,14 @@ c0nst::c0nst! {
                 lag_rest = next_lags;
                 out_rest = next_out;
             }
-            return Ok(());
+            return;
         };
+        let len = samples.len();
+        // `cursor.next()` yielded a sample, so `1 <= len <= MAX_PROVEN_ROLLING_SAMPLES (256)`.
+        let count = len as u32;
+        let nonzero_count = NonZeroU32::MIN.saturating_add(count - 1);
 
         let internal = crate::sealed::Internal::new();
-        let Some(first) = samples.sample(0) else {
-            return Err(Error::ViewContractViolation);
-        };
         let first_i64 = first.to_i64();
         let mut minimum = first;
         let mut maximum = first;
@@ -387,10 +380,7 @@ c0nst::c0nst! {
 
         // `len <= MAX_PROVEN_ROLLING_SAMPLES (256)`: sums, squares, weighted sums, and differences fit without overflow.
         let mut index = 1_usize;
-        while index < len {
-            let Some(sample) = samples.sample(index) else {
-                return Err(Error::ViewContractViolation);
-            };
+        while let Some(sample) = cursor.next() {
             if minimum.above(sample) {
                 minimum = sample;
             }
@@ -403,7 +393,8 @@ c0nst::c0nst! {
                 sum_of_squares,
                 <S::Centered as WindowLane>::sample_square(sample_i64),
             );
-            weighted_sum += (index as i64) * sample_i64;
+            weighted_sum +=
+                <S::Centered as WindowLane>::weighted_sample(index as u32, sample_i64);
             absolute_sum += crate::sealed::SampleWord::absolute_difference(sample, previous);
             let previous_high = previous.at_or_above(threshold);
             let current_high = sample.at_or_above(threshold);
@@ -432,7 +423,6 @@ c0nst::c0nst! {
             index += 1;
         }
 
-        let count_i64 = count as i64;
         let count_u64 = widen_count(nonzero_count);
         let word_sum =
             <S::Sum as SumOps<S::SquareSum, S::Mean>>::from_proven_window_sum(sum, internal);
@@ -486,7 +476,7 @@ c0nst::c0nst! {
         });
 
         if selected_lags.is_empty() {
-            return Ok(());
+            return;
         }
         // `sum((N * x[i] - sum)^2) = N * (N * sum(x^2) - sum^2) = N * variance_numerator`;
         // for `N <= 256`, this stays `<= 2^54 < u64::MAX` (8/16-bit) and `<= 2^86 < u128::MAX` (32-bit).
@@ -506,27 +496,28 @@ c0nst::c0nst! {
             }
             let pairs = len - lag_usize;
             let mut centered_product_sum = <S::Centered as WindowLane>::ZERO_WIDE;
-            let mut pair_index = 0_usize;
-            while pair_index < pairs {
-                let Some(left) = samples.sample(pair_index) else {
-                    return Err(Error::ViewContractViolation);
-                };
-                let Some(right) = samples.sample(pair_index + lag_usize) else {
-                    return Err(Error::ViewContractViolation);
-                };
-                let left_centered = <S::Centered as WindowLane>::from_centered_i64(
-                    count_i64 * left.to_i64() - sum,
-                    internal,
-                );
-                let right_centered = <S::Centered as WindowLane>::from_centered_i64(
-                    count_i64 * right.to_i64() - sum,
-                    internal,
-                );
-                centered_product_sum = <S::Centered as WindowLane>::wrapping_add_wide(
-                    centered_product_sum,
-                    left_centered.product(right_centered),
-                );
-                pair_index += 1;
+            let mut left_cursor = samples.cursor();
+            let mut right_cursor = samples.cursor();
+            right_cursor.skip(lag_usize);
+            while let Some(right) = right_cursor.next() {
+                if let Some(left) = left_cursor.next() {
+                    let left_centered = <S::Centered as WindowLane>::centered_sample(
+                        count,
+                        left.to_i64(),
+                        sum,
+                        internal,
+                    );
+                    let right_centered = <S::Centered as WindowLane>::centered_sample(
+                        count,
+                        right.to_i64(),
+                        sum,
+                        internal,
+                    );
+                    centered_product_sum = <S::Centered as WindowLane>::wrapping_add_wide(
+                        centered_product_sum,
+                        left_centered.product(right_centered),
+                    );
+                }
             }
             // `count <= 256` and `1 <= pairs <= 256`, so `count^2 * pairs <= 2^24` fits `NonZeroU32`.
             let cov_denom_raw = (count * count) * (pairs as u32);
@@ -534,11 +525,12 @@ c0nst::c0nst! {
             let autocorrelation = if energy_is_zero {
                 LagAutocorrelation::ZeroVariance
             } else {
-                let value_q30 =
-                    match <S::Centered as WindowLane>::ratio_to_q30(centered_product_sum, energy) {
-                        Ok(value) => value,
-                        Err(error) => return Err(error),
-                    };
+                // `energy > 0`, and Cauchy-Schwarz over the immutable run bounds `|centered_product_sum| <= energy`.
+                let value_q30 = <S::Centered as WindowLane>::proven_ratio_to_q30(
+                    centered_product_sum,
+                    energy,
+                    internal,
+                );
                 LagAutocorrelation::Defined {
                     value_q30,
                     quality: Quality::Approximate,
@@ -557,97 +549,28 @@ c0nst::c0nst! {
             lag_rest = next_lags;
             out_rest = next_out;
         }
-        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use core::cell::Cell;
-
     use super::{LagAutocorrelation, evaluate, work};
+    use crate::online::PowerOfTwoHistogram;
+    use crate::policy::Checked;
     use crate::rolling::MAX_PROVEN_ROLLING_SAMPLES;
-    use crate::rolling::distribution::{NoDistribution, RollingPowerOfTwoHistogram};
-    use crate::view::SampleView;
+    use crate::rolling::distribution::{Distribution, NoDistribution, RollingPowerOfTwoHistogram};
+    use crate::sealed::Internal;
+    use crate::view::SampleRun;
     use crate::{Error, Quality};
 
-    struct CountingView<'a> {
-        samples: &'a [i16],
-        reads: Cell<usize>,
-    }
-
-    impl SampleView<i16> for CountingView<'_> {
-        fn len(&self) -> usize {
-            self.samples.len()
-        }
-
-        fn sample(&self, index: usize) -> Option<i16> {
-            self.reads.set(self.reads.get().saturating_add(1));
-            self.samples.get(index).copied()
-        }
-    }
-
-    /// Fails at the `fail_at`-th call to `sample`.
-    struct FailAtReadView<'a> {
-        samples: &'a [i16],
-        reads: Cell<usize>,
-        fail_at: usize,
-    }
-
-    impl SampleView<i16> for FailAtReadView<'_> {
-        fn len(&self) -> usize {
-            self.samples.len()
-        }
-
-        fn sample(&self, index: usize) -> Option<i16> {
-            let call = self.reads.get();
-            self.reads.set(call + 1);
-            if call == self.fail_at {
-                None
-            } else {
-                self.samples.get(index).copied()
-            }
-        }
-    }
-
-    /// Mutates sample values on the lag-pair pass to violate view stability (`|num| > energy`).
-    struct UnstableView {
-        reads: Cell<usize>,
-    }
-
-    impl SampleView<i16> for UnstableView {
-        fn len(&self) -> usize {
-            2
-        }
-
-        fn sample(&self, index: usize) -> Option<i16> {
-            let call = self.reads.get();
-            self.reads.set(call + 1);
-            if call < 2 {
-                // Scalar pass sees `[0, 1]` -> `sum = 1, variance_numerator = 1, energy = 2`.
-                Some(index as i16)
-            } else {
-                // Lag-pair pass sees `[100, 100]` -> `|centered_product_sum| >> energy`.
-                Some(100)
-            }
-        }
-    }
-
     #[test]
-    fn declared_reads_equal_executed_reads_and_overflow_bounds_hold() {
+    fn declared_work_and_overflow_bounds_hold() {
         let lags = [0, 1, 3];
         let samples = [-32, 5, 5, 64];
 
-        let scalar_view = CountingView {
-            samples: &samples,
-            reads: Cell::new(0),
-        };
-        let state = evaluate(0, &NoDistribution, &lags, &scalar_view).expect("valid bounded view");
+        let state = evaluate(0, &NoDistribution, &lags, SampleRun::from_slice(&samples))
+            .expect("valid bounded run");
         let scalar_work = work::<i16, NoDistribution, 3>(samples.len(), &lags).expect("work");
-        assert_eq!(
-            scalar_view.reads.get(),
-            scalar_work.total_sample_reads as usize
-        );
         assert_eq!(scalar_work.scalar_reads, samples.len() as u32);
         assert_eq!(scalar_work.total_sample_reads, 20);
         assert_eq!(
@@ -658,35 +581,29 @@ mod tests {
             }
         );
 
-        let distribution_view = CountingView {
-            samples: &samples,
-            reads: Cell::new(0),
-        };
         let distribution = RollingPowerOfTwoHistogram::<32, u32, i16>::new();
-        evaluate(0, &distribution, &lags, &distribution_view).expect("valid bounded view");
+        let dist_state = evaluate(0, &distribution, &lags, SampleRun::from_slice(&samples))
+            .expect("valid bounded run");
+        let mut expected_hist = PowerOfTwoHistogram::<32, Checked, u32, i16>::new();
+        for sample in samples {
+            expected_hist.update(sample).expect("exact");
+        }
+        assert_eq!(
+            distribution.snapshot(&dist_state.distribution, Internal::new()),
+            expected_hist.snapshot()
+        );
         let distribution_work =
             work::<i16, RollingPowerOfTwoHistogram<32, u32, i16>, 3>(samples.len(), &lags)
                 .expect("work");
-        assert_eq!(
-            distribution_view.reads.get(),
-            distribution_work.total_sample_reads as usize
-        );
         assert_eq!(distribution_work.distribution_reads, samples.len() as u32);
         assert_eq!(distribution_work.total_sample_reads, 24);
 
         // Zero-lag work executes the `selected_lags.is_empty()` path with zero lag reads.
-        let no_lag_view = CountingView {
-            samples: &samples,
-            reads: Cell::new(0),
-        };
-        let no_lag_state = evaluate(0, &NoDistribution, &[], &no_lag_view).expect("valid");
+        let no_lag_state =
+            evaluate(0, &NoDistribution, &[], SampleRun::from_slice(&samples)).expect("valid");
         let no_lag_work = work::<i16, NoDistribution, 0>(samples.len(), &[]).expect("work");
         assert_eq!(no_lag_work.lag_pair_reads, 0);
         assert_eq!(no_lag_work.total_sample_reads, 4);
-        assert_eq!(
-            no_lag_view.reads.get(),
-            no_lag_work.total_sample_reads as usize
-        );
         assert_eq!(no_lag_state.scalars.unwrap().samples.get(), 4);
 
         // Horizons above MAX_PROVEN_ROLLING_SAMPLES are rejected with CapacityExceeded.
@@ -697,45 +614,33 @@ mod tests {
     }
 
     #[test]
-    fn capacity_contract_violations_and_unstable_views_return_errors() {
+    fn horizons_above_the_proven_bound_return_capacity_exceeded() {
         let too_long = [0_i16; MAX_PROVEN_ROLLING_SAMPLES + 1];
         assert_eq!(
-            evaluate(0, &NoDistribution, &[0], &too_long[..]),
+            evaluate(0, &NoDistribution, &[0], SampleRun::from_slice(&too_long)),
             Err(Error::CapacityExceeded)
-        );
-
-        let samples = [1_i16, -2, 3];
-        // Fail on: first sample (0), scalar loop (1), lag left (3), lag right (4).
-        for fail_at in [0, 1, 3, 4] {
-            let view = FailAtReadView {
-                samples: &samples,
-                reads: Cell::new(0),
-                fail_at,
-            };
-            assert_eq!(
-                evaluate(0, &NoDistribution, &[1], &view),
-                Err(Error::ViewContractViolation),
-                "fail_at={fail_at}"
-            );
-        }
-
-        // Unstable view causing `|centered_product_sum| > energy` surfaces InvalidConfiguration.
-        let unstable = UnstableView {
-            reads: Cell::new(0),
-        };
-        assert_eq!(
-            evaluate(0, &NoDistribution, &[0], &unstable),
-            Err(Error::InvalidConfiguration)
         );
     }
 
     #[test]
     fn empty_single_constant_and_extreme_256_sample_horizons_hold() {
-        let empty = evaluate(0_i16, &NoDistribution, &[0, 1], &[0_i16; 0][..]).unwrap();
+        let empty = evaluate(
+            0_i16,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&[0_i16; 0][..]),
+        )
+        .unwrap();
         assert_eq!(empty.scalars, None);
         assert_eq!(empty.lags[0].pairs, 0);
 
-        let single = evaluate(0_i16, &NoDistribution, &[0, 1], &[5_i16]).unwrap();
+        let single = evaluate(
+            0_i16,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&[5_i16]),
+        )
+        .unwrap();
         let sc = single.scalars.expect("non-empty");
         assert_eq!(sc.samples.get(), 1);
         assert_eq!(sc.trend, None);
@@ -786,7 +691,13 @@ mod tests {
         }
 
         let all_u32_max = [u32::MAX; MAX_PROVEN_ROLLING_SAMPLES];
-        let st_u32_max = evaluate(1_u32, &NoDistribution, &[0, 1], &all_u32_max[..]).unwrap();
+        let st_u32_max = evaluate(
+            1_u32,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&all_u32_max[..]),
+        )
+        .unwrap();
         let v_u32_max: [i128; MAX_PROVEN_ROLLING_SAMPLES] =
             [i128::from(u32::MAX); MAX_PROVEN_ROLLING_SAMPLES];
         check_trend_and_var(&v_u32_max, st_u32_max.scalars.unwrap());
@@ -797,7 +708,13 @@ mod tests {
             step_u32[i] = if i <= 170 { u32::MAX } else { 0 };
             v_step_u32[i] = i128::from(step_u32[i]);
         }
-        let st_step_u32 = evaluate(1_u32, &NoDistribution, &[0, 1], &step_u32[..]).unwrap();
+        let st_step_u32 = evaluate(
+            1_u32,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&step_u32[..]),
+        )
+        .unwrap();
         let sc_step_u32 = st_step_u32.scalars.unwrap();
         assert_eq!(sc_step_u32.runs.prefix, 171);
         assert_eq!(sc_step_u32.runs.suffix, 0);
@@ -805,7 +722,13 @@ mod tests {
         check_trend_and_var(&v_step_u32, sc_step_u32);
 
         let all_i32_min = [i32::MIN; MAX_PROVEN_ROLLING_SAMPLES];
-        let st_i32_min = evaluate(0_i32, &NoDistribution, &[0, 1], &all_i32_min[..]).unwrap();
+        let st_i32_min = evaluate(
+            0_i32,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&all_i32_min[..]),
+        )
+        .unwrap();
         let v_i32_min = [i128::from(i32::MIN); MAX_PROVEN_ROLLING_SAMPLES];
         check_trend_and_var(&v_i32_min, st_i32_min.scalars.unwrap());
 
@@ -815,7 +738,13 @@ mod tests {
             step_i32[i] = if i <= 170 { i32::MAX } else { i32::MIN };
             v_step_i32[i] = i128::from(step_i32[i]);
         }
-        let st_step_i32 = evaluate(0_i32, &NoDistribution, &[0, 1], &step_i32[..]).unwrap();
+        let st_step_i32 = evaluate(
+            0_i32,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&step_i32[..]),
+        )
+        .unwrap();
         check_trend_and_var(&v_step_i32, st_step_i32.scalars.unwrap());
 
         let mut alt_i32 = [0_i32; MAX_PROVEN_ROLLING_SAMPLES];
@@ -824,7 +753,13 @@ mod tests {
             alt_i32[i] = if i % 2 == 0 { i32::MIN } else { i32::MAX };
             v_alt_i32[i] = i128::from(alt_i32[i]);
         }
-        let st_alt_i32 = evaluate(0_i32, &NoDistribution, &[0, 1], &alt_i32[..]).unwrap();
+        let st_alt_i32 = evaluate(
+            0_i32,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&alt_i32[..]),
+        )
+        .unwrap();
         let sc_alt_i32 = st_alt_i32.scalars.unwrap();
         assert_eq!(sc_alt_i32.crossings.crossings, 255);
         check_trend_and_var(&v_alt_i32, sc_alt_i32);
@@ -849,7 +784,13 @@ mod tests {
             alt_u16[i] = if i % 2 == 0 { 0 } else { u16::MAX };
             v_alt_u16[i] = i128::from(alt_u16[i]);
         }
-        let st_alt_u16 = evaluate(1_u16, &NoDistribution, &[0, 1], &alt_u16[..]).unwrap();
+        let st_alt_u16 = evaluate(
+            1_u16,
+            &NoDistribution,
+            &[0, 1],
+            SampleRun::from_slice(&alt_u16[..]),
+        )
+        .unwrap();
         check_trend_and_var(&v_alt_u16, st_alt_u16.scalars.unwrap());
         assert_eq!(
             st_alt_u16.lags[0].autocorrelation,
