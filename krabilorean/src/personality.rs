@@ -85,10 +85,17 @@ impl<const MAX_SAMPLES: u32> BoundedExact64<MAX_SAMPLES> {
         BoundedExact64Plan::new::<S>(MAX_SAMPLES, maximum_sample_magnitude)
     }
 
-    /// Evaluates exact population variance from a shared centered artifact.
+    /// Evaluates exact population variance from a shared centered artifact, rejecting `MAX_SAMPLES
+    /// == 0` or artifacts exceeding `MAX_SAMPLES`.
     pub const fn variance_with_artifact(
         artifact: BoundedCenteredArtifact64,
     ) -> Result<BoundedVariance64, Error> {
+        if MAX_SAMPLES == 0 {
+            return Err(Error::InvalidConfiguration);
+        }
+        if artifact.samples.get() > MAX_SAMPLES {
+            return Err(Error::CapacityExceeded);
+        }
         bounded_variance_with_artifact(artifact)
     }
 }
@@ -135,6 +142,37 @@ c0nst::c0nst! {
                 return Err(Error::InvalidConfiguration);
             }
             bounded_centered_artifact_with_plan(samples, plan)
+        }
+
+        /// Binds `samples` to its exact centered artifact for multi-lag correlation reuse.
+        pub c0nst fn centered_window<'a, S, V>(
+            samples: &'a V,
+            maximum_sample_magnitude: u32,
+        ) -> Result<BoundedCenteredWindow64<'a, V, S>, Error>
+        where
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S> + ?Sized,
+        {
+            let plan = crate::const_try!(BoundedExact64Plan::new::<S>(
+                MAX_SAMPLES,
+                maximum_sample_magnitude,
+            ));
+            bounded_centered_window_with_plan(samples, plan)
+        }
+
+        /// Binds `samples` to its exact centered artifact using a reusable construction-time proof.
+        pub c0nst fn centered_window_with_plan<'a, S, V>(
+            samples: &'a V,
+            plan: BoundedExact64Plan,
+        ) -> Result<BoundedCenteredWindow64<'a, V, S>, Error>
+        where
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S> + ?Sized,
+        {
+            if plan.maximum_samples.get() != MAX_SAMPLES {
+                return Err(Error::InvalidConfiguration);
+            }
+            bounded_centered_window_with_plan(samples, plan)
         }
     }
 }
@@ -196,11 +234,28 @@ c0nst::c0nst! {
             limb_centered_artifact(samples, maximum_sample_magnitude)
         }
 
+        /// Binds `samples` to its limb-exact centered artifact for multi-lag correlation reuse.
+        pub c0nst fn centered_window<'a, S, V>(
+            samples: &'a V,
+            maximum_sample_magnitude: u32,
+        ) -> Result<LimbCenteredWindow32<'a, V, S>, Error>
+        where
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S> + ?Sized,
+        {
+            limb_centered_window(samples, maximum_sample_magnitude)
+        }
+
         /// Evaluates exact population variance through the limb-exact centered path.
         pub c0nst fn variance<S: [c0nst] PersonalityWord>(
             samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
             maximum_sample_magnitude: u32,
         ) -> Result<LimbVariance32, Error> {
+            let count = crate::const_try!(validated_32_count::<S>(
+                samples.len(),
+                maximum_sample_magnitude,
+            ));
+            crate::const_try!(cube_u32(count));
             let artifact = crate::const_try!(limb_centered_artifact(
                 samples,
                 maximum_sample_magnitude,
@@ -260,6 +315,47 @@ c0nst::c0nst! {
             R: [c0nst] BinaryShiftRounding,
         {
             block_centered_artifact_with_plan(samples, maximum_sample_magnitude, plan)
+        }
+
+        /// Binds `samples` to its centered block artifact for multi-lag correlation reuse.
+        pub c0nst fn centered_window<'a, S, V>(
+            samples: &'a V,
+            maximum_sample_magnitude: u32,
+        ) -> Result<BlockCenteredWindow32<'a, SIGNIFICAND_BITS, R, V, S>, Error>
+        where
+            R: [c0nst] BinaryShiftRounding,
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S> + ?Sized,
+        {
+            block_centered_window(samples, maximum_sample_magnitude)
+        }
+
+        /// Binds `samples` to a centered block artifact subject to `precision`.
+        pub c0nst fn centered_window_with_precision<'a, S, V>(
+            samples: &'a V,
+            maximum_sample_magnitude: u32,
+            precision: BlockPrecisionPolicy,
+        ) -> Result<BlockCenteredWindow32<'a, SIGNIFICAND_BITS, R, V, S>, Error>
+        where
+            R: [c0nst] BinaryShiftRounding,
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S> + ?Sized,
+        {
+            block_centered_window_with_precision(samples, maximum_sample_magnitude, precision)
+        }
+
+        /// Binds `samples` to a centered block artifact using one caller-approved fixed scale plan.
+        pub c0nst fn centered_window_with_plan<'a, S, V>(
+            samples: &'a V,
+            maximum_sample_magnitude: u32,
+            plan: BlockScalePlan<SIGNIFICAND_BITS>,
+        ) -> Result<BlockCenteredWindow32<'a, SIGNIFICAND_BITS, R, V, S>, Error>
+        where
+            R: [c0nst] BinaryShiftRounding,
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S> + ?Sized,
+        {
+            block_centered_window_with_plan(samples, maximum_sample_magnitude, plan)
         }
 
         /// Evaluates two-pass population variance under a caller-owned magnitude envelope.
@@ -545,6 +641,15 @@ impl DoubleWord32 {
             return Err(Error::Overflow);
         }
         Ok(self.double_proven())
+    }
+
+    /// Exact `self + right`; callers must hold `self + right <= u64::MAX`.
+    const fn add_word_proven(self, right: u32) -> Self {
+        let (low, carry) = self.low.overflowing_add(right);
+        Self {
+            low,
+            high: self.high + carry as u32,
+        }
     }
 
     /// Exact `self - right`; callers must hold `self >= right`.
@@ -1617,6 +1722,39 @@ impl BoundedExact64Plan {
     }
 }
 
+/// Borrowed sample view bound to its [`BoundedCenteredArtifact64`] for multi-lag correlation.
+#[derive(Debug, Eq, PartialEq)]
+pub struct BoundedCenteredWindow64<'a, V: ?Sized, S> {
+    samples: &'a V,
+    artifact: BoundedCenteredArtifact64,
+    word: PhantomData<fn() -> S>,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Option<BoundedCenteredWindow64<'_, [i16], i16>>>()
+        == core::mem::size_of::<BoundedCenteredWindow64<'_, [i16], i16>>()
+);
+
+impl<V: ?Sized, S> Copy for BoundedCenteredWindow64<'_, V, S> {}
+
+impl<V: ?Sized, S> Clone for BoundedCenteredWindow64<'_, V, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V: ?Sized, S> BoundedCenteredWindow64<'_, V, S> {
+    /// Returns the owned centered artifact summary.
+    pub const fn artifact(self) -> BoundedCenteredArtifact64 {
+        self.artifact
+    }
+
+    /// Evaluates exact population variance from the bound centered artifact.
+    pub const fn variance(self) -> Result<BoundedVariance64, Error> {
+        bounded_variance_with_artifact(self.artifact)
+    }
+}
+
 c0nst::c0nst! {
     c0nst fn bounded_exact_variance<const MAX_SAMPLES: u32, S: [c0nst] PersonalityWord>(
         samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
@@ -1633,6 +1771,8 @@ c0nst::c0nst! {
         samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
         plan: BoundedExact64Plan,
     ) -> Result<BoundedVariance64, Error> {
+        let count = crate::const_try!(validated_bounded_count(samples.len(), plan));
+        crate::const_try!(cube_u64(count));
         let artifact = crate::const_try!(bounded_centered_artifact_with_plan(samples, plan));
         bounded_variance_with_artifact(artifact)
     }
@@ -1642,15 +1782,9 @@ c0nst::c0nst! {
         samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
         plan: BoundedExact64Plan,
     ) -> Result<BoundedCenteredArtifact64, Error> {
-        let len = samples.len();
-        if len == 0 {
-            return Err(Error::EmptyInput);
-        }
-        if (len as u64) > (plan.maximum_samples.get() as u64) {
-            return Err(Error::CapacityExceeded);
-        }
-        let count = len as u32;
-        let nonzero_count = NonZeroU32::MIN.saturating_add(count - 1);
+        let nonzero_count = crate::const_try!(validated_bounded_count(samples.len(), plan));
+        let count = nonzero_count.get();
+        let len = count as usize;
         let max_mag = plan.maximum_sample_magnitude as u64;
 
         let mut sum = 0_i64;
@@ -1690,18 +1824,30 @@ c0nst::c0nst! {
             energy,
         })
     }
+
+    /// Binds `samples` to its exact centered artifact under a reusable primitive-64 proof.
+    pub c0nst fn bounded_centered_window_with_plan<'a, S, V>(
+        samples: &'a V,
+        plan: BoundedExact64Plan,
+    ) -> Result<BoundedCenteredWindow64<'a, V, S>, Error>
+    where
+        S: [c0nst] PersonalityWord,
+        V: [c0nst] crate::view::SampleView<S> + ?Sized,
+    {
+        let artifact = crate::const_try!(bounded_centered_artifact_with_plan(samples, plan));
+        Ok(BoundedCenteredWindow64 {
+            samples,
+            artifact,
+            word: PhantomData,
+        })
+    }
 }
 
 /// Evaluates exact population variance from a bounded primitive-64 artifact.
 pub const fn bounded_variance_with_artifact(
     artifact: BoundedCenteredArtifact64,
 ) -> Result<BoundedVariance64, Error> {
-    // `floor(cuberoot(u64::MAX))`: proves `N^3` fits `u64` in one check.
-    let count = artifact.samples.get() as u64;
-    if count > 2_642_245 {
-        return Err(Error::Overflow);
-    }
-    let denominator = NonZeroU64::MIN.saturating_add(count * count * count - 1);
+    let denominator = crate::const_try!(cube_u64(artifact.samples));
     Ok(BoundedVariance64 {
         samples: artifact.samples,
         mean: crate::arithmetic::SignedRatio {
@@ -1718,65 +1864,76 @@ pub const fn bounded_variance_with_artifact(
 }
 
 c0nst::c0nst! {
-    /// Evaluates one exact lag correlation from a bounded primitive-64 artifact.
-    pub c0nst fn bounded_correlation_with_artifact<S: [c0nst] PersonalityWord>(
-        samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
-        artifact: BoundedCenteredArtifact64,
-        lag: NonZeroU32,
-    ) -> Result<BoundedCorrelation64, Error> {
-        if samples.len() != artifact.samples.get() as usize {
-            return Err(Error::InvalidConfiguration);
-        }
-        if artifact.energy > i64::MAX as u64 {
-            return Err(Error::PrecisionBudgetExceeded);
-        }
-        let pairs = crate::const_try!(lag_pairs(artifact.samples, lag));
-        if artifact.energy == 0 {
-            return Ok(BoundedCorrelation64 {
+    impl<V: ?Sized, S> BoundedCenteredWindow64<'_, V, S> {
+        /// Evaluates one exact lag correlation reusing the bound window's centered artifact.
+        ///
+        /// ```
+        /// use core::num::NonZeroU32;
+        /// use krabilorean::personality::BoundedExact64;
+        ///
+        /// let samples = [-4_i16, 0, 4, 8];
+        /// let window = BoundedExact64::<8>::centered_window(&samples, 8)?;
+        /// let lag1 = window.correlation(NonZeroU32::new(1).unwrap())?;
+        /// let lag2 = window.correlation(NonZeroU32::new(2).unwrap())?;
+        /// assert!(lag1.correlation_q30.is_some() && lag2.correlation_q30.is_some());
+        /// # Ok::<(), krabilorean::Error>(())
+        /// ```
+        pub c0nst fn correlation(&self, lag: NonZeroU32) -> Result<BoundedCorrelation64, Error>
+        where
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S>,
+        {
+            if self.artifact.energy > i64::MAX as u64 {
+                return Err(Error::PrecisionBudgetExceeded);
+            }
+            let pairs = crate::const_try!(lag_pairs(self.artifact.samples, lag));
+            if self.artifact.energy == 0 {
+                return Ok(BoundedCorrelation64 {
+                    lag,
+                    pairs,
+                    centered_product: 0,
+                    correlation_q30: None,
+                    quality: Quality::Approximate,
+                });
+            }
+            let lag_offset = lag.get() as usize;
+            let pair_count = pairs.get() as usize;
+            // Non-zero energy implies `maximum_sample_magnitude >= 1`, so `count <= i32::MAX` and
+            // `|artifact.sum| <= i32::MAX`; `count * sample - sum` therefore fits `i64`.
+            let count = self.artifact.samples.get() as i64;
+            let mut centered_product = 0_i64;
+            let mut index = 0_usize;
+            while index < pair_count {
+                let left = match self.samples.sample(index) {
+                    Some(sample) => count * sample.to_i64() - self.artifact.sum,
+                    None => return Err(Error::ViewContractViolation),
+                };
+                let right = match self.samples.sample(index + lag_offset) {
+                    Some(sample) => count * sample.to_i64() - self.artifact.sum,
+                    None => return Err(Error::ViewContractViolation),
+                };
+                let product = match left.checked_mul(right) {
+                    Some(value) => value,
+                    None => return Err(Error::Overflow),
+                };
+                centered_product = match centered_product.checked_add(product) {
+                    Some(value) => value,
+                    None => return Err(Error::Overflow),
+                };
+                index += 1;
+            }
+            let correlation_q30 = Some(crate::const_try!(crate::arithmetic::ratio_to_q30(
+                centered_product,
+                self.artifact.energy,
+            )));
+            Ok(BoundedCorrelation64 {
                 lag,
                 pairs,
-                centered_product: 0,
-                correlation_q30: None,
+                centered_product,
+                correlation_q30,
                 quality: Quality::Approximate,
-            });
+            })
         }
-        let lag_offset = lag.get() as usize;
-        let pair_count = pairs.get() as usize;
-        // Non-zero energy implies `maximum_sample_magnitude >= 1`, so `count <= i32::MAX` and
-        // `|artifact.sum| <= i32::MAX`; `count * sample - sum` therefore fits `i64` for every word.
-        let count = artifact.samples.get() as i64;
-        let mut centered_product = 0_i64;
-        let mut index = 0_usize;
-        while index < pair_count {
-            let left = match samples.sample(index) {
-                Some(sample) => count * sample.to_i64() - artifact.sum,
-                None => return Err(Error::ViewContractViolation),
-            };
-            let right = match samples.sample(index + lag_offset) {
-                Some(sample) => count * sample.to_i64() - artifact.sum,
-                None => return Err(Error::ViewContractViolation),
-            };
-            let product = match left.checked_mul(right) {
-                Some(value) => value,
-                None => return Err(Error::Overflow),
-            };
-            centered_product = match centered_product.checked_add(product) {
-                Some(value) => value,
-                None => return Err(Error::Overflow),
-            };
-            index += 1;
-        }
-        let correlation_q30 = Some(crate::const_try!(crate::arithmetic::ratio_to_q30(
-            centered_product,
-            artifact.energy,
-        )));
-        Ok(BoundedCorrelation64 {
-            lag,
-            pairs,
-            centered_product,
-            correlation_q30,
-            quality: Quality::Approximate,
-        })
     }
 }
 
@@ -1855,53 +2012,59 @@ const _: () = assert!(
         == core::mem::size_of::<LimbCorrelation32>()
 );
 
+/// Borrowed sample view bound to its [`LimbCenteredArtifact32`] for multi-lag correlation.
+#[derive(Debug, Eq, PartialEq)]
+pub struct LimbCenteredWindow32<'a, V: ?Sized, S> {
+    samples: &'a V,
+    artifact: LimbCenteredArtifact32,
+    word: PhantomData<fn() -> S>,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Option<LimbCenteredWindow32<'_, [i16], i16>>>()
+        == core::mem::size_of::<LimbCenteredWindow32<'_, [i16], i16>>()
+);
+
+impl<V: ?Sized, S> Copy for LimbCenteredWindow32<'_, V, S> {}
+
+impl<V: ?Sized, S> Clone for LimbCenteredWindow32<'_, V, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V: ?Sized, S> LimbCenteredWindow32<'_, V, S> {
+    /// Returns the owned centered artifact summary.
+    pub const fn artifact(self) -> LimbCenteredArtifact32 {
+        self.artifact
+    }
+
+    /// Evaluates exact population variance from the bound limb artifact.
+    pub const fn variance(self) -> Result<LimbVariance32, Error> {
+        limb_variance_with_artifact(self.artifact)
+    }
+}
+
 c0nst::c0nst! {
     /// Builds an exact centered artifact after observing and proving its word-width operand bound.
     pub c0nst fn limb_centered_artifact<S: [c0nst] PersonalityWord>(
         samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
         maximum_sample_magnitude: u32,
     ) -> Result<LimbCenteredArtifact32, Error> {
-        let len = samples.len();
-        if len == 0 {
-            return Err(Error::EmptyInput);
+        let nonzero_count = crate::const_try!(validated_32_count::<S>(
+            samples.len(),
+            maximum_sample_magnitude,
+        ));
+        let count = nonzero_count.get();
+        let (sum, minimum_centered, maximum_centered) = crate::const_try!(
+            scan_32_centered_extrema(samples, count, maximum_sample_magnitude)
+        );
+        if S::operand(minimum_centered).is_none() || S::operand(maximum_centered).is_none() {
+            return Err(Error::PrecisionBudgetExceeded);
         }
-        if (len as u32) as usize != len {
-            return Err(Error::CapacityExceeded);
-        }
-        let count = len as u32;
-        let nonzero_count = NonZeroU32::MIN.saturating_add(count - 1);
-        if !personality_envelope_32::<S>(count, maximum_sample_magnitude) {
-            return Err(Error::InvalidConfiguration);
-        }
-
-        let mut sum = 0_i32;
-        let mut minimum = i32::MAX;
-        let mut maximum = i32::MIN;
-        let mut index = 0_usize;
-        while index < len {
-            let sample = crate::const_try!(admitted_sample(
-                samples,
-                index,
-                maximum_sample_magnitude,
-            ));
-            // `personality_envelope_32` proves `count * maximum_sample_magnitude <= i32::MAX`.
-            sum += sample;
-            if sample < minimum {
-                minimum = sample;
-            }
-            if sample > maximum {
-                maximum = sample;
-            }
-            index += 1;
-        }
-        let minimum_centered = crate::const_try!(centered_value(count, minimum, sum));
-        let maximum_centered = crate::const_try!(centered_value(count, maximum, sum));
         let min_abs = minimum_centered.unsigned_abs();
         let max_abs = maximum_centered.unsigned_abs();
         let maximum_centered_magnitude = if min_abs > max_abs { min_abs } else { max_abs };
-        if maximum_centered_magnitude > limb_operand_magnitude::<S>() {
-            return Err(Error::PrecisionBudgetExceeded);
-        }
 
         if maximum_centered_magnitude == 0 {
             return Ok(LimbCenteredArtifact32 {
@@ -1912,6 +2075,7 @@ c0nst::c0nst! {
             });
         }
 
+        let len = count as usize;
         let mut energy = DoubleWord32::ZERO;
         let mut index = 0_usize;
         while index < len {
@@ -1934,6 +2098,26 @@ c0nst::c0nst! {
             energy,
         })
     }
+
+    /// Binds `samples` to its limb-exact centered artifact for multi-lag correlation reuse.
+    pub c0nst fn limb_centered_window<'a, S, V>(
+        samples: &'a V,
+        maximum_sample_magnitude: u32,
+    ) -> Result<LimbCenteredWindow32<'a, V, S>, Error>
+    where
+        S: [c0nst] PersonalityWord,
+        V: [c0nst] crate::view::SampleView<S> + ?Sized,
+    {
+        let artifact = crate::const_try!(limb_centered_artifact(
+            samples,
+            maximum_sample_magnitude,
+        ));
+        Ok(LimbCenteredWindow32 {
+            samples,
+            artifact,
+            word: PhantomData,
+        })
+    }
 }
 
 /// Evaluates exact population variance from a limb-exact centered artifact.
@@ -1954,56 +2138,94 @@ pub const fn limb_variance_with_artifact(
 }
 
 c0nst::c0nst! {
-    /// Evaluates one exact limb-based lag correlation from a limb artifact.
-    pub c0nst fn limb_correlation_with_artifact<S: [c0nst] PersonalityWord>(
-        samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
-        artifact: LimbCenteredArtifact32,
-        lag: NonZeroU32,
-    ) -> Result<LimbCorrelation32, Error> {
-        if samples.len() != artifact.samples.get() as usize {
-            return Err(Error::InvalidConfiguration);
-        }
-        let pairs = crate::const_try!(lag_pairs(artifact.samples, lag));
-        if artifact.energy.is_zero() {
-            return Ok(LimbCorrelation32 {
+    impl<V: ?Sized, S> LimbCenteredWindow32<'_, V, S> {
+        /// Evaluates one exact limb-based lag correlation reusing the bound window's artifact.
+        ///
+        /// ```
+        /// use core::num::NonZeroU32;
+        /// use krabilorean::personality::LimbExact32;
+        ///
+        /// let samples = [-4_i16, 0, 4, 8];
+        /// let window = LimbExact32::centered_window(&samples, 8)?;
+        /// let lag1 = window.correlation(NonZeroU32::new(1).unwrap())?;
+        /// let lag2 = window.correlation(NonZeroU32::new(2).unwrap())?;
+        /// assert!(lag1.correlation_q30.is_some() && lag2.correlation_q30.is_some());
+        /// # Ok::<(), krabilorean::Error>(())
+        /// ```
+        pub c0nst fn correlation(&self, lag: NonZeroU32) -> Result<LimbCorrelation32, Error>
+        where
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S>,
+        {
+            let pairs = crate::const_try!(lag_pairs(self.artifact.samples, lag));
+            if self.artifact.energy.is_zero() {
+                return Ok(LimbCorrelation32 {
+                    lag,
+                    pairs,
+                    centered_product: SignedDoubleWord32::ZERO,
+                    correlation_q30: None,
+                    quality: Quality::Approximate,
+                });
+            }
+            let lag_offset = lag.get() as usize;
+            let pair_count = pairs.get() as usize;
+            // Accumulate positive and negative magnitudes separately so canceling prefixes cannot
+            // spuriously overflow `i64`; by AM-GM, `positive + negative <= energy <= u64::MAX`.
+            let mut positive = DoubleWord32::ZERO;
+            let mut negative = DoubleWord32::ZERO;
+            let mut index = 0_usize;
+            while index < pair_count {
+                let left = crate::const_try!(sample_i32(self.samples, index));
+                let right = crate::const_try!(sample_i32(self.samples, index + lag_offset));
+                let left =
+                    crate::const_try!(centered_value(self.artifact.samples.get(), left, self.artifact.sum));
+                let right = crate::const_try!(centered_value(
+                    self.artifact.samples.get(),
+                    right,
+                    self.artifact.sum,
+                ));
+                let Some(left) = S::operand(left) else {
+                    return Err(Error::PrecisionBudgetExceeded);
+                };
+                let Some(right) = S::operand(right) else {
+                    return Err(Error::PrecisionBudgetExceeded);
+                };
+                let left = S::operand_to_i32(left);
+                let right = S::operand_to_i32(right);
+                let target = if (left < 0) != (right < 0) {
+                    &mut negative
+                } else {
+                    &mut positive
+                };
+                if 2 * S::BITS <= i32::BITS {
+                    // `pairs < count <= i32::MAX` and `|left| * |right| <= 2^30`, so sum `< 2^61`.
+                    *target = target.add_word_proven(left.unsigned_abs() * right.unsigned_abs());
+                } else {
+                    let magnitude =
+                        LimbExact32::multiply_u32(left.unsigned_abs(), right.unsigned_abs());
+                    *target = crate::const_try!(target.checked_add(magnitude));
+                }
+                index += 1;
+            }
+            let (is_negative, magnitude) = if positive.is_less_than(negative) {
+                (true, negative.sub_proven(positive))
+            } else {
+                (false, positive.sub_proven(negative))
+            };
+            let centered_product =
+                crate::const_try!(SignedDoubleWord32::from_magnitude(is_negative, magnitude));
+            let correlation_q30 = Some(crate::const_try!(ratio_to_q30_limbs(
+                centered_product,
+                self.artifact.energy,
+            )));
+            Ok(LimbCorrelation32 {
                 lag,
                 pairs,
-                centered_product: SignedDoubleWord32::ZERO,
-                correlation_q30: None,
+                centered_product,
+                correlation_q30,
                 quality: Quality::Approximate,
-            });
+            })
         }
-        let lag_offset = lag.get() as usize;
-        let pair_count = pairs.get() as usize;
-        let mut products = SignedLimbProductAccumulator32::<u32, S>::new(pairs.get());
-        let mut index = 0_usize;
-        while index < pair_count {
-            let left = crate::const_try!(sample_i32(samples, index));
-            let right = crate::const_try!(sample_i32(samples, index + lag_offset));
-            let left = crate::const_try!(centered_value(artifact.samples.get(), left, artifact.sum));
-            let right =
-                crate::const_try!(centered_value(artifact.samples.get(), right, artifact.sum));
-            let Some(left) = S::operand(left) else {
-                return Err(Error::PrecisionBudgetExceeded);
-            };
-            let Some(right) = S::operand(right) else {
-                return Err(Error::PrecisionBudgetExceeded);
-            };
-            crate::const_try!(products.try_add_product(left, right));
-            index += 1;
-        }
-        let centered_product = products.sum();
-        let correlation_q30 = Some(crate::const_try!(ratio_to_q30_limbs(
-            centered_product,
-            artifact.energy,
-        )));
-        Ok(LimbCorrelation32 {
-            lag,
-            pairs,
-            centered_product,
-            correlation_q30,
-            quality: Quality::Approximate,
-        })
     }
 }
 
@@ -2131,6 +2353,46 @@ const _: () = assert!(
         == core::mem::size_of::<BlockCorrelation32>()
 );
 
+/// Borrowed sample view bound to its [`BlockCenteredArtifact32`] for multi-lag correlation.
+#[derive(Debug, Eq, PartialEq)]
+pub struct BlockCenteredWindow32<'a, const SIGNIFICAND_BITS: u32, R, V: ?Sized, S> {
+    samples: &'a V,
+    artifact: BlockCenteredArtifact32<SIGNIFICAND_BITS, R>,
+    word: PhantomData<fn() -> S>,
+}
+
+const _: () = assert!(
+    core::mem::size_of::<Result<BlockCenteredWindow32<'_, 12, NearestTiesAway, [i16], i16>, Error>>(
+    ) == core::mem::size_of::<BlockCenteredWindow32<'_, 12, NearestTiesAway, [i16], i16>>()
+);
+
+impl<const SIGNIFICAND_BITS: u32, R, V: ?Sized, S> Copy
+    for BlockCenteredWindow32<'_, SIGNIFICAND_BITS, R, V, S>
+{
+}
+
+impl<const SIGNIFICAND_BITS: u32, R, V: ?Sized, S> Clone
+    for BlockCenteredWindow32<'_, SIGNIFICAND_BITS, R, V, S>
+{
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<const SIGNIFICAND_BITS: u32, R, V: ?Sized, S>
+    BlockCenteredWindow32<'_, SIGNIFICAND_BITS, R, V, S>
+{
+    /// Returns the owned centered artifact summary.
+    pub const fn artifact(self) -> BlockCenteredArtifact32<SIGNIFICAND_BITS, R> {
+        self.artifact
+    }
+
+    /// Evaluates population variance from the bound block artifact.
+    pub const fn variance(self) -> Result<BlockVariance32, Error> {
+        block_variance_with_artifact(self.artifact)
+    }
+}
+
 c0nst::c0nst! {
     /// Builds a reusable centered block artifact in two bounded passes.
     pub c0nst fn block_centered_artifact<
@@ -2158,40 +2420,17 @@ c0nst::c0nst! {
         maximum_sample_magnitude: u32,
         precision: BlockPrecisionPolicy,
     ) -> Result<BlockCenteredArtifact32<SIGNIFICAND_BITS, R>, Error> {
-        let len = samples.len();
-        if len == 0 {
-            return Err(Error::EmptyInput);
-        }
-        if (len as u32) as usize != len {
-            return Err(Error::CapacityExceeded);
-        }
-        let count = len as u32;
-        let nonzero_count = NonZeroU32::MIN.saturating_add(count - 1);
-        if !personality_envelope_32::<S>(count, maximum_sample_magnitude) {
+        if SIGNIFICAND_BITS < 2 || SIGNIFICAND_BITS > 16 {
             return Err(Error::InvalidConfiguration);
         }
-        let mut sum = 0_i32;
-        let mut minimum = i32::MAX;
-        let mut maximum = i32::MIN;
-        let mut index = 0_usize;
-        while index < len {
-            let sample = crate::const_try!(admitted_sample(
-                samples,
-                index,
-                maximum_sample_magnitude,
-            ));
-            // `personality_envelope_32` proves `count * maximum_sample_magnitude <= i32::MAX`.
-            sum += sample;
-            if sample < minimum {
-                minimum = sample;
-            }
-            if sample > maximum {
-                maximum = sample;
-            }
-            index += 1;
-        }
-        let minimum_centered = crate::const_try!(centered_value(count, minimum, sum));
-        let maximum_centered = crate::const_try!(centered_value(count, maximum, sum));
+        let nonzero_count = crate::const_try!(validated_32_count::<S>(
+            samples.len(),
+            maximum_sample_magnitude,
+        ));
+        let count = nonzero_count.get();
+        let (sum, minimum_centered, maximum_centered) = crate::const_try!(
+            scan_32_centered_extrema(samples, count, maximum_sample_magnitude)
+        );
         let min_abs = minimum_centered.unsigned_abs();
         let max_abs = maximum_centered.unsigned_abs();
         let centered_magnitude = if min_abs > max_abs { min_abs } else { max_abs };
@@ -2213,38 +2452,90 @@ c0nst::c0nst! {
         maximum_sample_magnitude: u32,
         plan: BlockScalePlan<SIGNIFICAND_BITS>,
     ) -> Result<BlockCenteredArtifact32<SIGNIFICAND_BITS, R>, Error> {
-        let len = samples.len();
-        if len == 0 {
-            return Err(Error::EmptyInput);
-        }
-        if (len as u32) as usize != len {
-            return Err(Error::CapacityExceeded);
-        }
-        let count = len as u32;
-        let nonzero_count = NonZeroU32::MIN.saturating_add(count - 1);
-        if !personality_envelope_32::<S>(count, maximum_sample_magnitude)
-            || count > plan.maximum_terms()
-        {
+        let nonzero_count = crate::const_try!(validated_32_count::<S>(
+            samples.len(),
+            maximum_sample_magnitude,
+        ));
+        let count = nonzero_count.get();
+        if count > plan.maximum_terms() {
             return Err(Error::InvalidConfiguration);
         }
-        let mut sum = 0_i32;
-        let mut index = 0_usize;
-        while index < len {
-            let sample = crate::const_try!(admitted_sample(
-                samples,
-                index,
-                maximum_sample_magnitude,
-            ));
-            // `personality_envelope_32` proves `count * maximum_sample_magnitude <= i32::MAX`.
-            sum += sample;
-            index += 1;
-        }
-        // Both addends are at most `i32::MAX`, so their sum fits `u32`.
-        let centered_magnitude = count * maximum_sample_magnitude + sum.unsigned_abs();
+        let (sum, minimum_centered, maximum_centered) = crate::const_try!(
+            scan_32_centered_extrema(samples, count, maximum_sample_magnitude)
+        );
+        let min_abs = minimum_centered.unsigned_abs();
+        let max_abs = maximum_centered.unsigned_abs();
+        let centered_magnitude = if min_abs > max_abs { min_abs } else { max_abs };
         if centered_magnitude > plan.maximum_magnitude() {
             return Err(Error::CapacityExceeded);
         }
         block_centered_artifact_after_sum(samples, maximum_sample_magnitude, nonzero_count, sum, plan)
+    }
+
+    /// Binds `samples` to its centered block artifact for multi-lag correlation reuse.
+    pub c0nst fn block_centered_window<
+        'a,
+        const SIGNIFICAND_BITS: u32,
+        R: [c0nst] BinaryShiftRounding,
+        S: [c0nst] PersonalityWord,
+        V: [c0nst] crate::view::SampleView<S> + ?Sized,
+    >(
+        samples: &'a V,
+        maximum_sample_magnitude: u32,
+    ) -> Result<BlockCenteredWindow32<'a, SIGNIFICAND_BITS, R, V, S>, Error> {
+        block_centered_window_with_precision(
+            samples,
+            maximum_sample_magnitude,
+            BlockPrecisionPolicy::unrestricted(),
+        )
+    }
+
+    /// Binds `samples` to a centered block artifact subject to `precision`.
+    pub c0nst fn block_centered_window_with_precision<
+        'a,
+        const SIGNIFICAND_BITS: u32,
+        R: [c0nst] BinaryShiftRounding,
+        S: [c0nst] PersonalityWord,
+        V: [c0nst] crate::view::SampleView<S> + ?Sized,
+    >(
+        samples: &'a V,
+        maximum_sample_magnitude: u32,
+        precision: BlockPrecisionPolicy,
+    ) -> Result<BlockCenteredWindow32<'a, SIGNIFICAND_BITS, R, V, S>, Error> {
+        let artifact = crate::const_try!(block_centered_artifact_with_precision(
+            samples,
+            maximum_sample_magnitude,
+            precision,
+        ));
+        Ok(BlockCenteredWindow32 {
+            samples,
+            artifact,
+            word: PhantomData,
+        })
+    }
+
+    /// Binds `samples` to a centered block artifact using one caller-approved fixed scale plan.
+    pub c0nst fn block_centered_window_with_plan<
+        'a,
+        const SIGNIFICAND_BITS: u32,
+        R: [c0nst] BinaryShiftRounding,
+        S: [c0nst] PersonalityWord,
+        V: [c0nst] crate::view::SampleView<S> + ?Sized,
+    >(
+        samples: &'a V,
+        maximum_sample_magnitude: u32,
+        plan: BlockScalePlan<SIGNIFICAND_BITS>,
+    ) -> Result<BlockCenteredWindow32<'a, SIGNIFICAND_BITS, R, V, S>, Error> {
+        let artifact = crate::const_try!(block_centered_artifact_with_plan(
+            samples,
+            maximum_sample_magnitude,
+            plan,
+        ));
+        Ok(BlockCenteredWindow32 {
+            samples,
+            artifact,
+            word: PhantomData,
+        })
     }
 
     c0nst fn block_centered_artifact_after_sum<
@@ -2315,6 +2606,14 @@ c0nst::c0nst! {
         samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
         maximum_sample_magnitude: u32,
     ) -> Result<BlockVariance32, Error> {
+        if SIGNIFICAND_BITS < 2 || SIGNIFICAND_BITS > 16 {
+            return Err(Error::InvalidConfiguration);
+        }
+        let count = crate::const_try!(validated_32_count::<S>(
+            samples.len(),
+            maximum_sample_magnitude,
+        ));
+        crate::const_try!(cube_u32(count));
         let artifact = crate::const_try!(block_centered_artifact::<SIGNIFICAND_BITS, R, S>(
             samples,
             maximum_sample_magnitude,
@@ -2322,56 +2621,149 @@ c0nst::c0nst! {
         block_variance_with_artifact(artifact)
     }
 
-    /// Evaluates one full-energy-normalized block-scaled lag correlation.
-    pub c0nst fn block_correlation_with_artifact<
-        const SIGNIFICAND_BITS: u32,
-        R: [c0nst] BinaryShiftRounding,
-        S: [c0nst] PersonalityWord,
-    >(
-        samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
-        artifact: BlockCenteredArtifact32<SIGNIFICAND_BITS, R>,
-        lag: NonZeroU32,
-    ) -> Result<BlockCorrelation32, Error> {
-        if samples.len() != artifact.samples.get() as usize {
-            return Err(Error::InvalidConfiguration);
+    impl<const SIGNIFICAND_BITS: u32, R: BinaryShiftRounding, V: ?Sized, S>
+        BlockCenteredWindow32<'_, SIGNIFICAND_BITS, R, V, S>
+    {
+        /// Evaluates one full-energy-normalized block-scaled lag correlation reusing the bound
+        /// window's artifact.
+        ///
+        /// ```
+        /// use core::num::NonZeroU32;
+        /// use krabilorean::personality::{BlockScaled32, NearestTiesAway};
+        ///
+        /// let samples = [-4_i16, 0, 4, 8];
+        /// let window = BlockScaled32::<12, NearestTiesAway>::centered_window(&samples, 8)?;
+        /// let lag1 = window.correlation(NonZeroU32::new(1).unwrap())?;
+        /// let lag2 = window.correlation(NonZeroU32::new(2).unwrap())?;
+        /// assert!(lag1.correlation_q30.is_some() && lag2.correlation_q30.is_some());
+        /// # Ok::<(), krabilorean::Error>(())
+        /// ```
+        pub c0nst fn correlation(&self, lag: NonZeroU32) -> Result<BlockCorrelation32, Error>
+        where
+            R: [c0nst] BinaryShiftRounding,
+            S: [c0nst] PersonalityWord,
+            V: [c0nst] crate::view::SampleView<S>,
+        {
+            let pairs = crate::const_try!(lag_pairs(self.artifact.samples, lag));
+            let lag_offset = lag.get() as usize;
+            let pair_count = pairs.get() as usize;
+            let mut product =
+                ProductAccumulator32::<SIGNIFICAND_BITS, R, u32>::empty(self.artifact.plan);
+            let mut index = 0_usize;
+            while index < pair_count {
+                let left = crate::const_try!(sample_i32(self.samples, index));
+                let right = crate::const_try!(sample_i32(self.samples, index + lag_offset));
+                let left = crate::const_try!(centered_value(
+                    self.artifact.samples.get(),
+                    left,
+                    self.artifact.sum,
+                ));
+                let right = crate::const_try!(centered_value(
+                    self.artifact.samples.get(),
+                    right,
+                    self.artifact.sum,
+                ));
+                crate::const_try!(product.try_add_product(left, right));
+                index += 1;
+            }
+            let centered_product = product.result();
+            // Centered energy is a sum of squares in `i32`, so it is nonnegative.
+            let energy = self.artifact.energy.significand as u32;
+            let correlation_q30 = if energy == 0 {
+                None
+            } else {
+                Some(crate::const_try!(ratio_to_q30_i32(
+                    centered_product.significand,
+                    energy,
+                )))
+            };
+            Ok(BlockCorrelation32 {
+                lag,
+                pairs,
+                centered_product,
+                correlation_q30,
+                quality: self
+                    .artifact
+                    .energy
+                    .quality
+                    .combine(centered_product.quality)
+                    .combine(Quality::Approximate),
+            })
         }
-        let pairs = crate::const_try!(lag_pairs(artifact.samples, lag));
-        let lag_offset = lag.get() as usize;
-        let pair_count = pairs.get() as usize;
-        let mut product = ProductAccumulator32::<SIGNIFICAND_BITS, R, u32>::empty(artifact.plan);
+    }
+}
+
+const fn validated_bounded_count(
+    len: usize,
+    plan: BoundedExact64Plan,
+) -> Result<NonZeroU32, Error> {
+    if len == 0 {
+        return Err(Error::EmptyInput);
+    }
+    if (len as u64) > (plan.maximum_samples.get() as u64) {
+        return Err(Error::CapacityExceeded);
+    }
+    Ok(NonZeroU32::MIN.saturating_add(len as u32 - 1))
+}
+
+const fn validated_32_count<S: PersonalityWord>(
+    len: usize,
+    maximum_sample_magnitude: u32,
+) -> Result<NonZeroU32, Error> {
+    if len == 0 {
+        return Err(Error::EmptyInput);
+    }
+    if (len as u32) as usize != len {
+        return Err(Error::CapacityExceeded);
+    }
+    let count = len as u32;
+    if !personality_envelope_32::<S>(count, maximum_sample_magnitude) {
+        return Err(Error::InvalidConfiguration);
+    }
+    Ok(NonZeroU32::MIN.saturating_add(count - 1))
+}
+
+c0nst::c0nst! {
+    /// Pass-1 scan returning `(sum, minimum_centered, maximum_centered)` for 32-bit artifacts.
+    c0nst fn scan_32_centered_extrema<S: [c0nst] PersonalityWord>(
+        samples: &(impl [c0nst] crate::view::SampleView<S> + ?Sized),
+        count: u32,
+        maximum_sample_magnitude: u32,
+    ) -> Result<(i32, i32, i32), Error> {
+        let len = count as usize;
+        let mut sum = 0_i32;
+        let mut minimum = i32::MAX;
+        let mut maximum = i32::MIN;
         let mut index = 0_usize;
-        while index < pair_count {
-            let left = crate::const_try!(sample_i32(samples, index));
-            let right = crate::const_try!(sample_i32(samples, index + lag_offset));
-            let left = crate::const_try!(centered_value(artifact.samples.get(), left, artifact.sum));
-            let right =
-                crate::const_try!(centered_value(artifact.samples.get(), right, artifact.sum));
-            crate::const_try!(product.try_add_product(left, right));
+        while index < len {
+            let sample = crate::const_try!(admitted_sample(
+                samples,
+                index,
+                maximum_sample_magnitude,
+            ));
+            // `personality_envelope_32` proves `count * maximum_sample_magnitude <= i32::MAX`.
+            sum += sample;
+            if sample < minimum {
+                minimum = sample;
+            }
+            if sample > maximum {
+                maximum = sample;
+            }
             index += 1;
         }
-        let centered_product = product.result();
-        // Centered energy is a sum of squares in `i32`, so it is nonnegative.
-        let energy = artifact.energy.significand as u32;
-        let correlation_q30 = if energy == 0 {
-            None
-        } else {
-            Some(crate::const_try!(ratio_to_q30_i32(
-                centered_product.significand,
-                energy,
-            )))
-        };
-        Ok(BlockCorrelation32 {
-            lag,
-            pairs,
-            centered_product,
-            correlation_q30,
-            quality: artifact
-                .energy
-                .quality
-                .combine(centered_product.quality)
-                .combine(Quality::Approximate),
-        })
+        let minimum_centered = crate::const_try!(centered_value(count, minimum, sum));
+        let maximum_centered = crate::const_try!(centered_value(count, maximum, sum));
+        Ok((sum, minimum_centered, maximum_centered))
     }
+}
+
+const fn cube_u64(value: NonZeroU32) -> Result<NonZeroU64, Error> {
+    // `floor(cuberoot(u64::MAX))` proves `value^3` fits `u64`.
+    let count = value.get() as u64;
+    if count > 2_642_245 {
+        return Err(Error::Overflow);
+    }
+    Ok(NonZeroU64::MIN.saturating_add(count * count * count - 1))
 }
 
 /// Positive pair count `samples - lag`, or [`Error::InvalidConfiguration`] when `lag >= samples`.
@@ -2421,7 +2813,8 @@ c0nst::c0nst! {
         Ok(sample)
     }
 
-    /// Exact `energy + centered^2`: native `i32` multiply when `2 * BITS <= 32`, else two limbs.
+    /// Exact `energy + centered^2`: native `i32` multiply when `2 * BITS <= 32` (requires
+    /// `count <= i32::MAX` for the `add_word_proven` fast path), else two limbs.
     #[inline(always)]
     c0nst fn limb_add_square<S: [c0nst] PersonalityWord>(
         energy: DoubleWord32,
@@ -2429,7 +2822,8 @@ c0nst::c0nst! {
     ) -> Result<DoubleWord32, Error> {
         let centered = S::operand_to_i32(centered);
         if 2 * S::BITS <= i32::BITS {
-            energy.checked_add_word(centered.wrapping_mul(centered).unsigned_abs())
+            // `count <= i32::MAX` and `centered^2 <= 2^30`, so total energy `< 2^61`.
+            Ok(energy.add_word_proven(centered.wrapping_mul(centered).unsigned_abs()))
         } else {
             let magnitude = centered.unsigned_abs();
             energy.checked_add(LimbExact32::multiply_u32(magnitude, magnitude))
@@ -2552,27 +2946,27 @@ mod tests {
     const NIGHTLY_CORRELATIONS: (Option<i32>, Option<i32>, Option<i32>) = {
         let samples = [-4_i16, 0, 4, 8];
         let lag = NonZeroU32::MIN;
-        let b_art = match BoundedExact64::<8>::centered_artifact(&samples, 8) {
+        let b_win = match BoundedExact64::<8>::centered_window(&samples, 8) {
             Ok(value) => value,
             Err(_) => panic!("valid"),
         };
-        let b = match bounded_correlation_with_artifact(&samples, b_art, lag) {
+        let b = match b_win.correlation(lag) {
             Ok(value) => value.correlation_q30,
             Err(_) => panic!("valid"),
         };
-        let l_art = match LimbExact32::centered_artifact(&samples, 8) {
+        let l_win = match LimbExact32::centered_window(&samples, 8) {
             Ok(value) => value,
             Err(_) => panic!("valid"),
         };
-        let l = match limb_correlation_with_artifact(&samples, l_art, lag) {
+        let l = match l_win.correlation(lag) {
             Ok(value) => value.correlation_q30,
             Err(_) => panic!("valid"),
         };
-        let s_art = match BlockScaled32::<12, NearestTiesAway>::centered_artifact(&samples, 8) {
+        let s_win = match BlockScaled32::<12, NearestTiesAway>::centered_window(&samples, 8) {
             Ok(value) => value,
             Err(_) => panic!("valid"),
         };
-        let s = match block_correlation_with_artifact(&samples, s_art, lag) {
+        let s = match s_win.correlation(lag) {
             Ok(value) => value.correlation_q30,
             Err(_) => panic!("valid"),
         };
@@ -2651,6 +3045,33 @@ mod tests {
         }
     }
 
+    struct ThreePassView<'a, S> {
+        first: &'a [S],
+        second: &'a [S],
+        third: &'a [S],
+        reads: Cell<usize>,
+    }
+
+    impl<S: Copy> SampleView<S> for ThreePassView<'_, S> {
+        fn len(&self) -> usize {
+            self.first.len()
+        }
+
+        fn sample(&self, index: usize) -> Option<S> {
+            let count = self.reads.get();
+            self.reads.set(count + 1);
+            let len = self.first.len();
+            let slice = if count < len {
+                self.first
+            } else if count < 2 * len {
+                self.second
+            } else {
+                self.third
+            };
+            slice.get(index).copied()
+        }
+    }
+
     struct BrokenView<'a, S> {
         samples: &'a [S],
         fail_on_call: usize,
@@ -2670,6 +3091,33 @@ mod tests {
             } else {
                 self.samples.get(index).copied()
             }
+        }
+    }
+
+    struct CountingConstantView<S> {
+        len: usize,
+        value: S,
+        reads: Cell<usize>,
+    }
+
+    impl<S: Copy> CountingConstantView<S> {
+        fn new(len: usize, value: S) -> Self {
+            Self {
+                len,
+                value,
+                reads: Cell::new(0),
+            }
+        }
+    }
+
+    impl<S: Copy> SampleView<S> for CountingConstantView<S> {
+        fn len(&self) -> usize {
+            self.len
+        }
+
+        fn sample(&self, index: usize) -> Option<S> {
+            self.reads.set(self.reads.get() + 1);
+            (index < self.len).then_some(self.value)
         }
     }
 
@@ -3262,6 +3710,8 @@ mod tests {
             Err(Error::Overflow)
         );
         assert_eq!(overflow_s, before_s);
+        overflow_s.try_add_product(-1_i32, 100_i32).unwrap();
+        assert_eq!(signed_limbs_i64(overflow_s.sum()), (1_i64 << 62) - 100);
 
         let mut min16_s = SignedLimbProductAccumulator32::<u8, i16>::new(2);
         min16_s.try_add_product(i16::MIN, i16::MIN).unwrap();
@@ -3449,11 +3899,12 @@ mod tests {
             if !proof_fits {
                 assert_eq!(plan, Err(Error::PrecisionBudgetExceeded));
             } else {
-                let artifact =
-                    bounded_centered_artifact_with_plan(&samples[..], plan.unwrap()).unwrap();
+                let window =
+                    bounded_centered_window_with_plan(&samples[..], plan.unwrap()).unwrap();
+                let artifact = window.artifact();
                 assert_eq!(i128::from(artifact.sum()), sum);
                 assert_eq!(i128::from(artifact.energy()), energy);
-                let var = bounded_variance_with_artifact(artifact).unwrap();
+                let var = window.variance().unwrap();
                 assert_eq!(var.samples.get(), count);
                 assert_eq!(i128::from(var.mean.numerator), sum);
                 assert_eq!(var.mean.denominator.get(), count);
@@ -3464,12 +3915,7 @@ mod tests {
                 );
                 assert!(energy <= i128::from(i64::MAX));
                 for lag in 1..samples.len() {
-                    let res = bounded_correlation_with_artifact(
-                        &samples[..],
-                        artifact,
-                        positive_lag(lag),
-                    )
-                    .unwrap();
+                    let res = window.correlation(positive_lag(lag)).unwrap();
                     let prod = lag_product(&centered, lag);
                     assert_eq!(i128::from(res.centered_product), prod);
                     let expected_q30 = (energy != 0).then(|| ((prod << 30) / energy) as i32);
@@ -3482,30 +3928,29 @@ mod tests {
                 && (mag_u64 == 0 || samples.len() as u64 <= i32::MAX as u64 / mag_u64);
 
             // LimbExact32
-            let limb = LimbExact32::centered_artifact(&samples[..], magnitude);
+            let limb = LimbExact32::centered_window(&samples[..], magnitude);
             if !ok_32 {
                 assert_eq!(limb, Err(Error::InvalidConfiguration));
             } else {
-                let largest = centered.iter().map(|c| c.unsigned_abs()).max().unwrap();
-                if largest > u128::from(limb_operand_magnitude::<S>()) {
+                let outside_operand = centered
+                    .iter()
+                    .any(|&c| i32::try_from(c).ok().and_then(S::operand).is_none());
+                if outside_operand {
                     assert_eq!(limb, Err(Error::PrecisionBudgetExceeded));
                 } else {
-                    let artifact = limb.unwrap();
+                    let window = limb.unwrap();
+                    let artifact = window.artifact();
                     assert_eq!(i128::from(artifact.sum()), sum);
                     assert_eq!(u128::from(limbs_u64(artifact.energy())), energy as u128);
                     let var = LimbExact32::variance(&samples[..], magnitude).unwrap();
+                    assert_eq!(var, window.variance().unwrap());
                     assert_eq!(var.samples.get(), count);
                     assert_eq!(i128::from(var.mean.numerator), sum);
                     assert_eq!(var.mean.denominator.get(), count);
                     assert_eq!(var.centered_energy, artifact.energy());
                     assert_eq!(var.population_variance_denominator.get(), count.pow(3));
                     for lag in 1..samples.len() {
-                        let res = limb_correlation_with_artifact(
-                            &samples[..],
-                            artifact,
-                            positive_lag(lag),
-                        )
-                        .unwrap();
+                        let res = window.correlation(positive_lag(lag)).unwrap();
                         let prod = lag_product(&centered, lag);
                         assert_eq!(i128::from(signed_limbs_i64(res.centered_product)), prod);
                         let expected = (energy != 0).then(|| ((prod << 30) / energy) as i32);
@@ -3516,29 +3961,28 @@ mod tests {
             }
 
             // BlockScaled32 (8-bit and 16-bit)
-            let art8 =
-                BlockScaled32::<8, NearestTiesAway>::centered_artifact(&samples[..], magnitude);
+            let win8 =
+                BlockScaled32::<8, NearestTiesAway>::centered_window(&samples[..], magnitude);
             let art16 =
                 BlockScaled32::<16, NearestTiesAway>::centered_artifact(&samples[..], magnitude);
             if !ok_32 {
-                assert_eq!(art8.err(), Some(Error::InvalidConfiguration));
+                assert_eq!(win8.err(), Some(Error::InvalidConfiguration));
                 assert_eq!(art16.err(), Some(Error::InvalidConfiguration));
             } else {
-                let artifact = art8.unwrap();
+                let window = win8.unwrap();
+                let artifact = window.artifact();
                 assert_eq!(i128::from(artifact.sum()), sum);
                 let e = artifact.energy();
                 let repr = i128::from(e.significand) << e.binary_exponent;
                 assert_bound_contains((energy - repr).unsigned_abs(), e.absolute_error);
-                let bvar = block_variance_with_artifact(artifact).unwrap();
+                let bvar = window.variance().unwrap();
                 assert_eq!(bvar.samples.get(), count);
                 assert_eq!(i128::from(bvar.mean.numerator), sum);
                 assert_eq!(bvar.mean.denominator.get(), count);
                 assert_eq!(bvar.population_variance.numerator, e.significand as u32);
                 assert_eq!(bvar.population_variance.denominator.get(), count.pow(3));
                 for lag in 1..samples.len() {
-                    let res =
-                        block_correlation_with_artifact(&samples[..], artifact, positive_lag(lag))
-                            .unwrap();
+                    let res = window.correlation(positive_lag(lag)).unwrap();
                     let r = i128::from(res.centered_product.significand)
                         << res.centered_product.binary_exponent;
                     assert_bound_contains(
@@ -3616,10 +4060,34 @@ mod tests {
         let art = BoundedExact64::<256>::centered_artifact(&samples, 32_768).unwrap();
         let art2 = BoundedExact64::<256>::centered_artifact_with_plan(&samples, plan).unwrap();
         assert_eq!(art, art2);
+        let win = BoundedExact64::<256>::centered_window(&samples, 32_768).unwrap();
+        let win2 = BoundedExact64::<256>::centered_window_with_plan(&samples, plan).unwrap();
+        assert_eq!(cloned(&win), win2);
+        assert_eq!(win.artifact(), art);
         let v3 = BoundedExact64::<256>::variance_with_artifact(art).unwrap();
         assert_eq!(v1, v2);
         assert_eq!(v1, v3);
+        assert_eq!(v1, win.variance().unwrap());
         assert_eq!(v1.population_variance.denominator.get(), 7_u64.pow(3));
+
+        // `variance_with_artifact` rejects `MAX_SAMPLES == 0` and enforces `MAX_SAMPLES`.
+        let two_art = BoundedExact64::<2>::centered_artifact(&[0_i16, 2][..], 2).unwrap();
+        assert_eq!(
+            BoundedExact64::<0>::variance_with_artifact(two_art),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BoundedExact64::<1>::variance_with_artifact(two_art),
+            Err(Error::CapacityExceeded)
+        );
+        let one_art = BoundedExact64::<8>::centered_artifact(&[5_i16][..], 5).unwrap();
+        assert_eq!(
+            BoundedExact64::<1>::variance_with_artifact(one_art)
+                .unwrap()
+                .samples
+                .get(),
+            1
+        );
 
         // Plan mismatch against `MAX_SAMPLES`.
         let wrong_plan = BoundedExact64::<64>::variance_plan::<i16>(32_768).unwrap();
@@ -3632,11 +4100,19 @@ mod tests {
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
+            BoundedExact64::<256>::centered_window_with_plan(&samples, wrong_plan),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
             BoundedExact64::<2_048>::variance_plan::<i16>(32_768),
             Err(Error::PrecisionBudgetExceeded)
         );
         assert_eq!(
             BoundedExact64::<2_048>::centered_artifact(&samples, 32_768),
+            Err(Error::PrecisionBudgetExceeded)
+        );
+        assert_eq!(
+            BoundedExact64::<2_048>::centered_window(&samples, 32_768),
             Err(Error::PrecisionBudgetExceeded)
         );
         assert_eq!(
@@ -3655,6 +4131,10 @@ mod tests {
         );
         assert_eq!(
             BoundedExact64::<4>::variance(&[1_i16, 11][..], 10),
+            Err(Error::CapacityExceeded)
+        );
+        assert_eq!(
+            BoundedExact64::<4>::centered_window(&[1_i16, 11][..], 10),
             Err(Error::CapacityExceeded)
         );
         let mutating = PassMutatingView {
@@ -3685,7 +4165,18 @@ mod tests {
             Err(Error::ViewContractViolation)
         );
 
-        // Denominator `N^3` overflow in `bounded_variance_with_artifact` without allocating.
+        // One-shot variance checks `N^3` limit before loading any samples.
+        let huge_zero = CountingConstantView::new(2_642_246, 0_i16);
+        assert_eq!(
+            BoundedExact64::<2_642_246>::variance(&huge_zero, 0),
+            Err(Error::Overflow)
+        );
+        let huge_plan = BoundedExact64::<2_642_246>::variance_plan::<i16>(0).unwrap();
+        assert_eq!(
+            BoundedExact64::<2_642_246>::variance_with_plan(&huge_zero, huge_plan),
+            Err(Error::Overflow)
+        );
+        assert_eq!(huge_zero.reads.get(), 0);
         let huge_zero_art = BoundedCenteredArtifact64 {
             samples: NonZeroU32::new(2_642_246).unwrap(),
             sum: 0,
@@ -3696,55 +4187,77 @@ mod tests {
             Err(Error::Overflow)
         );
 
-        // `bounded_correlation_with_artifact` edge cases.
+        // `BoundedCenteredWindow64::correlation` edge cases via interior-mutability views.
         assert_eq!(
-            bounded_correlation_with_artifact(&[1_i16, 2][..], art, positive_lag(1)),
+            win.correlation(positive_lag(7)),
             Err(Error::InvalidConfiguration)
         );
-        assert_eq!(
-            bounded_correlation_with_artifact(&samples, art, positive_lag(7)),
-            Err(Error::InvalidConfiguration)
-        );
-        let huge_energy_art = BoundedCenteredArtifact64 {
-            samples: NonZeroU32::new(2).unwrap(),
-            sum: 0,
-            energy: (i64::MAX as u64) + 1,
+        let huge_energy_view = PassMutatingView {
+            first: &[-759_250_124_i32, -759_250_124],
+            second: &[759_250_124_i32, 759_250_124],
+            reads: Cell::new(0),
         };
+        let huge_energy_win =
+            BoundedExact64::<2>::centered_window(&huge_energy_view, 759_250_124).unwrap();
         assert_eq!(
-            bounded_correlation_with_artifact(&[0_i16, 1][..], huge_energy_art, positive_lag(1)),
+            huge_energy_win.correlation(positive_lag(1)),
             Err(Error::PrecisionBudgetExceeded)
         );
         let broken_left = BrokenView {
             samples: &[0_i16, 1, 2],
-            fail_on_call: 0,
+            fail_on_call: 6,
             calls: Cell::new(0),
         };
-        let art3 = BoundedExact64::<4>::centered_artifact(&[0_i16, 1, 2][..], 10).unwrap();
+        let win_bl = BoundedExact64::<4>::centered_window(&broken_left, 10).unwrap();
         assert_eq!(
-            bounded_correlation_with_artifact(&broken_left, art3, positive_lag(1)),
+            win_bl.correlation(positive_lag(1)),
             Err(Error::ViewContractViolation)
         );
         let broken_right = BrokenView {
             samples: &[0_i16, 1, 2],
-            fail_on_call: 1,
+            fail_on_call: 7,
             calls: Cell::new(0),
         };
+        let win_br = BoundedExact64::<4>::centered_window(&broken_right, 10).unwrap();
         assert_eq!(
-            bounded_correlation_with_artifact(&broken_right, art3, positive_lag(1)),
+            win_br.correlation(positive_lag(1)),
             Err(Error::ViewContractViolation)
         );
-        // Mismatched views trigger product mul overflow, add overflow, and ratio_to_q30 rejection.
-        let u32_art = BoundedExact64::<4>::centered_artifact(&[0_u32, 1, 0, 1][..], 1).unwrap();
+        // Hostile pass-3 mutations trigger mul overflow, add overflow, and ratio_to_q30 rejection.
+        let mul_ovf = ThreePassView {
+            first: &[0_u32, 1, 0, 1],
+            second: &[0_u32, 1, 0, 1],
+            third: &[u32::MAX; 4],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            bounded_correlation_with_artifact(&[u32::MAX; 4][..], u32_art, positive_lag(1)),
+            BoundedExact64::<4>::centered_window(&mul_ovf, 1)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::Overflow)
         );
+        let add_ovf = ThreePassView {
+            first: &[0_u32, 1, 0, 1],
+            second: &[0_u32, 1, 0, 1],
+            third: &[700_000_000_u32; 4],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            bounded_correlation_with_artifact(&[700_000_000_u32; 4][..], u32_art, positive_lag(1)),
+            BoundedExact64::<4>::centered_window(&add_ovf, 1)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::Overflow)
         );
+        let ratio_ovf = ThreePassView {
+            first: &[0_u32, 1, 0, 1],
+            second: &[0_u32, 1, 0, 1],
+            third: &[100_u32; 4],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            bounded_correlation_with_artifact(&[100_u32; 4][..], u32_art, positive_lag(1)),
+            BoundedExact64::<4>::centered_window(&ratio_ovf, 1)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::InvalidConfiguration)
         );
     }
@@ -3778,27 +4291,114 @@ mod tests {
             reads.set(reads.get() + 1);
             Some(12_345_i16)
         });
-        let art = LimbExact32::centered_artifact(&const_view, 32_768).unwrap();
+        let win = LimbExact32::centered_window(&const_view, 32_768).unwrap();
+        let art = cloned(&win).artifact();
         assert_eq!(reads.get(), 128);
         assert_eq!(art.samples().get(), 128);
         assert_eq!(art.maximum_centered_magnitude(), 0);
         assert!(art.energy().is_zero());
         reads.set(0);
-        let corr = limb_correlation_with_artifact(&const_view, art, positive_lag(1)).unwrap();
+        let corr = win.correlation(positive_lag(1)).unwrap();
         assert_eq!(reads.get(), 0);
         assert_eq!(corr.correlation_q30, None);
+
+        // Asymmetric `S::Operand::MIN` admission (`-128_i8`, `-32_768_i16`, `i32::MIN`).
+        let i8_min_win = LimbExact32::centered_window(&[-43_i8, 21, 21][..], 43).unwrap();
+        assert_eq!(cloned(&i8_min_win), i8_min_win);
+        assert_eq!(i8_min_win.artifact().maximum_centered_magnitude(), 128);
+        assert_eq!(limbs_u64(i8_min_win.artifact().energy()), 24_576);
+        assert_eq!(
+            signed_limbs_i64(
+                i8_min_win
+                    .correlation(positive_lag(1))
+                    .unwrap()
+                    .centered_product
+            ),
+            -4_096
+        );
+        assert_eq!(
+            LimbExact32::centered_artifact(&[43_i8, -21, -21][..], 43),
+            Err(Error::PrecisionBudgetExceeded)
+        );
+        assert_eq!(
+            LimbExact32::centered_artifact(&[-44_i8, 21, 21][..], 44),
+            Err(Error::PrecisionBudgetExceeded)
+        );
+        let i16_min_art =
+            LimbExact32::centered_artifact(&[-10_923_i16, 5_461, 5_461][..], 10_923).unwrap();
+        assert_eq!(i16_min_art.maximum_centered_magnitude(), 32_768);
+        assert_eq!(limbs_u64(i16_min_art.energy()), 1_610_612_736);
+        let i32_min_art = LimbExact32::centered_artifact(
+            &[-536_870_912_i32, 536_870_912, 536_870_912][..],
+            536_870_912,
+        )
+        .unwrap();
+        assert_eq!(i32_min_art.maximum_centered_magnitude(), 1 << 31);
+        assert_eq!(limbs_u64(i32_min_art.energy()), 6_917_529_027_641_081_856);
+        // Peak `S::Operand::MIN * S::Operand::MIN` lag products (`2^30` for `i16`, `2^62` for `i32`).
+        let peak_i16 =
+            LimbExact32::centered_window(&[-6_554_i16, -6_554, 4_369, 4_369, 4_368][..], 6_554)
+                .unwrap();
+        let peak_i16_corr = peak_i16.correlation(positive_lag(1)).unwrap();
+        assert_eq!(
+            signed_limbs_i64(peak_i16_corr.centered_product),
+            1_312_332_911
+        );
+        assert_eq!(peak_i16_corr.correlation_q30, Some(393_699_871));
+        let peak_i32 = LimbExact32::centered_window(
+            &[
+                -429_496_729_i32,
+                -429_496_729,
+                286_331_154,
+                286_331_154,
+                286_331_153,
+            ][..],
+            429_496_729,
+        )
+        .unwrap();
+        let peak_i32_corr = peak_i32.correlation(positive_lag(1)).unwrap();
+        assert_eq!(
+            signed_limbs_i64(peak_i32_corr.centered_product),
+            5_636_505_132_440_427_631
+        );
+        assert_eq!(peak_i32_corr.correlation_q30, Some(393_705_335));
 
         // 32-bit limb products at extreme values.
         for x in [1_i32 << 16, 1_000_000_007, i32::MAX / 2] {
             let samples = [0, x];
-            let art = LimbExact32::centered_artifact(&samples[..], x.unsigned_abs()).unwrap();
-            let res = limb_correlation_with_artifact(&samples[..], art, positive_lag(1)).unwrap();
+            let w = LimbExact32::centered_window(&samples[..], x.unsigned_abs()).unwrap();
+            let res = w.correlation(positive_lag(1)).unwrap();
             assert_eq!(
                 i128::from(signed_limbs_i64(res.centered_product)),
                 -(i128::from(x) * i128::from(x))
             );
             assert_eq!(res.correlation_q30, Some(-(1 << 29)));
         }
+
+        // Prefix cancellation: negative prefix below `i64::MIN`, positive prefix above `i64::MAX`,
+        // and exact positive/negative tie normalizing to `+0`.
+        let m = 300_000_000_i32;
+        let canceling = [-m, m, -m, m, m / 2, -m / 2];
+        let cancel_win = LimbExact32::centered_window(&canceling[..], m as u32).unwrap();
+        let cancel_res = cancel_win.correlation(positive_lag(1)).unwrap();
+        assert_eq!(
+            signed_limbs_i64(cancel_res.centered_product),
+            -8_910_000_000_000_000_000
+        );
+        assert_eq!(cancel_res.correlation_q30, Some(-656_175_559));
+        let pm = 195_000_000_i32;
+        let pos_canceling = [-pm, pm, -pm, pm, -pm, pm, pm / 2, -pm / 2];
+        let pos_win = LimbExact32::centered_window(&pos_canceling[..], pm as u32).unwrap();
+        let pos_res = pos_win.correlation(positive_lag(2)).unwrap();
+        assert_eq!(
+            signed_limbs_i64(pos_res.centered_product),
+            7_300_800_000_000_000_000
+        );
+        assert_eq!(pos_res.correlation_q30, Some(495_573_149));
+        let tie_win = LimbExact32::centered_window(&[1_i16, 1, -1, 0, -1][..], 1).unwrap();
+        let tie_res = tie_win.correlation(positive_lag(1)).unwrap();
+        assert_eq!(tie_res.centered_product, SignedDoubleWord32::ZERO);
+        assert_eq!(tie_res.correlation_q30, Some(0));
 
         // Empty and length > u32::MAX.
         assert_eq!(
@@ -3807,12 +4407,21 @@ mod tests {
         );
         #[cfg(target_pointer_width = "64")]
         {
-            let huge = FunctionView::new(u32::MAX as usize + 1, |_| Some(0_i16));
+            let huge = CountingConstantView::new(u32::MAX as usize + 1, 0_i16);
             assert_eq!(
                 LimbExact32::centered_artifact(&huge, 0),
                 Err(Error::CapacityExceeded)
             );
+            assert_eq!(huge.reads.get(), 0);
         }
+
+        // One-shot limb variance checks `N <= 1_625` before loading any samples, while artifact
+        // construction succeeds for correlation.
+        let wide_view = CountingConstantView::new(1_626, 0_i16);
+        assert_eq!(LimbExact32::variance(&wide_view, 0), Err(Error::Overflow));
+        assert_eq!(wide_view.reads.get(), 0);
+        let wide_art = LimbExact32::centered_artifact(&wide_view, 0).unwrap();
+        assert_eq!(limb_variance_with_artifact(wide_art), Err(Error::Overflow));
 
         // Pass-1 `centered_value` overflow on minimum and maximum.
         assert_eq!(
@@ -3873,87 +4482,130 @@ mod tests {
             LimbExact32::variance(&[i16::MIN, i16::MAX, i16::MIN, i16::MAX][..], 32_768),
             Err(Error::PrecisionBudgetExceeded)
         );
-
-        // `limb_variance_with_artifact` cube overflow (`N > 1_625`).
-        let wide_art = LimbCenteredArtifact32 {
-            samples: NonZeroU32::new(1_626).unwrap(),
-            sum: 0,
-            maximum_centered_magnitude: 0,
-            energy: DoubleWord32::ZERO,
-        };
-        assert_eq!(limb_variance_with_artifact(wide_art), Err(Error::Overflow));
-
-        // `limb_correlation_with_artifact` error paths.
-        let art = LimbExact32::centered_artifact(&[0_i8, 1, 2][..], 10).unwrap();
         assert_eq!(
-            limb_correlation_with_artifact(&[0_i8, 1][..], art, positive_lag(1)),
-            Err(Error::InvalidConfiguration)
+            LimbExact32::variance(&[0_i16; 0][..], 0),
+            Err(Error::EmptyInput)
         );
+
+        // `LimbCenteredWindow32::correlation` error paths via interior-mutability views.
+        let win3 = LimbExact32::centered_window(&[0_i8, 1, 2][..], 10).unwrap();
         assert_eq!(
-            limb_correlation_with_artifact(&[0_i8, 1, 2][..], art, positive_lag(3)),
+            win3.correlation(positive_lag(3)),
             Err(Error::InvalidConfiguration)
         );
         let broken_l = BrokenView {
             samples: &[0_i8, 1, 2],
-            fail_on_call: 0,
+            fail_on_call: 6,
             calls: Cell::new(0),
         };
         assert_eq!(
-            limb_correlation_with_artifact(&broken_l, art, positive_lag(1)),
+            LimbExact32::centered_window(&broken_l, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::ViewContractViolation)
         );
         let broken_r = BrokenView {
             samples: &[0_i8, 1, 2],
-            fail_on_call: 1,
+            fail_on_call: 7,
             calls: Cell::new(0),
         };
         assert_eq!(
-            limb_correlation_with_artifact(&broken_r, art, positive_lag(1)),
+            LimbExact32::centered_window(&broken_r, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::ViewContractViolation)
         );
+        let op_left = ThreePassView {
+            first: &[0_i8, 1, 2],
+            second: &[0_i8, 1, 2],
+            third: &[100_i8, 1, 2],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            limb_correlation_with_artifact(&[100_i8, 1, 2][..], art, positive_lag(1)),
+            LimbExact32::centered_window(&op_left, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::PrecisionBudgetExceeded)
         );
+        let op_right = ThreePassView {
+            first: &[0_i8, 1, 2],
+            second: &[0_i8, 1, 2],
+            third: &[0_i8, 100, 2],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            limb_correlation_with_artifact(&[0_i8, 100, 2][..], art, positive_lag(1)),
+            LimbExact32::centered_window(&op_right, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::PrecisionBudgetExceeded)
         );
+        let ratio_bad = ThreePassView {
+            first: &[0_i8, 1, 2],
+            second: &[0_i8, 1, 2],
+            third: &[10_i8, 10, 10],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            limb_correlation_with_artifact(&[10_i8, 10, 10][..], art, positive_lag(1)),
+            LimbExact32::centered_window(&ratio_bad, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::InvalidConfiguration)
         );
+        let ovf_left = ThreePassView {
+            first: &[0_i32, 1, 0, 1, 0, 1],
+            second: &[0_i32, 1, 0, 1, 0, 1],
+            third: &[i32::MAX, 0, 0, 0, 0, 0],
+            reads: Cell::new(0),
+        };
+        assert_eq!(
+            LimbExact32::centered_window(&ovf_left, 1)
+                .unwrap()
+                .correlation(positive_lag(1)),
+            Err(Error::Overflow)
+        );
+        let ovf_right = ThreePassView {
+            first: &[0_i32, 1, 0, 1, 0, 1],
+            second: &[0_i32, 1, 0, 1, 0, 1],
+            third: &[0, i32::MAX, 0, 0, 0, 0],
+            reads: Cell::new(0),
+        };
+        assert_eq!(
+            LimbExact32::centered_window(&ovf_right, 1)
+                .unwrap()
+                .correlation(positive_lag(1)),
+            Err(Error::Overflow)
+        );
+        let ovf_unsigned = ThreePassView {
+            first: &[0_i32, 1, 0, 1, 0, 1],
+            second: &[0_i32, 1, 0, 1, 0, 1],
+            third: &[357_913_941_i32; 6],
+            reads: Cell::new(0),
+        };
+        assert_eq!(
+            LimbExact32::centered_window(&ovf_unsigned, 1)
+                .unwrap()
+                .correlation(positive_lag(1)),
+            Err(Error::Overflow)
+        );
 
-        let art32 = LimbExact32::centered_artifact(&[0_i32, 1, 0, 1, 0, 1][..], 1).unwrap();
-        assert_eq!(
-            limb_correlation_with_artifact(&[i32::MAX, 0, 0, 0, 0, 0][..], art32, positive_lag(1)),
-            Err(Error::Overflow)
-        );
-        assert_eq!(
-            limb_correlation_with_artifact(&[0, i32::MAX, 0, 0, 0, 0][..], art32, positive_lag(1)),
-            Err(Error::Overflow)
-        );
-        assert_eq!(
-            limb_correlation_with_artifact(&[357_913_941_i32; 6][..], art32, positive_lag(1)),
-            Err(Error::Overflow)
-        );
-
-        // Valid matching-view `i32` window with `energy > 2^63`: lag 2 fits `i64`, lag 1 overflows.
+        // Valid `i32` window with `energy > 2^63`: lag 2 fits `i64`, lag 1 overflows final range.
         let high_energy = [-536_870_911_i32, 536_870_911, -536_870_911, 536_870_911];
-        let high_art = LimbExact32::centered_artifact(&high_energy[..], 536_870_911).unwrap();
-        assert!(limbs_u64(high_art.energy()) > (1_u64 << 63));
-        assert!(
-            limb_correlation_with_artifact(&high_energy[..], high_art, positive_lag(2)).is_ok()
-        );
-        assert_eq!(
-            limb_correlation_with_artifact(&high_energy[..], high_art, positive_lag(1)),
-            Err(Error::Overflow)
-        );
+        let high_win = LimbExact32::centered_window(&high_energy[..], 536_870_911).unwrap();
+        assert!(limbs_u64(high_win.artifact().energy()) > (1_u64 << 63));
+        assert!(high_win.correlation(positive_lag(2)).is_ok());
+        assert_eq!(high_win.correlation(positive_lag(1)), Err(Error::Overflow));
 
-        // `u32 > i32::MAX` rejected inside `limb_correlation_with_artifact`.
-        let u32_limb = LimbExact32::centered_artifact(&[0_u32, 1, 2][..], 2).unwrap();
+        // `u32 > i32::MAX` rejected inside `LimbCenteredWindow32::correlation`.
+        let u32_mut = ThreePassView {
+            first: &[0_u32, 1, 2],
+            second: &[0_u32, 1, 2],
+            third: &[u32::MAX, 1, 2],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            limb_correlation_with_artifact(&[u32::MAX, 1, 2][..], u32_limb, positive_lag(1)),
+            LimbExact32::centered_window(&u32_mut, 2)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::CapacityExceeded)
         );
 
@@ -4003,19 +4655,21 @@ mod tests {
             .map(|index| 30_000 + (index % 7) as i16 - 3)
             .collect();
         let conservative = BlockScalePlan::<12>::new(2 * 128 * 32_768, 128).unwrap();
-        let observed = BlockScaled32::<12>::centered_artifact_with_precision(
+        let observed_win = BlockScaled32::<12>::centered_window_with_precision(
             samples.as_slice(),
             32_768,
             BlockPrecisionPolicy::at_most_shift(BitIndex::<i32>::new(4).unwrap()),
         )
         .unwrap();
+        assert_eq!(cloned(&observed_win), observed_win);
+        let observed = observed_win.artifact();
         assert_eq!(cloned(&observed), observed);
         assert_eq!(observed.samples().get(), 128);
         assert!(observed.plan().binary_shift().get() < conservative.binary_shift().get());
         assert!(observed.plan().binary_shift().get() <= 4);
 
         assert_eq!(
-            BlockScaled32::<8>::centered_artifact_with_precision(
+            BlockScaled32::<8>::centered_window_with_precision(
                 samples.as_slice(),
                 32_768,
                 BlockPrecisionPolicy::lossless(),
@@ -4023,16 +4677,44 @@ mod tests {
             Err(Error::PrecisionBudgetExceeded)
         );
 
-        // Fixed-plan centered artifact path (both rounding policies).
-        let fixed = BlockScaled32::<12>::centered_artifact_with_plan(
+        // Fixed-plan centered artifact & window paths (both rounding policies).
+        let fixed_win = BlockScaled32::<12>::centered_window_with_plan(
             samples.as_slice(),
             32_768,
             conservative,
         )
         .unwrap();
+        let fixed = fixed_win.artifact();
         assert_eq!(fixed.plan(), conservative);
-        let var = block_variance_with_artifact(fixed).unwrap();
+        let var = fixed_win.variance().unwrap();
+        assert_eq!(var, block_variance_with_artifact(fixed).unwrap());
         assert_eq!(var.population_variance.denominator.get(), 128_u32.pow(3));
+
+        // Fixed plan accepts when observed centered operands fit the plan, and rejects when they
+        // exceed it.
+        let unit_plan = BlockScalePlan::<2>::new(1, 2).unwrap();
+        let zero_plan = BlockScalePlan::<2>::new(0, 2).unwrap();
+        let offset_ok =
+            BlockScaled32::<2>::centered_artifact_with_plan(&[99_i16, 100][..], 100, unit_plan)
+                .unwrap();
+        assert_eq!(offset_ok.energy().significand, 2);
+        let const_ok =
+            BlockScaled32::<2>::centered_artifact_with_plan(&[100_i16, 100][..], 100, zero_plan)
+                .unwrap();
+        assert_eq!(const_ok.energy().significand, 0);
+        assert_eq!(
+            BlockScaled32::<2>::centered_window_with_plan(&[98_i16, 100][..], 100, unit_plan),
+            Err(Error::CapacityExceeded)
+        );
+        let small_plan = BlockScalePlan::<12>::new(10, 2).unwrap();
+        assert!(
+            BlockScaled32::<12>::centered_artifact_with_plan(&[5_i16, -5][..], 10, small_plan)
+                .is_ok()
+        );
+        assert_eq!(
+            BlockScaled32::<12>::centered_artifact_with_plan(&[6_i16, -5][..], 10, small_plan),
+            Err(Error::CapacityExceeded)
+        );
 
         let tz_prec = BlockScaled32::<12, TowardZero>::centered_artifact_with_precision(
             samples.as_slice(),
@@ -4050,13 +4732,44 @@ mod tests {
         let tz_var = BlockScaled32::<10, TowardZero>::variance(samples.as_slice(), 32_768).unwrap();
         assert_eq!(tz_var.population_variance.denominator.get(), 128_u32.pow(3));
 
-        // Variance wrapper and error paths.
+        // Variance wrapper, invalid width, empty, and 0-read `N > 1_625` pre-check.
         let short = [i16::MIN, -20_000, -1, 0, 7, 9_999, i16::MAX];
         let v = BlockScaled32::<10>::variance(&short, 32_768).unwrap();
         assert_eq!(v.population_variance.denominator.get(), 7_u32.pow(3));
         assert_eq!(
             BlockScaled32::<12>::variance(&[101_i16][..], 100),
             Err(Error::CapacityExceeded)
+        );
+        assert_eq!(
+            BlockScaled32::<1>::variance(&short, 32_768),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BlockScaled32::<17>::variance(&short, 32_768),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BlockScaled32::<1>::centered_artifact(&[0_i16; 0][..], 0),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BlockScaled32::<17>::centered_artifact(&[0_i16; 0][..], 0),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            BlockScaled32::<12>::variance(&[0_i16; 0][..], 0),
+            Err(Error::EmptyInput)
+        );
+        let wide_view = CountingConstantView::new(1_626, 0_i16);
+        assert_eq!(
+            BlockScaled32::<12>::variance(&wide_view, 0),
+            Err(Error::Overflow)
+        );
+        assert_eq!(wide_view.reads.get(), 0);
+        let wide_block = BlockScaled32::<12>::centered_artifact(&wide_view, 0).unwrap();
+        assert_eq!(
+            block_variance_with_artifact(wide_block),
+            Err(Error::Overflow)
         );
 
         // Empty, length > u32::MAX, invalid envelope, and centered overflows in precision & plan paths.
@@ -4070,7 +4783,7 @@ mod tests {
         );
         #[cfg(target_pointer_width = "64")]
         {
-            let huge = FunctionView::new(u32::MAX as usize + 1, |_| Some(0_i16));
+            let huge = CountingConstantView::new(u32::MAX as usize + 1, 0_i16);
             assert_eq!(
                 BlockScaled32::<12>::centered_artifact(&huge, 0),
                 Err(Error::CapacityExceeded)
@@ -4079,12 +4792,12 @@ mod tests {
                 BlockScaled32::<12>::centered_artifact_with_plan(&huge, 0, conservative),
                 Err(Error::CapacityExceeded)
             );
+            assert_eq!(huge.reads.get(), 0);
         }
         assert_eq!(
             BlockScaled32::<12>::centered_artifact(&[1_i32][..], 1 << 31),
             Err(Error::InvalidConfiguration)
         );
-        let small_plan = BlockScalePlan::<12>::new(10, 2).unwrap();
         assert_eq!(
             BlockScaled32::<12>::centered_artifact_with_plan(&[1_i16, 2, 3][..], 10, small_plan),
             Err(Error::InvalidConfiguration)
@@ -4092,10 +4805,6 @@ mod tests {
         assert_eq!(
             BlockScaled32::<12>::centered_artifact_with_plan(&[1_i32][..], 1 << 31, small_plan),
             Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            BlockScaled32::<12>::centered_artifact_with_plan(&[5_i16, -5][..], 10, small_plan),
-            Err(Error::CapacityExceeded)
         );
         let broken_plan = BrokenView {
             samples: &[1_i16, 2],
@@ -4107,7 +4816,7 @@ mod tests {
             Err(Error::ViewContractViolation)
         );
 
-        // `centered_value` overflow in `with_precision` (min & max) and `after_sum`.
+        // `centered_value` overflow in `with_precision` (min & max), `with_plan`, and `after_sum`.
         assert_eq!(
             BlockScaled32::<12>::centered_artifact(
                 &[-700_000_000_i32, 700_000_000, 700_000_000][..],
@@ -4126,6 +4835,19 @@ mod tests {
         assert_eq!(
             BlockScaled32::<12>::centered_artifact_with_plan(
                 &[700_000_000_i32, -700_000_000, -700_000_000][..],
+                700_000_000,
+                huge_plan,
+            ),
+            Err(Error::Overflow)
+        );
+        let p2_centered_ovf = PassMutatingView {
+            first: &[-700_000_000_i32, -700_000_000, -699_999_999],
+            second: &[700_000_000_i32, -700_000_000, -699_999_999],
+            reads: Cell::new(0),
+        };
+        assert_eq!(
+            BlockScaled32::<12>::centered_artifact_with_plan(
+                &p2_centered_ovf,
                 700_000_000,
                 huge_plan,
             ),
@@ -4150,88 +4872,97 @@ mod tests {
             Err(Error::CapacityExceeded)
         );
 
-        // `block_variance_with_artifact` cube overflow (`N > 1_625`).
-        let wide_block = BlockCenteredArtifact32::<12, NearestTiesAway> {
-            samples: NonZeroU32::new(1_626).unwrap(),
-            sum: 0,
-            plan: small_plan,
-            energy: ScaledProductSum32 {
-                significand: 0,
-                binary_exponent: 0,
-                absolute_error: BinaryErrorBound32 {
-                    numerator: 0,
-                    binary_exponent: 0,
-                },
-                terms: 1_626,
-                quality: Quality::Complete,
-            },
-            rounding: PhantomData,
-        };
+        // `BlockCenteredWindow32::correlation` error paths and zero-energy branch.
+        let win = BlockScaled32::<12>::centered_window(&[0_i16, 1, 2][..], 10).unwrap();
         assert_eq!(
-            block_variance_with_artifact(wide_block),
-            Err(Error::Overflow)
-        );
-
-        // `block_correlation_with_artifact` error paths and zero-energy branch.
-        let art = BlockScaled32::<12>::centered_artifact(&[0_i16, 1, 2][..], 10).unwrap();
-        assert_eq!(
-            block_correlation_with_artifact(&[0_i16, 1][..], art, positive_lag(1)),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            block_correlation_with_artifact(&[0_i16, 1, 2][..], art, positive_lag(3)),
+            win.correlation(positive_lag(3)),
             Err(Error::InvalidConfiguration)
         );
         let broken_l = BrokenView {
             samples: &[0_i16, 1, 2],
-            fail_on_call: 0,
+            fail_on_call: 6,
             calls: Cell::new(0),
         };
         assert_eq!(
-            block_correlation_with_artifact(&broken_l, art, positive_lag(1)),
+            BlockScaled32::<12>::centered_window(&broken_l, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::ViewContractViolation)
         );
         let broken_r = BrokenView {
             samples: &[0_i16, 1, 2],
-            fail_on_call: 1,
+            fail_on_call: 7,
             calls: Cell::new(0),
         };
         assert_eq!(
-            block_correlation_with_artifact(&broken_r, art, positive_lag(1)),
+            BlockScaled32::<12>::centered_window(&broken_r, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::ViewContractViolation)
         );
+        let cap_mut = ThreePassView {
+            first: &[0_i16, 1, 2],
+            second: &[0_i16, 1, 2],
+            third: &[100_i16, 1, 2],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            block_correlation_with_artifact(&[100_i16, 1, 2][..], art, positive_lag(1)),
+            BlockScaled32::<12>::centered_window(&cap_mut, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::CapacityExceeded)
         );
-        let art32 = BlockScaled32::<12>::centered_artifact(&[0_i32, 1, 2][..], 10).unwrap();
+        let ovf_l = ThreePassView {
+            first: &[0_i32, 1, 2],
+            second: &[0_i32, 1, 2],
+            third: &[i32::MAX, 0, 0],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            block_correlation_with_artifact(&[i32::MAX, 0, 0][..], art32, positive_lag(1)),
+            BlockScaled32::<12>::centered_window(&ovf_l, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::Overflow)
         );
+        let ovf_r = ThreePassView {
+            first: &[0_i32, 1, 2],
+            second: &[0_i32, 1, 2],
+            third: &[0, i32::MAX, 0],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            block_correlation_with_artifact(&[0, i32::MAX, 0][..], art32, positive_lag(1)),
+            BlockScaled32::<12>::centered_window(&ovf_r, 10)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::Overflow)
         );
-        let u32_block = BlockScaled32::<12>::centered_artifact(&[0_u32, 1, 2][..], 2).unwrap();
+        let u32_mut = ThreePassView {
+            first: &[0_u32, 1, 2],
+            second: &[0_u32, 1, 2],
+            third: &[u32::MAX, 1, 2],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            block_correlation_with_artifact(&[u32::MAX, 1, 2][..], u32_block, positive_lag(1)),
+            BlockScaled32::<12>::centered_window(&u32_mut, 2)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::CapacityExceeded)
         );
         // Zero-energy block returns `correlation_q30 = None`.
-        let zero_art = BlockScaled32::<12>::centered_artifact(&[5_i16, 5, 5][..], 10).unwrap();
-        let zero_corr =
-            block_correlation_with_artifact(&[5_i16, 5, 5][..], zero_art, positive_lag(1)).unwrap();
+        let zero_win = BlockScaled32::<12>::centered_window(&[5_i16, 5, 5][..], 10).unwrap();
+        let zero_corr = zero_win.correlation(positive_lag(1)).unwrap();
         assert_eq!(zero_corr.correlation_q30, None);
-        // Mismatched view produces `|centered_product| > energy`, tripping `ratio_to_q30_i32`.
-        let small_art =
-            BlockScaled32::<12>::centered_artifact(&[0_i16, 0, 0, 0, 0, 1][..], 1).unwrap();
+        // Hostile pass-3 view produces `|centered_product| > energy`, tripping `ratio_to_q30_i32`.
+        let ratio_mut = ThreePassView {
+            first: &[0_i16, 0, 0, 0, 0, 1],
+            second: &[0_i16, 0, 0, 0, 0, 1],
+            third: &[1_i16, 1, 1, 1, 1, 1],
+            reads: Cell::new(0),
+        };
         assert_eq!(
-            block_correlation_with_artifact(
-                &[1_i16, 1, 1, 1, 1, 1][..],
-                small_art,
-                positive_lag(1),
-            ),
+            BlockScaled32::<12>::centered_window(&ratio_mut, 1)
+                .unwrap()
+                .correlation(positive_lag(1)),
             Err(Error::InvalidConfiguration)
         );
 
@@ -4253,15 +4984,15 @@ mod tests {
                 .map(|s| u32::from(s.unsigned_abs()))
                 .max()
                 .unwrap_or(0);
-            let art: BlockCenteredArtifact32<BITS, R> =
-                BlockScaled32::<BITS, R>::centered_artifact(samples, max_mag).unwrap();
+            let win = BlockScaled32::<BITS, R>::centered_window(samples, max_mag).unwrap();
+            let art = win.artifact();
             let (sum, centered, exact_energy, _) = exact_centered(samples);
             assert_eq!(i128::from(art.sum()), sum);
             let energy = art.energy();
             let repr = i128::from(energy.significand) << energy.binary_exponent;
             assert_bound_contains((exact_energy - repr).unsigned_abs(), energy.absolute_error);
             for lag in 1..samples.len() {
-                let res = block_correlation_with_artifact(samples, art, positive_lag(lag)).unwrap();
+                let res = win.correlation(positive_lag(lag)).unwrap();
                 let r = i128::from(res.centered_product.significand)
                     << res.centered_product.binary_exponent;
                 assert_bound_contains(
@@ -4307,18 +5038,17 @@ mod tests {
         check_block_i16::<16, TowardZero>(&alternating);
         check_block_i16::<16, TowardZero>(&near_constant);
 
-        // 128-sample bounded exact shared artifact across all lags.
+        // 128-sample bounded exact shared window across all lags.
         let bounded_samples: std::vec::Vec<i16> = (0..128)
             .map(|i| ((i * 9_973 + i * i * 17) % 65_536 - 32_768) as i16)
             .collect();
-        let art = BoundedExact64::<128>::centered_artifact(&bounded_samples[..], 32_768).unwrap();
+        let win = BoundedExact64::<128>::centered_window(&bounded_samples[..], 32_768).unwrap();
+        let art = win.artifact();
         let (sum, centered, exact_energy, _) = exact_centered(&bounded_samples);
         assert_eq!(i128::from(art.sum()), sum);
         assert_eq!(u128::from(art.energy()), exact_energy as u128);
         for lag in 1..bounded_samples.len() {
-            let res =
-                bounded_correlation_with_artifact(&bounded_samples[..], art, positive_lag(lag))
-                    .unwrap();
+            let res = win.correlation(positive_lag(lag)).unwrap();
             let prod = lag_product(&centered, lag);
             assert_eq!(i128::from(res.centered_product), prod);
             assert_eq!(
@@ -4338,19 +5068,18 @@ mod tests {
                 .collect();
             let offset: std::vec::Vec<i16> = base.iter().map(|v| v + 20_000).collect();
             let negated: std::vec::Vec<i16> = base.iter().map(|v| -v).collect();
-            let base_art = LimbExact32::centered_artifact(&base[..], 32_768).unwrap();
-            let offset_art = LimbExact32::centered_artifact(&offset[..], 32_768).unwrap();
-            let negated_art = LimbExact32::centered_artifact(&negated[..], 32_768).unwrap();
-            assert_eq!(base_art.energy(), offset_art.energy());
-            assert_eq!(base_art.energy(), negated_art.energy());
+            let base_win = LimbExact32::centered_window(&base[..], 32_768).unwrap();
+            let offset_win = LimbExact32::centered_window(&offset[..], 32_768).unwrap();
+            let negated_win = LimbExact32::centered_window(&negated[..], 32_768).unwrap();
+            assert_eq!(base_win.artifact().energy(), offset_win.artifact().energy());
+            assert_eq!(
+                base_win.artifact().energy(),
+                negated_win.artifact().energy()
+            );
             for lag in 1..len {
-                let b =
-                    limb_correlation_with_artifact(&base[..], base_art, positive_lag(lag)).unwrap();
-                let o = limb_correlation_with_artifact(&offset[..], offset_art, positive_lag(lag))
-                    .unwrap();
-                let n =
-                    limb_correlation_with_artifact(&negated[..], negated_art, positive_lag(lag))
-                        .unwrap();
+                let b = base_win.correlation(positive_lag(lag)).unwrap();
+                let o = offset_win.correlation(positive_lag(lag)).unwrap();
+                let n = negated_win.correlation(positive_lag(lag)).unwrap();
                 assert_eq!(b, o);
                 assert_eq!(b, n);
             }

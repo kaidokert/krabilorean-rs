@@ -1051,6 +1051,15 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::personality::SignedLimbProductAccumulator32;
     //! let _ = SignedLimbProductAccumulator32::<u64, i16>::new(10);
     //! ```
+    //!
+    //! ```compile_fail,E0506
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::personality::BoundedExact64;
+    //! let mut samples = [0_i16, 2, 4, 6];
+    //! let window = BoundedExact64::<8>::centered_window(&samples, 8).unwrap();
+    //! samples[0] = 1;
+    //! let _ = window.correlation(NonZeroU32::MIN);
+    //! ```
 }
 
 #[cfg(test)]
