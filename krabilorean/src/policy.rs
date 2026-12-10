@@ -117,7 +117,7 @@ c0nst::c0nst! {
 }
 
 macro_rules! counter_word {
-    ($($type:ident, $non_zero:ident, $name:literal, |$quantile:ident, $samples:ident| $rank:expr, |$count:ident| $narrow:expr);* $(;)?) => {$(
+    ($($type:ident, $non_zero:ident, $name:literal, |$quantile:ident, $samples:ident| $rank:expr, |$count:ident| $narrow:expr, |$self_v:ident| $to_u32:expr);* $(;)?) => {$(
         c0nst::c0nst! {
             c0nst impl crate::sealed::CounterWord for $type {
                 const ONE_TO_FIVE: [Self::NonZero; 5] = [
@@ -141,6 +141,11 @@ macro_rules! counter_word {
                 #[inline(always)]
                 fn saturating_add_nonzero(left: Self::NonZero, right: Self) -> Self::NonZero {
                     left.saturating_add(right)
+                }
+
+                #[inline(always)]
+                fn to_u32_saturating($self_v) -> u32 {
+                    $to_u32
                 }
             }
 
@@ -302,16 +307,18 @@ c0nst::c0nst! {
 // most `samples - 1`, so it fits the word. `u64` computes the rank in `u128`.
 counter_word!(
     u8, NonZeroU8, "u8", |quantile, samples| quantile.rank_less_one((samples.get() - 1) as u32) as u8,
-        |count| core::num::NonZeroU32::new(count.get() as u32);
+        |count| core::num::NonZeroU32::new(count.get() as u32), |self| self as u32;
     u16, NonZeroU16, "u16", |quantile, samples| quantile.rank_less_one((samples.get() - 1) as u32) as u16,
-        |count| core::num::NonZeroU32::new(count.get() as u32);
-    u32, NonZeroU32, "u32", |quantile, samples| quantile.rank(samples), |count| Some(count);
+        |count| core::num::NonZeroU32::new(count.get() as u32), |self| self as u32;
+    u32, NonZeroU32, "u32", |quantile, samples| quantile.rank(samples), |count| Some(count),
+        |self| self;
     u64, NonZeroU64, "u64", |quantile, samples| quantile.rank_u64(samples),
         |count| if count.get() <= u32::MAX as u64 {
             core::num::NonZeroU32::new(count.get() as u32)
         } else {
             None
-        };
+        },
+        |self| if self <= u32::MAX as u64 { self as u32 } else { u32::MAX };
 );
 
 #[cfg(test)]
@@ -622,6 +629,12 @@ mod tests {
             ],
             [8, 16, 32, 64]
         );
+        use crate::sealed::CounterWord as _;
+        assert_eq!(u8::MAX.to_u32_saturating(), 255);
+        assert_eq!(u16::MAX.to_u32_saturating(), 65_535);
+        assert_eq!(u32::MAX.to_u32_saturating(), u32::MAX);
+        assert_eq!(u64::from(u32::MAX).to_u32_saturating(), u32::MAX);
+        assert_eq!((u64::from(u32::MAX) + 1).to_u32_saturating(), u32::MAX);
     }
 
     #[cfg(feature = "nightly")]

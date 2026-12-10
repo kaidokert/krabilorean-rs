@@ -41,6 +41,7 @@ pub mod histogram;
 mod index;
 pub mod interval;
 pub mod online;
+pub mod personality;
 pub mod policy;
 pub mod profiles;
 pub mod quality;
@@ -108,6 +109,8 @@ mod sealed {
             fn step_down_bounded(pos: Self::NonZero) -> Self::NonZero;
             /// Saturating `left + right`, preserving non-zero.
             fn saturating_add_nonzero(left: Self::NonZero, right: Self) -> Self::NonZero;
+            /// Exact widening to `u32` for `u8`/`u16`/`u32`, saturating for `u64`.
+            fn to_u32_saturating(self) -> u32;
         }
 
         pub c0nst trait ExactBucketView {}
@@ -377,6 +380,10 @@ mod sealed {
         }
 
         pub c0nst trait SpectrumBackend {}
+
+        pub c0nst trait ArithmeticPersonality {}
+        pub c0nst trait BinaryShiftRounding {}
+        pub c0nst trait PersonalityWord {}
     }
 
     pub trait TransientRulePolicy {}
@@ -1022,6 +1029,27 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::policy::Checked;
     //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(3, 512).unwrap());
     //! let _ = CaptureTrigger::<2, 8, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::personality::{BlockScaled32, NearestTiesAway};
+    //! let _ = BlockScaled32::<12, NearestTiesAway>::moments::<u64, i16>(100, 10);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::personality::{BlockScalePlan, NearestTiesAway, ProductAccumulator32};
+    //! let plan = BlockScalePlan::<12>::new(100, 10).unwrap();
+    //! let _ = ProductAccumulator32::<12, NearestTiesAway, u64>::new(plan);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::personality::LimbExact32;
+    //! let _ = LimbExact32::product_accumulator(10_u64);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::personality::SignedLimbProductAccumulator32;
+    //! let _ = SignedLimbProductAccumulator32::<u64, i16>::new(10);
     //! ```
 }
 
