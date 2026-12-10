@@ -49,6 +49,119 @@ c0nst::c0nst! {
     }
 }
 
+/// Chronological run of `S` samples held as up to two ring slices plus an optional trailing sample.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SampleRun<'a, S> {
+    first: &'a [S],
+    second: &'a [S],
+    last: Option<S>,
+}
+
+impl<'a, S: Copy> SampleRun<'a, S> {
+    /// Builds a run from a caller-proven ring subrange (`start + len <= storage.len()`, `oldest < storage.len()` or both `0`).
+    pub(crate) const fn from_proven_ring(
+        storage: &'a [S],
+        oldest: usize,
+        start: usize,
+        len: usize,
+        last: Option<S>,
+    ) -> Self {
+        let capacity = storage.len();
+        let until_wrap = capacity - oldest;
+        let physical = if start < until_wrap {
+            oldest + start
+        } else {
+            start - until_wrap
+        };
+        let mut head: &'a [S] = &[];
+        let mut tail: &'a [S] = &[];
+        if let Some((h, t)) = storage.split_at_checked(physical) {
+            head = h;
+            tail = t;
+        }
+        if let Some((first, _)) = tail.split_at_checked(len) {
+            return Self {
+                first,
+                second: &[],
+                last,
+            };
+        }
+        let mut second: &'a [S] = &[];
+        if let Some((prefix, _)) = head.split_at_checked(len - tail.len()) {
+            second = prefix;
+        }
+        Self {
+            first: tail,
+            second,
+            last,
+        }
+    }
+
+    /// Run over one contiguous slice.
+    #[cfg(test)]
+    pub(crate) const fn from_slice(samples: &'a [S]) -> Self {
+        Self {
+            first: samples,
+            second: &[],
+            last: None,
+        }
+    }
+
+    /// Number of samples in the run.
+    pub(crate) const fn len(&self) -> usize {
+        self.first.len() + self.second.len() + self.last.is_some() as usize
+    }
+
+    /// Cursor starting at the oldest sample.
+    pub(crate) const fn cursor(&self) -> RunCursor<'a, S> {
+        RunCursor {
+            first: self.first,
+            second: self.second,
+            last: self.last,
+        }
+    }
+}
+
+/// Front-to-back reader of a [`SampleRun`].
+pub(crate) struct RunCursor<'a, S> {
+    first: &'a [S],
+    second: &'a [S],
+    last: Option<S>,
+}
+
+impl<S: Copy> RunCursor<'_, S> {
+    /// Next sample, or `None` once exhausted.
+    #[inline(always)]
+    pub(crate) const fn next(&mut self) -> Option<S> {
+        if let [sample, rest @ ..] = self.first {
+            self.first = rest;
+            return Some(*sample);
+        }
+        if let [sample, rest @ ..] = self.second {
+            self.second = rest;
+            return Some(*sample);
+        }
+        self.last.take()
+    }
+
+    /// Skips `count` samples; skipping past the end leaves the cursor exhausted.
+    pub(crate) const fn skip(&mut self, count: usize) {
+        let mut remaining = count;
+        if let Some((_, rest)) = self.first.split_at_checked(remaining) {
+            self.first = rest;
+            return;
+        }
+        remaining -= self.first.len();
+        self.first = &[];
+        if let Some((_, rest)) = self.second.split_at_checked(remaining) {
+            self.second = rest;
+            return;
+        }
+        self.second = &[];
+        self.last = None;
+    }
+}
+
 /// A validated subrange of another stable view of `S` samples.
 #[derive(Debug)]
 pub struct SubView<'a, V: SampleView<S> + ?Sized, S> {
@@ -139,7 +252,7 @@ where
 mod tests {
     use core::cell::Cell;
 
-    use super::{FunctionView, SampleView, SubView};
+    use super::{FunctionView, SampleRun, SampleView, SubView};
     use crate::Error;
 
     #[test]
@@ -166,6 +279,58 @@ mod tests {
             (function.sample(0), function.sample(1), function.sample(2)),
             (Some(0_u32), Some(1_u32), None)
         );
+    }
+
+    fn collect<S: Copy>(run: SampleRun<'_, S>) -> std::vec::Vec<S> {
+        let mut cursor = run.cursor();
+        let mut out = std::vec::Vec::new();
+        while let Some(sample) = cursor.next() {
+            out.push(sample);
+        }
+        out
+    }
+
+    #[test]
+    fn ring_runs_match_logical_order_at_every_offset_and_length() {
+        let storage = [0_u8, 1, 2, 3, 4];
+        for oldest in 0..5 {
+            for start in 0..=5 {
+                for len in 0..=(5 - start) {
+                    for last in [None, Some(9_u8)] {
+                        let run = SampleRun::from_proven_ring(&storage, oldest, start, len, last);
+                        let mut expected: std::vec::Vec<u8> = (0..len)
+                            .map(|i| storage[(oldest + start + i) % 5])
+                            .collect();
+                        expected.extend(last);
+                        assert_eq!(run.len(), expected.len());
+                        assert_eq!(collect(run), expected, "{oldest} {start} {len} {last:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            SampleRun::from_proven_ring(&[0_u8; 0], 0, 0, 0, None).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn skipping_a_run_crosses_slices_and_can_exhaust_it() {
+        let storage = [0_u8, 1, 2, 3, 4];
+        let run = SampleRun::from_proven_ring(&storage, 3, 0, 4, Some(9));
+        assert_eq!(collect(run), [3, 4, 0, 1, 9]);
+        for skip in 0..=7 {
+            let mut cursor = run.cursor();
+            cursor.skip(skip);
+            let mut rest = std::vec::Vec::new();
+            while let Some(sample) = cursor.next() {
+                rest.push(sample);
+            }
+            let expected: &[u8] = [3_u8, 4, 0, 1, 9].get(skip..).unwrap_or(&[]);
+            assert_eq!(rest, expected, "skip {skip}");
+        }
+        assert_eq!(collect(SampleRun::from_slice(&[7_i16, 8])), [7, 8]);
+        assert!(!std::format!("{run:?}").is_empty());
     }
 
     #[test]

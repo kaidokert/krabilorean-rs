@@ -205,10 +205,12 @@ mod sealed {
             const UNSIGNED_BITS: u32;
             /// `value` narrowed to the centered type, or `None` outside it.
             fn from_i64(value: i64) -> Option<Self>;
-            /// `value` narrowed to the centered type; callers hold `Self::MIN <= value <= Self::MAX`.
-            fn from_centered_i64(value: i64, internal: Internal) -> Self;
             /// Exact `sample^2` for a single widened sample in this lane.
             fn sample_square(sample: i64) -> Self::Unsigned;
+            /// Exact `index * sample` for `index < MAX_PROVEN_ROLLING_SAMPLES` in this lane.
+            fn weighted_sample(index: u32, sample: i64) -> i64;
+            /// Exact `count * sample - sum` for `count <= MAX_PROVEN_ROLLING_SAMPLES` in this lane.
+            fn centered_sample(count: u32, sample: i64, sum: i64, internal: Internal) -> Self;
             /// Exact `self^2`.
             fn square(self) -> Self::Unsigned;
             /// Exact `self * other`.
@@ -254,6 +256,12 @@ mod sealed {
                 numerator: Self::Wide,
                 denominator: Self::Unsigned,
             ) -> Result<i32, crate::Error>;
+            /// Truncating signed Q30 `numerator / denominator` for caller-proven `denominator > 0` and `|numerator| <= denominator`.
+            fn proven_ratio_to_q30(
+                numerator: Self::Wide,
+                denominator: Self::Unsigned,
+                internal: Internal,
+            ) -> i32;
         }
 
         pub c0nst trait ThresholdSource<S> {
@@ -342,9 +350,10 @@ mod sealed {
             type State: Copy + Eq + core::fmt::Debug;
             const EMPTY_STATE: Self::State;
 
-            fn evaluate<V: [c0nst] crate::view::SampleView<S> + ?Sized>(
+            #[allow(private_interfaces)]
+            fn evaluate(
                 &self,
-                samples: &V,
+                samples: &crate::view::SampleRun<'_, S>,
                 state: &mut Self::State,
                 internal: Internal,
             ) -> Result<(), crate::Error>;

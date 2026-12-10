@@ -20,7 +20,7 @@ use crate::index::IndexBelow;
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::WindowWord;
 use crate::sealed::{SumOps, WindowLane};
-use crate::view::SampleView;
+use crate::view::{SampleRun, SampleView};
 use crate::{Error, Quality};
 
 /// Maximum ring length covered by the complete-domain rolling-arithmetic proof at every [`WindowWord`].
@@ -287,6 +287,24 @@ pub struct HorizonView<'a, const CAPACITY: usize, S> {
     len: usize,
 }
 
+impl<'a, const CAPACITY: usize, S: Copy> HorizonView<'a, CAPACITY, S> {
+    /// Returns the view as chronological ring slices for rolling evaluation.
+    const fn run(&self) -> SampleRun<'a, S> {
+        let oldest = if self.retained_len == CAPACITY {
+            self.next_write.get()
+        } else {
+            0
+        };
+        SampleRun::from_proven_ring(
+            self.storage,
+            oldest,
+            self.retained_len - self.len,
+            self.len,
+            None,
+        )
+    }
+}
+
 impl<const CAPACITY: usize, S: Copy + core::fmt::Debug> core::fmt::Debug
     for HorizonView<'_, CAPACITY, S>
 {
@@ -424,20 +442,7 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
         }
     }
 
-    const fn sample_logical(&self, index: usize) -> S {
-        let oldest = if self.retained_len == CAPACITY {
-            self.next_write
-        } else {
-            IndexBelow::ZERO
-        };
-        *oldest.wrapping_add(index).slot(self.storage)
-    }
-
-    const fn prospective_view(
-        &self,
-        sample: S,
-        configured: usize,
-    ) -> ProspectiveView<'_, 'a, CAPACITY, HORIZONS, C, S> {
+    const fn prospective_run(&self, sample: S, configured: usize) -> SampleRun<'_, S> {
         let after_len = if self.retained_len < CAPACITY {
             self.retained_len + 1
         } else {
@@ -448,11 +453,20 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
         } else {
             after_len
         };
-        ProspectiveView {
-            core: self,
-            sample,
-            len,
-        }
+        // `configured >= 1` and `after_len >= 1`, so `len >= 1` and `retained_from_old <= self.retained_len`.
+        let retained_from_old = len - 1;
+        let oldest = if self.retained_len == CAPACITY {
+            self.next_write.get()
+        } else {
+            0
+        };
+        SampleRun::from_proven_ring(
+            self.storage,
+            oldest,
+            self.retained_len - retained_from_old,
+            retained_from_old,
+            Some(sample),
+        )
     }
 
     const fn prepare_reconfigure(
@@ -541,34 +555,6 @@ c0nst::c0nst! {
                 saturated: counted.saturated,
                 revision,
             })
-        }
-    }
-}
-
-struct ProspectiveView<'a, 'storage, const CAPACITY: usize, const HORIZONS: usize, C, S> {
-    core: &'a RingCore<'storage, CAPACITY, HORIZONS, C, S>,
-    sample: S,
-    len: usize,
-}
-
-c0nst::c0nst! {
-    c0nst impl<const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy> SampleView<S>
-        for ProspectiveView<'_, '_, CAPACITY, HORIZONS, C, S>
-    {
-        fn len(&self) -> usize {
-            self.len
-        }
-
-        fn sample(&self, index: usize) -> Option<S> {
-            if index >= self.len {
-                return None;
-            }
-            let retained_from_old = self.len - 1;
-            if index == retained_from_old {
-                return Some(self.sample);
-            }
-            let start = self.core.retained_len - retained_from_old;
-            Some(self.core.sample_logical(start + index))
         }
     }
 }
@@ -772,7 +758,7 @@ c0nst::c0nst! {
                 self.profile.threshold,
                 &self.profile.distribution,
                 &self.profile.selected_lags,
-                &view,
+                view.run(),
             ) {
                 Ok(state) => state,
                 Err(error) => return Err(error),
@@ -1000,12 +986,12 @@ c0nst::c0nst! {
             let mut horizon = 0_usize;
             while horizon < HORIZONS {
                 let configured = self.core.horizons[horizon];
-                let view = self.core.prospective_view(sample, configured);
+                let run = self.core.prospective_run(sample, configured);
                 if let Err(error) = evaluate_into(
                     self.profile.threshold,
                     &self.profile.distribution,
                     &self.profile.selected_lags,
-                    &view,
+                    run,
                     &mut prospective[horizon],
                 ) {
                     return Err(error);
@@ -1052,12 +1038,12 @@ c0nst::c0nst! {
                 } else {
                     self.core.retained_len
                 };
-                let view = self.core.view_length(len);
+                let run = self.core.view_length(len).run();
                 if let Err(error) = evaluate_into(
                     self.profile.threshold,
                     &self.profile.distribution,
                     &self.profile.selected_lags,
-                    &view,
+                    run,
                     &mut prospective[horizon],
                 ) {
                     return Err(error);
@@ -1856,9 +1842,12 @@ mod tests {
 
         eager.update(1).unwrap();
         eager.update(2).unwrap();
-        // Verify ProspectiveView rejects out-of-bounds reads cleanly.
-        let pview = eager.core.prospective_view(99, 2);
-        assert_eq!(pview.sample(pview.len()), None);
+        let prun = eager.core.prospective_run(99, 2);
+        let mut pcursor = prun.cursor();
+        assert_eq!(
+            (pcursor.next(), pcursor.next(), pcursor.next()),
+            (Some(2), Some(99), None)
+        );
         assert_eq!(
             eager.snapshot().horizon(0).unwrap().distribution.samples(),
             1
