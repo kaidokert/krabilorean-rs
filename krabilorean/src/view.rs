@@ -49,6 +49,14 @@ c0nst::c0nst! {
     }
 }
 
+#[inline(always)]
+const fn split_clamped<T>(slice: &[T], mid: usize) -> (&[T], &[T]) {
+    match slice.split_at_checked(mid) {
+        Some(parts) => parts,
+        None => (slice, &[]),
+    }
+}
+
 /// Chronological run of `S` samples held as up to two ring slices plus an optional trailing sample.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SampleRun<'a, S> {
@@ -73,25 +81,11 @@ impl<'a, S: Copy> SampleRun<'a, S> {
         } else {
             start - until_wrap
         };
-        let mut head: &'a [S] = &[];
-        let mut tail: &'a [S] = &[];
-        if let Some((h, t)) = storage.split_at_checked(physical) {
-            head = h;
-            tail = t;
-        }
-        if let Some((first, _)) = tail.split_at_checked(len) {
-            return Self {
-                first,
-                second: &[],
-                last,
-            };
-        }
-        let mut second: &'a [S] = &[];
-        if let Some((prefix, _)) = head.split_at_checked(len - tail.len()) {
-            second = prefix;
-        }
+        let (head, tail) = split_clamped(storage, physical);
+        let (first, _) = split_clamped(tail, len);
+        let (second, _) = split_clamped(head, len - first.len());
         Self {
-            first: tail,
+            first,
             second,
             last,
         }

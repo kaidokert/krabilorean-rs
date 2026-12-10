@@ -555,8 +555,11 @@ c0nst::c0nst! {
 #[cfg(test)]
 mod tests {
     use super::{LagAutocorrelation, evaluate, work};
+    use crate::online::PowerOfTwoHistogram;
+    use crate::policy::Checked;
     use crate::rolling::MAX_PROVEN_ROLLING_SAMPLES;
-    use crate::rolling::distribution::{NoDistribution, RollingPowerOfTwoHistogram};
+    use crate::rolling::distribution::{Distribution, NoDistribution, RollingPowerOfTwoHistogram};
+    use crate::sealed::Internal;
     use crate::view::SampleRun;
     use crate::{Error, Quality};
 
@@ -579,8 +582,16 @@ mod tests {
         );
 
         let distribution = RollingPowerOfTwoHistogram::<32, u32, i16>::new();
-        evaluate(0, &distribution, &lags, SampleRun::from_slice(&samples))
+        let dist_state = evaluate(0, &distribution, &lags, SampleRun::from_slice(&samples))
             .expect("valid bounded run");
+        let mut expected_hist = PowerOfTwoHistogram::<32, Checked, u32, i16>::new();
+        for sample in samples {
+            expected_hist.update(sample).expect("exact");
+        }
+        assert_eq!(
+            distribution.snapshot(&dist_state.distribution, Internal::new()),
+            expected_hist.snapshot()
+        );
         let distribution_work =
             work::<i16, RollingPowerOfTwoHistogram<32, u32, i16>, 3>(samples.len(), &lags)
                 .expect("work");
