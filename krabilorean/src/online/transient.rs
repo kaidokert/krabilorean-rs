@@ -475,6 +475,7 @@ c0nst::c0nst! {
             let residual_q = signed_residual.abs();
             let relative_threshold_q =
                 rounded_threshold_q(self.deviation_q, self.config.surprise_multiplier_q8);
+            // `T::DIRECTION` is a constant, so each rule keeps only its own arm.
             let (eligible, threshold_q) = match T::DIRECTION {
                 None => (self.deviation_q > 0, relative_threshold_q),
                 Some(direction) => {

@@ -137,16 +137,23 @@ impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord> Stratified<P, GROU
 
 c0nst::c0nst! {
     impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord> Stratified<P, GROUPS, C> {
+        c0nst fn new_nonempty(mut profile: P) -> Self
+        where
+            P: [c0nst] MergeableOnline,
+        {
+            profile.reset();
+            Self::assemble_empty(profile)
+        }
+
         /// Creates `GROUPS` empty groups with `profile`'s configuration, resetting any prior state.
-        pub c0nst fn new(mut profile: P) -> Result<Self, Error>
+        pub c0nst fn new(profile: P) -> Result<Self, Error>
         where
             P: [c0nst] MergeableOnline,
         {
             if !stratified_groups_are_valid::<GROUPS>() {
                 return Err(Error::InvalidConfiguration);
             }
-            profile.reset();
-            Ok(Self::assemble_empty(profile))
+            Ok(Self::new_nonempty(profile))
         }
 
         /// Updates `group` and its checked sample count transactionally.
@@ -323,20 +330,13 @@ impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord, X: HistogramWord, 
         if !banded_groups_are_valid::<GROUPS>() {
             return Err(Error::InvalidConfiguration);
         }
-        Ok(Self::assemble(
-            Stratified::assemble_empty(template.into_profile()),
-            bounds,
-        ))
-    }
-
-    const fn assemble(groups: Stratified<P, GROUPS, C>, bounds: B) -> Self {
-        Self {
-            groups,
+        Ok(Self {
+            groups: Stratified::assemble_empty(template.into_profile()),
             below: C::ZERO,
             above: C::ZERO,
             bounds,
             key: PhantomData,
-        }
+        })
     }
 
     /// Returns static storage sizes and per-merge profile count.
@@ -380,7 +380,7 @@ c0nst::c0nst! {
         Banded<P, GROUPS, C, X, B>
     {
         /// Creates `GROUPS` empty linear bands over `bounds` with `profile`'s configuration, resetting prior state.
-        pub c0nst fn new(bounds: B, mut profile: P) -> Result<Self, Error>
+        pub c0nst fn new(bounds: B, profile: P) -> Result<Self, Error>
         where
             P: [c0nst] MergeableOnline,
         {
@@ -388,8 +388,13 @@ c0nst::c0nst! {
             if !banded_groups_are_valid::<GROUPS>() {
                 return Err(Error::InvalidConfiguration);
             }
-            profile.reset();
-            Ok(Self::assemble(Stratified::assemble_empty(profile), bounds))
+            Ok(Self {
+                groups: Stratified::new_nonempty(profile),
+                below: C::ZERO,
+                above: C::ZERO,
+                bounds,
+                key: PhantomData,
+            })
         }
 
         /// Returns the configured inclusive key bounds.

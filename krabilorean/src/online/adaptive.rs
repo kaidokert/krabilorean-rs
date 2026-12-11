@@ -79,7 +79,7 @@ impl_active_slot!(
 impl_active_slot!(
     HistogramSlot,
     ActiveHistogramSlot,
-    [const CAPACITY: usize, O, C, S] ExactCategoricalTable<CAPACITY, O, C, S>
+    [const CAPACITY: usize, O: crate::policy::OverflowPolicy, C, S] ExactCategoricalTable<CAPACITY, O, C, S>
 );
 impl_active_slot!(
     HistogramSlot,
@@ -587,6 +587,7 @@ c0nst::c0nst! {
         }
 
         /// Borrows or copies each selected slot's result under that slot's own history contract.
+        // Out of line so a caller with a large frame does not stack this snapshot's locals on top of it.
         #[inline(never)]
         #[allow(private_bounds)]
         pub c0nst fn snapshot(&self) -> AdaptiveSnapshot<'_, S, V, K, L, D, T, H, Q, C>

@@ -153,6 +153,7 @@ c0nst::c0nst! {
                 Err(error) => return Err(error),
             };
             let mut next = CompactWorkspace::<N, L, S>::new();
+            // No histogram is passed, so the bin count only has to be a valid one.
             let (summary, energy) = match scalar_centered::<1, C, S, HistogramBounds<S>, V>(
                 samples,
                 &mut next.centered,

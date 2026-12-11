@@ -145,7 +145,7 @@ pub struct CaptureTrigger<
     C,
     W,
 > {
-    // Transient configuration lives in `transient`; `config()` reassembles the whole.
+    // The transient configuration lives only in `transient`; `config()` reassembles the whole.
     variance_threshold_q32: u128,
     ordinal_divergence_threshold_q16: u32,
     variance: EwVariance<ALPHA_SHIFT, 16, R, O, C, W>,
@@ -168,7 +168,8 @@ impl<
     W: SampleWord,
 > CaptureTrigger<A, S, L, T, R, O, C, W>
 {
-    /// Creates an empty trigger (`A <= 62` and `2 <= S < L`, checked at compile time); fails if `config.transient()` is invalid for `C` and `W`.
+    /// Creates an empty trigger (`A <= 62` and `2 <= S < L`, checked at compile time), or
+    /// [`Error::InvalidConfiguration`] if `config.transient()` is invalid for `C` and `W`.
     pub const fn new(config: CaptureTriggerConfig<T>) -> Result<Self, Error> {
         const { assert!(S < L, "CaptureTrigger needs SHORT < LONG") };
         let variance = EwVariance::new();

@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use super::{MergeSlot, Slot};
 use crate::distribution::{Bucket, BucketView, ExactBucketView, Occupancy, ValueBounds};
-use crate::policy::{CounterWord, OverflowPolicy};
+use crate::policy::{CounterWord, OverflowPolicy, SaturationFlag};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
 
@@ -132,12 +132,12 @@ c0nst::c0nst! {
 /// Exact bounded categorical frequency table in strictly increasing key order; rejects new keys
 /// with [`Error::CapacityExceeded`] when full while continuing to count existing keys.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ExactCategoricalTable<const CAPACITY: usize, O, C, S> {
+pub struct ExactCategoricalTable<const CAPACITY: usize, O: OverflowPolicy, C, S> {
     keys: [S; CAPACITY],
     counts: [C; CAPACITY],
     occupied: usize,
     samples: C,
-    quality: Quality,
+    saturation: O::Saturation,
     policy: PhantomData<fn() -> O>,
 }
 
@@ -148,22 +148,22 @@ pub(crate) enum CategoricalMutation<C, S> {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ExactCategoricalDelta<C, S> {
+pub(crate) struct ExactCategoricalDelta<C, S, F> {
     mutation: CategoricalMutation<C, S>,
     samples: C,
-    quality: Quality,
+    saturation: F,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ExactCategoricalMergeDelta<const CAPACITY: usize, C, S> {
+pub(crate) struct ExactCategoricalMergeDelta<const CAPACITY: usize, C, S, F> {
     keys: [S; CAPACITY],
     counts: [C; CAPACITY],
     occupied: usize,
     samples: C,
-    quality: Quality,
+    saturation: F,
 }
 
-impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> Default
+impl<const CAPACITY: usize, O: OverflowPolicy, C: CounterWord, S: SampleValue> Default
     for ExactCategoricalTable<CAPACITY, O, C, S>
 {
     fn default() -> Self {
@@ -171,7 +171,7 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> Default
     }
 }
 
-impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue>
+impl<const CAPACITY: usize, O: OverflowPolicy, C: CounterWord, S: SampleValue>
     ExactCategoricalTable<CAPACITY, O, C, S>
 {
     /// Creates an empty table (`CAPACITY >= 1`, checked at compile time).
@@ -182,7 +182,7 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue>
             counts: [C::ZERO; CAPACITY],
             occupied: 0,
             samples: C::ZERO,
-            quality: Quality::Complete,
+            saturation: <O::Saturation as SaturationFlag>::CLEAR,
             policy: PhantomData,
         }
     }
@@ -193,18 +193,7 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue>
         crate::fill_slice(&mut self.counts, C::ZERO);
         self.occupied = 0;
         self.samples = C::ZERO;
-        self.quality = Quality::Complete;
-    }
-
-    /// Borrows the current categories and counts.
-    pub const fn snapshot(&self) -> ExactCategoricalSnapshot<'_, C, S> {
-        ExactCategoricalSnapshot {
-            keys: &self.keys,
-            counts: &self.counts,
-            occupied: self.occupied,
-            samples: self.samples,
-            quality: self.quality,
-        }
+        self.saturation = <O::Saturation as SaturationFlag>::CLEAR;
     }
 }
 
@@ -255,6 +244,20 @@ c0nst::c0nst! {
     impl<const CAPACITY: usize, O: OverflowPolicy, C: CounterWord, S: SampleValue>
         ExactCategoricalTable<CAPACITY, O, C, S>
     {
+        /// Borrows the current categories and counts.
+        pub c0nst fn snapshot(&self) -> ExactCategoricalSnapshot<'_, C, S>
+        where
+            O: [c0nst] OverflowPolicy,
+        {
+            ExactCategoricalSnapshot {
+                keys: &self.keys,
+                counts: &self.counts,
+                occupied: self.occupied,
+                samples: self.samples,
+                quality: Quality::from_flags(false, self.saturation.get()),
+            }
+        }
+
         /// Accepts one sample or rejects a new key transactionally when full.
         #[allow(clippy::question_mark)]
         pub c0nst fn update(&mut self, sample: S) -> Result<(), Error>
@@ -291,7 +294,7 @@ c0nst::c0nst! {
         pub(crate) c0nst fn prepare_word(
             &self,
             sample: S,
-        ) -> Result<ExactCategoricalDelta<C, S>, Error>
+        ) -> Result<ExactCategoricalDelta<C, S, O::Saturation>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -336,14 +339,16 @@ c0nst::c0nst! {
             Ok(ExactCategoricalDelta {
                 mutation,
                 samples: samples.value,
-                quality: Quality::from_flags(
-                    false,
-                    self.quality.is_saturated() || samples.saturated || count_saturated,
+                saturation: <O::Saturation as crate::sealed::SaturationFlag>::new(
+                    self.saturation.get() || samples.saturated || count_saturated,
                 ),
             })
         }
 
-        pub(crate) const fn commit_word(&mut self, delta: ExactCategoricalDelta<C, S>) {
+        pub(crate) const fn commit_word(
+            &mut self,
+            delta: ExactCategoricalDelta<C, S, O::Saturation>,
+        ) {
             match delta.mutation {
                 CategoricalMutation::Increment { index, count } => {
                     if let Some((_, [slot, ..])) = self.counts.split_at_mut_checked(index) {
@@ -367,14 +372,14 @@ c0nst::c0nst! {
                 }
             }
             self.samples = delta.samples;
-            self.quality = delta.quality;
+            self.saturation = delta.saturation;
         }
 
         #[allow(clippy::question_mark)]
         pub(crate) c0nst fn prepare_merge_word(
             &self,
             newer: &Self,
-        ) -> Result<ExactCategoricalMergeDelta<CAPACITY, C, S>, Error>
+        ) -> Result<ExactCategoricalMergeDelta<CAPACITY, C, S, O::Saturation>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -404,7 +409,7 @@ c0nst::c0nst! {
             let mut right_counts = right_counts_all;
             let mut occupied = 0_usize;
             let mut saturated =
-                self.quality.is_saturated() || newer.quality.is_saturated() || samples.saturated;
+                self.saturation.get() || newer.saturation.get() || samples.saturated;
 
             loop {
                 let (key, count) = match (
@@ -461,19 +466,19 @@ c0nst::c0nst! {
                 counts,
                 occupied,
                 samples: samples.value,
-                quality: Quality::from_flags(false, saturated),
+                saturation: <O::Saturation as crate::sealed::SaturationFlag>::new(saturated),
             })
         }
 
         pub(crate) const fn commit_merge_word(
             &mut self,
-            delta: ExactCategoricalMergeDelta<CAPACITY, C, S>,
+            delta: ExactCategoricalMergeDelta<CAPACITY, C, S, O::Saturation>,
         ) {
             self.keys = delta.keys;
             self.counts = delta.counts;
             self.occupied = delta.occupied;
             self.samples = delta.samples;
-            self.quality = delta.quality;
+            self.saturation = delta.saturation;
         }
     }
 
@@ -484,7 +489,7 @@ c0nst::c0nst! {
         S: [c0nst] SampleValue,
     > Slot<S> for ExactCategoricalTable<CAPACITY, O, C, S>
     {
-        type Delta = ExactCategoricalDelta<C, S>;
+        type Delta = ExactCategoricalDelta<C, S, O::Saturation>;
         type Snapshot<'a>
             = ExactCategoricalSnapshot<'a, C, S>
         where
@@ -514,7 +519,7 @@ c0nst::c0nst! {
         S: [c0nst] SampleValue,
     > MergeSlot<S> for ExactCategoricalTable<CAPACITY, O, C, S>
     {
-        type MergeDelta = ExactCategoricalMergeDelta<CAPACITY, C, S>;
+        type MergeDelta = ExactCategoricalMergeDelta<CAPACITY, C, S, O::Saturation>;
 
         fn prepare_merge(&self, newer: &Self) -> Result<Self::MergeDelta, Error> {
             self.prepare_merge_word(newer)
@@ -537,7 +542,7 @@ mod tests {
     use super::{ExactCategoricalSnapshot, ExactCategoricalTable};
     use crate::distribution::{BucketView, ExactDistributionQueries, Quantile};
     use crate::float::Finite;
-    use crate::policy::{Checked, CounterWord, Saturating};
+    use crate::policy::{Checked, CounterWord, Saturating, Unsaturated};
     use crate::{Error, Quality};
 
     fn model_counts<S: Ord + Copy>(values: &[S]) -> BTreeMap<S, u32> {
@@ -663,7 +668,7 @@ mod tests {
             counts: [C::ONE, C::ZERO],
             occupied: 1,
             samples: C::MAX,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before = full_samples;
@@ -676,7 +681,7 @@ mod tests {
             counts: [C::MAX, C::ZERO],
             occupied: 1,
             samples: C::ZERO,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before_key = max_key;
@@ -688,7 +693,7 @@ mod tests {
             counts: [C::MAX, C::ZERO],
             occupied: 1,
             samples: C::ONE,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let mut right = ExactCategoricalTable::<2, Checked, C, i16>::new();
@@ -702,7 +707,7 @@ mod tests {
             counts: [C::ONE, C::ZERO],
             occupied: 1,
             samples: C::MAX,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before_samples_merge = max_samples;
@@ -714,7 +719,7 @@ mod tests {
             counts: [C::ZERO],
             occupied: 2,
             samples: C::ZERO,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         assert_eq!(invalid.update(1), Err(Error::InvalidConfiguration));
@@ -737,7 +742,7 @@ mod tests {
             counts: [C::MAX],
             occupied: 1,
             samples: C::MAX,
-            quality: Quality::Complete,
+            saturation: false,
             policy: PhantomData,
         };
         table.update(7).expect("saturating policy accepts");
@@ -781,6 +786,10 @@ mod tests {
         saturation_and_snapshot_edges_hold::<u16>();
         saturation_and_snapshot_edges_hold::<u32>();
         saturation_and_snapshot_edges_hold::<u64>();
+        assert!(
+            core::mem::size_of::<ExactCategoricalTable<3, Checked, u8, i32>>()
+                < core::mem::size_of::<ExactCategoricalTable<3, Saturating, u8, i32>>()
+        );
     }
 
     #[cfg(feature = "nightly")]

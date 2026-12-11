@@ -349,7 +349,9 @@ c0nst::c0nst! {
                         Some(total) => total,
                         None => return Err(Error::ViewContractViolation),
                     };
-                    // Saturation occurs only when `total > C::MAX`, which `validate_total` rejects.
+                    // Each tail sum is at most `total`. A sum can saturate only once `total`
+                    // exceeds `C::MAX`, and then `total` cannot equal `samples` and the check
+                    // after the loop rejects the view, so no saturated sum is returned.
                     if threshold.at_or_above(bucket.values.upper()) {
                         below_min = below_min.saturating_add(count);
                         below_max = below_max.saturating_add(count);

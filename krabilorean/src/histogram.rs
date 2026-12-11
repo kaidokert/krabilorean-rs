@@ -1,12 +1,11 @@
 //! Shared fixed-range linear histogram semantics.
 
 use core::marker::PhantomData;
-use core::num::NonZeroU64;
-
-use crate::index::IndexBelow;
+use core::num::{NonZeroU32, NonZeroU64};
 
 use crate::Error;
 use crate::distribution::{Bucket, ValueBounds};
+use crate::index::IndexBelow;
 use crate::policy::CounterWord;
 use crate::sample::HistogramWord;
 
@@ -311,7 +310,8 @@ c0nst::c0nst! {
             return None;
         }
         if index == 0 {
-            // `bounds.lower - 1` fits `S` iff `bounds.lower > S::MIN`, which is when a below bucket exists.
+            // `bounds.lower - 1` fits `S` exactly when `bounds.lower > S::MIN`, which is when
+            // the below bucket holds a representable value.
             let Some(upper) = S::try_from_i64(bounds.lower.to_i64() - 1) else {
                 return None;
             };
@@ -322,7 +322,8 @@ c0nst::c0nst! {
         }
         let bin = index - 1;
         if bin == bins {
-            // `bounds.upper + 1` fits `S` iff `bounds.upper < S::MAX`, which is when an above bucket exists.
+            // `bounds.upper + 1` fits `S` exactly when `bounds.upper < S::MAX`, which is when
+            // the above bucket holds a representable value.
             let Some(lower) = S::try_from_i64(bounds.upper.to_i64() + 1) else {
                 return None;
             };
@@ -686,7 +687,10 @@ const fn reciprocal(bins: u64, span: NonZeroU64, w: u32) -> Option<u64> {
     }
     let half = w / 2;
     if w < 64 {
-        let (bins, span) = (bins as u32, span as u32);
+        // `bins < span <= 2^16`, so both fit and the narrowed span is nonzero. `NonZeroU32`
+        // preserves that bound across the narrowing cast so the division needs no zero check.
+        let span = NonZeroU32::MIN.saturating_add((span as u32).saturating_sub(1));
+        let (bins, span) = (bins as u32, span.get());
         let mut quotient = 0_u32;
         let mut remainder = bins;
         let mut digit = 0;
@@ -696,8 +700,10 @@ const fn reciprocal(bins: u64, span: NonZeroU64, w: u32) -> Option<u64> {
             remainder = numerator % span;
             digit += 1;
         }
+        // The floor is below `2^w - 1 <= 2^32 - 1`, so rounding up cannot wrap.
         Some((quotient + (remainder != 0) as u32) as u64)
     } else {
+        // Two 32-bit division digits in `u64`, avoiding 128-bit division.
         let mut quotient = 0_u64;
         let mut remainder = bins;
         let mut digit = 0;
@@ -750,8 +756,10 @@ macro_rules! const_precomputed_bounds {
                 if !bins_are_valid::<BINS>() {
                     return Err(Error::InvalidConfiguration);
                 }
+                // `lower <= upper`, so `last < 2^BITS` and `span = last + 1` never saturates.
                 let last = (bounds.upper as i64 - bounds.lower as i64) as u64;
                 let span = NonZeroU64::MIN.saturating_add(last);
+                // `m < 2^(2 * BITS)`, so the narrowing is exact.
                 match reciprocal(BINS as u64, span, 2 * <$word>::BITS) {
                     Some(m) => Ok(Self { bounds, reciprocal: m as _ }),
                     None => Err(Error::InvalidConfiguration),
@@ -782,8 +790,10 @@ macro_rules! const_fixed_precomputed_bounds {
                 if !bins_are_valid::<BINS>() {
                     return Err(Error::InvalidConfiguration);
                 }
+                // `lower <= upper`, so `last < 2^BITS` and `span = last + 1` never saturates.
                 let last = (bounds.upper.to_bits() as i64 - bounds.lower.to_bits() as i64) as u64;
                 let span = NonZeroU64::MIN.saturating_add(last);
+                // `m < 2^(2 * BITS)`, so the narrowing is exact.
                 match reciprocal(BINS as u64, span, 2 * <$bits>::BITS) {
                     Some(m) => Ok(Self { bounds, reciprocal: m as _ }),
                     None => Err(Error::InvalidConfiguration),
@@ -818,6 +828,7 @@ c0nst::c0nst! {
                 return HistogramClass::Above;
             }
             let offset = sample.offset_from(self.bounds.lower, crate::sealed::Internal::new());
+            // `offset < span`, so the bin is below `PRECOMPUTED`, which callers hold equal to `BINS`.
             HistogramClass::Bin(IndexBelow::clamped(
                 <S as crate::sealed::ReciprocalWord>::reciprocal_bin(
                     offset,

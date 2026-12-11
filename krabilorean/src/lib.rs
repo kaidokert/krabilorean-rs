@@ -56,7 +56,8 @@ pub use const_num_traits::BitIndex;
 pub use error::Error;
 pub use quality::Quality;
 
-/// Writes `value` into every slot of `slice` in `const` contexts.
+/// Writes `value` into every slot of `slice` in `const` contexts, where `<[T]>::fill` is not
+/// available.
 pub(crate) const fn fill_slice<T: Copy>(slice: &mut [T], value: T) {
     let mut rest = slice;
     while let [slot, tail @ ..] = rest {
@@ -97,12 +98,19 @@ mod sealed {
     c0nst::c0nst! {
         pub c0nst trait OverflowPolicy {}
 
+        pub c0nst trait SaturationFlag {
+            /// Records `saturated` under the policy's invariant (`false` under [`crate::policy::Checked`]).
+            fn new(saturated: bool) -> Self;
+        }
+
         pub c0nst trait RoundingPolicy {}
 
         pub c0nst trait Accumulator {}
 
         pub c0nst trait CounterWord: [c0nst] const_num_traits::HasNonZero {
             const ONE_TO_FIVE: [Self::NonZero; 5];
+            /// Exact `count - 1` for a non-zero counter.
+            fn pred(count: Self::NonZero) -> Self;
             /// Exact `pos + 1`; callers must hold `pos < Self::MAX`.
             fn step_up_bounded(pos: Self::NonZero) -> Self::NonZero;
             /// Exact `pos - 1`; callers must hold `pos >= 2`.
