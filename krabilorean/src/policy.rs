@@ -34,6 +34,8 @@ c0nst::c0nst! {
     pub c0nst trait OverflowPolicy: [c0nst] crate::sealed::OverflowPolicy + Copy {
         /// Whether counter/addition overflow is accepted with visible saturation quality.
         const SATURATING: bool;
+        /// Stored saturation record (zero-sized under [`Checked`]).
+        type Saturation: [c0nst] SaturationFlag;
         /// Adds two `u8` counter values.
         fn add_u8(left: u8, right: u8) -> Result<Arithmetic<u8>, Error>;
         /// Adds two `u16` counter values.
@@ -48,6 +50,16 @@ c0nst::c0nst! {
         fn add_u128(left: u128, right: u128) -> Result<Arithmetic<u128>, Error>;
         /// Adds two `i128` accumulator values.
         fn add_i128(left: i128, right: i128) -> Result<Arithmetic<i128>, Error>;
+    }
+
+    /// Sealed saturation state stored by an accumulator under an [`OverflowPolicy`].
+    pub c0nst trait SaturationFlag:
+        [c0nst] crate::sealed::SaturationFlag + Copy + Eq + core::fmt::Debug
+    {
+        /// Record of an accumulator with no saturated operation.
+        const CLEAR: Self;
+        /// Whether a saturated operation has been recorded.
+        fn get(self) -> bool;
     }
 
     /// Sealed integer word supporting [`OverflowPolicy`]-controlled addition.
@@ -129,6 +141,11 @@ macro_rules! counter_word {
                 ];
 
                 #[inline(always)]
+                fn pred(count: Self::NonZero) -> Self {
+                    count.get() - 1
+                }
+
+                #[inline(always)]
                 fn step_up_bounded(pos: Self::NonZero) -> Self::NonZero {
                     pos.saturating_add(1)
                 }
@@ -181,6 +198,44 @@ macro_rules! counter_word {
     )*};
 }
 
+/// The saturation record under [`Checked`], whose arithmetic never saturates.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct Unsaturated;
+
+c0nst::c0nst! {
+    c0nst impl crate::sealed::SaturationFlag for Unsaturated {
+        #[inline(always)]
+        fn new(_saturated: bool) -> Self {
+            Unsaturated
+        }
+    }
+
+    c0nst impl SaturationFlag for Unsaturated {
+        const CLEAR: Self = Unsaturated;
+
+        #[inline(always)]
+        fn get(self) -> bool {
+            false
+        }
+    }
+
+    c0nst impl crate::sealed::SaturationFlag for bool {
+        #[inline(always)]
+        fn new(saturated: bool) -> Self {
+            saturated
+        }
+    }
+
+    c0nst impl SaturationFlag for bool {
+        const CLEAR: Self = false;
+
+        #[inline(always)]
+        fn get(self) -> bool {
+            self
+        }
+    }
+}
+
 /// Reject arithmetic overflow and preserve the previous state.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Checked;
@@ -190,6 +245,7 @@ c0nst::c0nst! {
 
     c0nst impl OverflowPolicy for Checked {
         const SATURATING: bool = false;
+        type Saturation = Unsaturated;
 
         fn add_u8(left: u8, right: u8) -> Result<Arithmetic<u8>, Error> {
             match left.checked_add(right) {
@@ -251,6 +307,7 @@ c0nst::c0nst! {
 
     c0nst impl OverflowPolicy for Saturating {
         const SATURATING: bool = true;
+        type Saturation = bool;
 
         fn add_u8(left: u8, right: u8) -> Result<Arithmetic<u8>, Error> {
             match left.checked_add(right) {
@@ -323,7 +380,10 @@ counter_word!(
 
 #[cfg(test)]
 mod tests {
-    use super::{Accumulator, Arithmetic, Checked, CounterWord, OverflowPolicy, Saturating};
+    use super::{
+        Accumulator, Arithmetic, Checked, CounterWord, OverflowPolicy, Saturating, SaturationFlag,
+        Unsaturated,
+    };
     use crate::Error;
     use crate::distribution::Quantile;
     use const_num_traits::{
@@ -630,11 +690,46 @@ mod tests {
             [8, 16, 32, 64]
         );
         use crate::sealed::CounterWord as _;
+        assert_eq!(u8::pred(u8::ONE.into_nonzero().expect("one")), 0);
+        assert_eq!(u8::pred(u8::MAX.into_nonzero().expect("max")), u8::MAX - 1);
+        assert_eq!(u16::pred(u16::ONE.into_nonzero().expect("one")), 0);
+        assert_eq!(
+            u16::pred(u16::MAX.into_nonzero().expect("max")),
+            u16::MAX - 1
+        );
+        assert_eq!(u32::pred(u32::ONE.into_nonzero().expect("one")), 0);
+        assert_eq!(
+            u32::pred(u32::MAX.into_nonzero().expect("max")),
+            u32::MAX - 1
+        );
+        assert_eq!(u64::pred(u64::ONE.into_nonzero().expect("one")), 0);
+        assert_eq!(
+            u64::pred(u64::MAX.into_nonzero().expect("max")),
+            u64::MAX - 1
+        );
         assert_eq!(u8::MAX.to_u32_saturating(), 255);
         assert_eq!(u16::MAX.to_u32_saturating(), 65_535);
         assert_eq!(u32::MAX.to_u32_saturating(), u32::MAX);
         assert_eq!(u64::from(u32::MAX).to_u32_saturating(), u32::MAX);
         assert_eq!((u64::from(u32::MAX) + 1).to_u32_saturating(), u32::MAX);
+    }
+
+    #[test]
+    fn saturation_flags_match_overflow_policy_contract() {
+        use crate::sealed::SaturationFlag as _;
+
+        const {
+            assert!(core::mem::size_of::<Unsaturated>() == 0);
+            assert!(!bool::CLEAR);
+        };
+        assert_eq!(Unsaturated::CLEAR, Unsaturated);
+        assert_eq!(Unsaturated::new(false), Unsaturated);
+        assert_eq!(Unsaturated::new(true), Unsaturated);
+        assert!(!Unsaturated::CLEAR.get());
+        assert!(!Unsaturated::new(true).get());
+
+        assert!(!bool::new(false).get());
+        assert!(bool::new(true).get());
     }
 
     #[cfg(feature = "nightly")]
@@ -645,6 +740,10 @@ mod tests {
         const SATURATED_I64: Result<Arithmetic<i64>, Error> =
             <i64 as Accumulator>::add::<Saturating>(i64::MAX, 1);
         const COUNTER_SUB: Option<u8> = <u8 as CheckedSub>::checked_sub(200, 55);
+        const FLAG_FLAGS: (bool, bool) = (
+            <Unsaturated as crate::sealed::SaturationFlag>::new(true).get(),
+            <bool as crate::sealed::SaturationFlag>::new(true).get(),
+        );
         assert_eq!(
             CHECKED_U32,
             Ok(Arithmetic {
@@ -660,5 +759,6 @@ mod tests {
             })
         );
         assert_eq!(COUNTER_SUB, Some(145));
+        assert_eq!(FLAG_FLAGS, (false, true));
     }
 }

@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use super::ThresholdSource;
 use super::{MergeSlot, Slot};
-use crate::policy::{Arithmetic, CounterWord, OverflowPolicy};
+use crate::policy::{Arithmetic, CounterWord, OverflowPolicy, SaturationFlag};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
 
@@ -31,7 +31,7 @@ pub struct ThresholdCrossingsSnapshot<C, S> {
 
 /// Cumulative crossings of a [`ThresholdSource`] `T` (`sample >= threshold` is the high side).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ThresholdCrossings<O, C, S, T = S> {
+pub struct ThresholdCrossings<O: OverflowPolicy, C, S, T = S> {
     samples: C,
     threshold: T,
     crossings: C,
@@ -39,22 +39,24 @@ pub struct ThresholdCrossings<O, C, S, T = S> {
     falling: C,
     first_high: bool,
     previous_high: bool,
-    quality: Quality,
+    saturation: O::Saturation,
     policy: PhantomData<fn() -> (O, S)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct ThresholdCrossingsDelta<C> {
+pub(crate) struct ThresholdCrossingsDelta<C, F> {
     samples: C,
     crossings: C,
     rising: C,
     falling: C,
     first_high: bool,
     previous_high: bool,
-    quality: Quality,
+    saturation: F,
 }
 
-impl<O, C: CounterWord, S: SampleValue, T: ThresholdSource<S>> ThresholdCrossings<O, C, S, T> {
+impl<O: OverflowPolicy, C: CounterWord, S: SampleValue, T: ThresholdSource<S>>
+    ThresholdCrossings<O, C, S, T>
+{
     /// Creates an empty crossing summary for one threshold.
     pub const fn new(threshold: T) -> Self {
         let () = <T as crate::sealed::ThresholdSource<S>>::VALID;
@@ -66,7 +68,7 @@ impl<O, C: CounterWord, S: SampleValue, T: ThresholdSource<S>> ThresholdCrossing
             falling: C::ZERO,
             first_high: false,
             previous_high: false,
-            quality: Quality::Complete,
+            saturation: <O::Saturation as SaturationFlag>::CLEAR,
             policy: PhantomData,
         }
     }
@@ -79,11 +81,11 @@ impl<O, C: CounterWord, S: SampleValue, T: ThresholdSource<S>> ThresholdCrossing
         self.falling = C::ZERO;
         self.first_high = false;
         self.previous_high = false;
-        self.quality = Quality::Complete;
+        self.saturation = <O::Saturation as SaturationFlag>::CLEAR;
     }
 }
 
-impl<O, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
+impl<O: OverflowPolicy, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
     /// Returns the configured threshold.
     pub const fn threshold(&self) -> S {
         self.threshold
@@ -114,6 +116,7 @@ c0nst::c0nst! {
         /// Returns `None` until the first sample is accepted.
         pub c0nst fn snapshot(&self) -> Option<ThresholdCrossingsSnapshot<C, S>>
         where
+            O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
             S: [c0nst] SampleValue,
             T: [c0nst] ThresholdSource<S>,
@@ -129,7 +132,7 @@ c0nst::c0nst! {
                     falling: self.falling,
                     first_high: self.first_high,
                     current_high: self.previous_high,
-                    quality: self.quality,
+                    quality: Quality::from_flags(false, self.saturation.get()),
                 })
             }
         }
@@ -152,7 +155,10 @@ c0nst::c0nst! {
         }
 
         #[allow(clippy::question_mark)]
-        c0nst fn prepare_word(&self, sample: S) -> Result<ThresholdCrossingsDelta<C>, Error>
+        c0nst fn prepare_word(
+            &self,
+            sample: S,
+        ) -> Result<ThresholdCrossingsDelta<C, O::Saturation>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -225,9 +231,8 @@ c0nst::c0nst! {
                 falling: falling.value,
                 first_high: if empty { current_high } else { self.first_high },
                 previous_high: current_high,
-                quality: Quality::from_flags(
-                    false,
-                    self.quality.is_saturated()
+                saturation: <O::Saturation as crate::sealed::SaturationFlag>::new(
+                    self.saturation.get()
                         || samples.saturated
                         || crossings.saturated
                         || rising.saturated
@@ -236,18 +241,21 @@ c0nst::c0nst! {
             })
         }
 
-        const fn commit_word(&mut self, delta: ThresholdCrossingsDelta<C>) {
+        const fn commit_word(&mut self, delta: ThresholdCrossingsDelta<C, O::Saturation>) {
             self.samples = delta.samples;
             self.crossings = delta.crossings;
             self.rising = delta.rising;
             self.falling = delta.falling;
             self.first_high = delta.first_high;
             self.previous_high = delta.previous_high;
-            self.quality = delta.quality;
+            self.saturation = delta.saturation;
         }
 
         #[allow(clippy::question_mark)]
-        c0nst fn prepare_merge_word(&self, newer: &Self) -> Result<ThresholdCrossingsDelta<C>, Error>
+        c0nst fn prepare_merge_word(
+            &self,
+            newer: &Self,
+        ) -> Result<ThresholdCrossingsDelta<C, O::Saturation>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -265,7 +273,7 @@ c0nst::c0nst! {
                     falling: self.falling,
                     first_high: self.first_high,
                     previous_high: self.previous_high,
-                    quality: self.quality,
+                    saturation: self.saturation,
                 });
             }
             if self.samples.to_u64() == 0 {
@@ -276,7 +284,7 @@ c0nst::c0nst! {
                     falling: newer.falling,
                     first_high: newer.first_high,
                     previous_high: newer.previous_high,
-                    quality: newer.quality,
+                    saturation: newer.saturation,
                 });
             }
 
@@ -328,10 +336,9 @@ c0nst::c0nst! {
                 falling: falling.value,
                 first_high: self.first_high,
                 previous_high: newer.previous_high,
-                quality: Quality::from_flags(
-                    false,
-                    self.quality.is_saturated()
-                        || newer.quality.is_saturated()
+                saturation: <O::Saturation as crate::sealed::SaturationFlag>::new(
+                    self.saturation.get()
+                        || newer.saturation.get()
                         || samples.saturated
                         || joined_crossings.saturated
                         || joined_rising.saturated
@@ -351,7 +358,7 @@ c0nst::c0nst! {
         T: [c0nst] ThresholdSource<S>,
     > Slot<S> for ThresholdCrossings<O, C, S, T>
     {
-        type Delta = ThresholdCrossingsDelta<C>;
+        type Delta = ThresholdCrossingsDelta<C, O::Saturation>;
         type Snapshot<'a>
             = Option<ThresholdCrossingsSnapshot<C, S>>
         where
@@ -381,7 +388,7 @@ c0nst::c0nst! {
         T: [c0nst] ThresholdSource<S>,
     > MergeSlot<S> for ThresholdCrossings<O, C, S, T>
     {
-        type MergeDelta = ThresholdCrossingsDelta<C>;
+        type MergeDelta = ThresholdCrossingsDelta<C, O::Saturation>;
 
         fn prepare_merge(&self, newer: &Self) -> Result<Self::MergeDelta, Error> {
             self.prepare_merge_word(newer)
@@ -398,7 +405,7 @@ mod tests {
     use core::marker::PhantomData;
 
     use super::{ThresholdCrossings, ThresholdCrossingsSnapshot};
-    use crate::policy::{Checked, CounterWord, Saturating};
+    use crate::policy::{Checked, CounterWord, Saturating, Unsaturated};
     use crate::sample::SampleWord;
     use crate::{Error, Quality};
 
@@ -519,7 +526,7 @@ mod tests {
             falling: count(3),
             first_high: false,
             previous_high: false,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let mut crossings = full;
@@ -549,7 +556,7 @@ mod tests {
             falling: count(3),
             first_high: false,
             previous_high: false,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before_rising = rising_overflow;
@@ -568,7 +575,7 @@ mod tests {
             falling: count(3),
             first_high: false,
             previous_high: false,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before_rising_only = rising_only_overflow;
@@ -590,7 +597,7 @@ mod tests {
             falling: count(3),
             first_high: true,
             previous_high: true,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before_falling = falling_overflow;
@@ -605,7 +612,7 @@ mod tests {
             falling: C::MAX,
             first_high: true,
             previous_high: true,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before_falling_only = falling_only_overflow;
@@ -632,7 +639,7 @@ mod tests {
             falling: C::ZERO,
             first_high: false,
             previous_high: false,
-            quality: Quality::Complete,
+            saturation: false,
             policy: PhantomData,
         };
         saturating.update(high).expect("saturating update accepts");
@@ -678,6 +685,10 @@ mod tests {
         every_width_fails_transactionally::<u32, u16>(0, 5, 9);
         every_width_fails_transactionally::<u32, u32>(0, 5, 9);
         every_width_fails_transactionally::<u32, u64>(0, 5, 9);
+        assert!(
+            core::mem::size_of::<ThresholdCrossings<Checked, u32, i16>>()
+                < core::mem::size_of::<ThresholdCrossings<Saturating, u32, i16>>()
+        );
     }
 
     #[cfg(feature = "nightly")]

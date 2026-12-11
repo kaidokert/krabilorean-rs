@@ -471,6 +471,7 @@ c0nst::c0nst! {
             S::SquareSum: [c0nst] Accumulator,
             S::ProductSum: [c0nst] Accumulator + [c0nst] ProductSumOps,
         {
+            // `new` holds `LAGS >= 1`; `prefix_len` and `suffix_len` never exceed `LAGS`.
             let sample_count = match C::add::<O>(self.samples, C::ONE) {
                 Ok(value) => value,
                 Err(error) => return Err(error),

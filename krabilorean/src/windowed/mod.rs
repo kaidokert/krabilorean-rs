@@ -314,6 +314,7 @@ pub(super) struct HistogramAccum<'a, const BINS: usize, C, B> {
     above: &'a mut C,
 }
 
+/// A window's scalar summary and the energy of the centered samples written beside it.
 type CenteredScalars<C, S> = (
     WindowSummary<C, S>,
     CenteredEnergy<<<S as WindowWord>::Centered as WindowLane>::Unsigned>,
@@ -459,6 +460,7 @@ c0nst::c0nst! {
         scalar_centered::<BINS, C, S, B, V>(samples, centered, Some(accum))
     }
 
+    // Keep `#[inline(always)]`: out of line, staging the returned `WindowSummary` adds a large stack copy.
     #[inline(always)]
     #[allow(clippy::question_mark)]
     pub(super) c0nst fn scalar_centered<
@@ -647,6 +649,7 @@ c0nst::c0nst! {
         Ok(())
     }
 
+    // Keep `#[inline(always)]`: avoids staging wide arguments across a call boundary on small targets.
     #[inline(always)]
     pub(crate) c0nst fn centered_correlation<C: [c0nst] WindowLane>(
         centered: &[C],
@@ -689,6 +692,7 @@ c0nst::c0nst! {
         numerator
     }
 
+    /// [`bounded_product_sum`] with every addition checked, or `None` if one overflows.
     #[inline(always)]
     c0nst fn checked_product_sum<C: [c0nst] WindowLane>(
         left: &[C],

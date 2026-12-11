@@ -5,7 +5,7 @@ use core::num::NonZeroU64;
 
 use super::{MergeSlot, Slot};
 use crate::arithmetic::UnsignedRatio;
-use crate::policy::{Arithmetic, CounterWord, OverflowPolicy};
+use crate::policy::{Arithmetic, CounterWord, OverflowPolicy, SaturationFlag};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
 
@@ -77,37 +77,34 @@ c0nst::c0nst! {
 /// Cumulative absolute successive differences over [`SampleWord`] `S` (`C` in `u8`, `u16`, `u32`;
 /// `u64` rejected at compile time so the `u64` sum cannot overflow before `C::MAX`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SuccessiveDifference<O, C, S> {
+pub struct SuccessiveDifference<O: OverflowPolicy, C, S> {
     samples: C,
-    differences: C,
     absolute_sum: u64,
     first: S,
     previous: S,
-    quality: Quality,
+    saturation: O::Saturation,
     policy: PhantomData<fn() -> O>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct SuccessiveDifferenceDelta<C, S> {
+pub(crate) struct SuccessiveDifferenceDelta<C, S, F> {
     samples: C,
-    differences: C,
     absolute_sum: u64,
     first: S,
     previous: S,
-    quality: Quality,
+    saturation: F,
 }
 
-impl<O, C: CounterWord, S: SampleWord> SuccessiveDifference<O, C, S> {
+impl<O: OverflowPolicy, C: CounterWord, S: SampleWord> SuccessiveDifference<O, C, S> {
     /// Creates empty successive-difference state; fails to compile unless [`successive_difference_holds`] holds.
     pub const fn new() -> Self {
         const { assert!(successive_difference_holds(S::BITS, C::BITS)) };
         Self {
             samples: C::ZERO,
-            differences: C::ZERO,
             absolute_sum: 0,
             first: S::ZERO,
             previous: S::ZERO,
-            quality: Quality::Complete,
+            saturation: <O::Saturation as SaturationFlag>::CLEAR,
             policy: PhantomData,
         }
     }
@@ -118,7 +115,7 @@ impl<O, C: CounterWord, S: SampleWord> SuccessiveDifference<O, C, S> {
     }
 }
 
-impl<O, C: CounterWord, S: SampleWord> Default for SuccessiveDifference<O, C, S> {
+impl<O: OverflowPolicy, C: CounterWord, S: SampleWord> Default for SuccessiveDifference<O, C, S> {
     fn default() -> Self {
         Self::new()
     }
@@ -145,19 +142,33 @@ c0nst::c0nst! {
         /// Returns `None` until the first sample is accepted.
         pub c0nst fn snapshot(&self) -> Option<SuccessiveDifferenceSnapshot<C, S>>
         where
+            O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
         {
-            if self.samples.into_nonzero().is_none() {
-                None
-            } else {
-                Some(SuccessiveDifferenceSnapshot {
+            match self.samples.into_nonzero() {
+                None => None,
+                Some(samples) => Some(SuccessiveDifferenceSnapshot {
                     samples: self.samples,
-                    differences: self.differences,
+                    differences: self.differences(samples),
                     absolute_sum: self.absolute_sum,
                     first_sample: self.first,
                     last_sample: self.previous,
-                    quality: self.quality,
-                })
+                    quality: Quality::from_flags(false, self.saturation.get()),
+                }),
+            }
+        }
+
+        /// One fewer than `samples` from the first sample on. A saturated `samples` means more than
+        /// `C::MAX` samples, so at least `C::MAX` differences, and the count saturates too.
+        c0nst fn differences(&self, samples: C::NonZero) -> C
+        where
+            O: [c0nst] OverflowPolicy,
+            C: [c0nst] CounterWord,
+        {
+            if self.saturation.get() && self.samples.to_u64() == C::MAX.to_u64() {
+                C::MAX
+            } else {
+                C::pred(samples)
             }
         }
 
@@ -178,7 +189,10 @@ c0nst::c0nst! {
         }
 
         #[allow(clippy::question_mark)]
-        c0nst fn prepare_word(&self, sample: S) -> Result<SuccessiveDifferenceDelta<C, S>, Error>
+        c0nst fn prepare_word(
+            &self,
+            sample: S,
+        ) -> Result<SuccessiveDifferenceDelta<C, S, O::Saturation>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -189,58 +203,44 @@ c0nst::c0nst! {
                 Err(error) => return Err(error),
             };
             let is_first = self.samples.into_nonzero().is_none();
-            let (differences, absolute_sum) = if is_first {
-                (
-                    Arithmetic {
-                        value: self.differences,
-                        saturated: false,
-                    },
-                    Arithmetic {
-                        value: self.absolute_sum,
-                        saturated: false,
-                    },
-                )
+            let absolute_sum = if is_first {
+                Arithmetic {
+                    value: self.absolute_sum,
+                    saturated: false,
+                }
             } else {
                 // Exact in the same-width unsigned type: at most `2^BITS - 1`.
                 let difference =
                     crate::sealed::SampleWord::absolute_difference(sample, self.previous);
-                let diffs = match C::add::<O>(self.differences, C::ONE) {
-                    Ok(diffs) => diffs,
-                    Err(error) => return Err(error),
-                };
-                let sum = match O::add_u64(self.absolute_sum, difference) {
+                match O::add_u64(self.absolute_sum, difference) {
                     Ok(sum) => sum,
                     Err(error) => return Err(error),
-                };
-                (diffs, sum)
+                }
             };
             Ok(SuccessiveDifferenceDelta {
                 samples: samples.value,
-                differences: differences.value,
                 absolute_sum: absolute_sum.value,
                 first: if is_first { sample } else { self.first },
                 previous: sample,
-                quality: Quality::from_flags(
-                    false,
-                    self.quality.is_saturated()
-                        || samples.saturated
-                        || differences.saturated
-                        || absolute_sum.saturated,
+                saturation: <O::Saturation as crate::sealed::SaturationFlag>::new(
+                    self.saturation.get() || samples.saturated || absolute_sum.saturated,
                 ),
             })
         }
 
-        const fn commit_word(&mut self, delta: SuccessiveDifferenceDelta<C, S>) {
+        const fn commit_word(&mut self, delta: SuccessiveDifferenceDelta<C, S, O::Saturation>) {
             self.samples = delta.samples;
-            self.differences = delta.differences;
             self.absolute_sum = delta.absolute_sum;
             self.first = delta.first;
             self.previous = delta.previous;
-            self.quality = delta.quality;
+            self.saturation = delta.saturation;
         }
 
         #[allow(clippy::question_mark)]
-        c0nst fn prepare_merge_word(&self, newer: &Self) -> Result<SuccessiveDifferenceDelta<C, S>, Error>
+        c0nst fn prepare_merge_word(
+            &self,
+            newer: &Self,
+        ) -> Result<SuccessiveDifferenceDelta<C, S, O::Saturation>, Error>
         where
             O: [c0nst] OverflowPolicy,
             C: [c0nst] CounterWord,
@@ -249,34 +249,24 @@ c0nst::c0nst! {
             if newer.samples.into_nonzero().is_none() {
                 return Ok(SuccessiveDifferenceDelta {
                     samples: self.samples,
-                    differences: self.differences,
                     absolute_sum: self.absolute_sum,
                     first: self.first,
                     previous: self.previous,
-                    quality: self.quality,
+                    saturation: self.saturation,
                 });
             }
             if self.samples.into_nonzero().is_none() {
                 return Ok(SuccessiveDifferenceDelta {
                     samples: newer.samples,
-                    differences: newer.differences,
                     absolute_sum: newer.absolute_sum,
                     first: newer.first,
                     previous: newer.previous,
-                    quality: newer.quality,
+                    saturation: newer.saturation,
                 });
             }
 
             let samples = match C::add::<O>(self.samples, newer.samples) {
                 Ok(samples) => samples,
-                Err(error) => return Err(error),
-            };
-            let joined_differences = match C::add::<O>(self.differences, newer.differences) {
-                Ok(diffs) => diffs,
-                Err(error) => return Err(error),
-            };
-            let differences = match C::add::<O>(joined_differences.value, C::ONE) {
-                Ok(diffs) => diffs,
                 Err(error) => return Err(error),
             };
             let joined_sum = match O::add_u64(self.absolute_sum, newer.absolute_sum) {
@@ -291,17 +281,13 @@ c0nst::c0nst! {
             };
             Ok(SuccessiveDifferenceDelta {
                 samples: samples.value,
-                differences: differences.value,
                 absolute_sum: absolute_sum.value,
                 first: self.first,
                 previous: newer.previous,
-                quality: Quality::from_flags(
-                    false,
-                    self.quality.is_saturated()
-                        || newer.quality.is_saturated()
+                saturation: <O::Saturation as crate::sealed::SaturationFlag>::new(
+                    self.saturation.get()
+                        || newer.saturation.get()
                         || samples.saturated
-                        || joined_differences.saturated
-                        || differences.saturated
                         || joined_sum.saturated
                         || absolute_sum.saturated,
                 ),
@@ -312,7 +298,7 @@ c0nst::c0nst! {
     c0nst impl<O: [c0nst] OverflowPolicy, C: [c0nst] CounterWord, S: [c0nst] SampleWord> Slot<S>
         for SuccessiveDifference<O, C, S>
     {
-        type Delta = SuccessiveDifferenceDelta<C, S>;
+        type Delta = SuccessiveDifferenceDelta<C, S, O::Saturation>;
         type Snapshot<'a>
             = Option<SuccessiveDifferenceSnapshot<C, S>>
         where
@@ -338,7 +324,7 @@ c0nst::c0nst! {
     c0nst impl<O: [c0nst] OverflowPolicy, C: [c0nst] CounterWord, S: [c0nst] SampleWord>
         MergeSlot<S> for SuccessiveDifference<O, C, S>
     {
-        type MergeDelta = SuccessiveDifferenceDelta<C, S>;
+        type MergeDelta = SuccessiveDifferenceDelta<C, S, O::Saturation>;
 
         fn prepare_merge(&self, newer: &Self) -> Result<Self::MergeDelta, Error> {
             self.prepare_merge_word(newer)
@@ -358,7 +344,7 @@ mod tests {
 
     use super::{SuccessiveDifference, SuccessiveDifferenceSnapshot, successive_difference_holds};
     use crate::arithmetic::UnsignedRatio;
-    use crate::policy::{Checked, CounterWord, Saturating};
+    use crate::policy::{Checked, CounterWord, Saturating, Unsaturated};
     use crate::sample::SampleWord;
     use crate::{Error, Quality};
 
@@ -477,24 +463,25 @@ mod tests {
         let max_less_one = C::MAX.checked_sub(C::ONE).expect("counter max >= 1");
         let mut difference = SuccessiveDifference::<Checked, C, S> {
             samples: C::MAX,
-            differences: max_less_one,
             absolute_sum: swing * max_less_one.to_u64(),
             first: S::MIN,
             previous: S::MIN,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let before = difference;
         assert_eq!(difference.update(S::MAX), Err(Error::Overflow));
         assert_eq!(difference, before);
 
+        // `C::MAX` samples give `C::MAX - 1` differences, the most a `Checked` counter reaches.
         difference.samples = max_less_one;
+        difference.absolute_sum = swing * (max_less_one.to_u64() - 1);
         difference
             .update(S::MAX)
-            .expect("the bound holds at C::MAX differences");
+            .expect("the bound holds at the largest difference count");
         let snapshot = difference.snapshot().expect("defined");
-        assert_eq!(snapshot.differences, C::MAX);
-        assert_eq!(snapshot.absolute_sum, swing * C::MAX.to_u64());
+        assert_eq!(snapshot.differences, max_less_one);
+        assert_eq!(snapshot.absolute_sum, swing * max_less_one.to_u64());
         assert_eq!(snapshot.quality, Quality::Complete);
     }
 
@@ -525,11 +512,10 @@ mod tests {
         // Sample-count overflow on update and merge.
         let samples_full = SuccessiveDifference::<Checked, u32, S> {
             samples: u32::MAX,
-            differences: 10,
             absolute_sum: 10,
             first: S::ZERO,
             previous: S::MIN,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let mut state = samples_full;
@@ -538,32 +524,13 @@ mod tests {
         assert_eq!(state.merge(&right_one), Err(Error::Overflow));
         assert_eq!(state, samples_full);
 
-        // Differences-count overflow on update, joined_differences, and boundary difference + 1.
-        let diffs_full = SuccessiveDifference::<Checked, u32, S> {
-            samples: 10,
-            differences: u32::MAX,
-            absolute_sum: 10,
-            first: S::ZERO,
-            previous: S::MIN,
-            quality: Quality::Complete,
-            policy: PhantomData,
-        };
-        let mut state = diffs_full;
-        assert_eq!(state.update(S::MAX), Err(Error::Overflow));
-        assert_eq!(state, diffs_full);
-        assert_eq!(state.merge(&right_one), Err(Error::Overflow));
-        assert_eq!(state, diffs_full);
-        assert_eq!(state.merge(&right_two), Err(Error::Overflow));
-        assert_eq!(state, diffs_full);
-
         // Sum overflow on update, joined_sum, and boundary sum addition.
         let sum_full = SuccessiveDifference::<Checked, u32, S> {
             samples: 2,
-            differences: 1,
             absolute_sum: u64::MAX,
             first: S::ZERO,
             previous: S::MIN,
-            quality: Quality::Complete,
+            saturation: Unsaturated,
             policy: PhantomData,
         };
         let mut state = sum_full;
@@ -577,29 +544,27 @@ mod tests {
         // Saturating update and merge each independently mark quality from Quality::Complete.
         let mut saturating_count = SuccessiveDifference::<Saturating, u32, S> {
             samples: u32::MAX,
-            differences: 1,
             absolute_sum: 0,
             first: S::ZERO,
             previous: S::MIN,
-            quality: Quality::Complete,
+            saturation: false,
             policy: PhantomData,
         };
         saturating_count.update(S::MIN).expect("saturating count");
         let snapshot = saturating_count.snapshot().expect("defined");
         assert_eq!(snapshot.samples, u32::MAX);
-        assert_eq!(snapshot.differences, 2);
+        assert_eq!(snapshot.differences, u32::MAX);
         assert_eq!(snapshot.absolute_sum, 0);
         assert_eq!(snapshot.quality, Quality::Saturated);
         assert_eq!(snapshot.mean_absolute(), None);
 
         let mut saturating_sum = SuccessiveDifference::<Saturating, u32, S> {
             samples: 2,
-            differences: 1,
             // One below the limit, so the next difference is what saturates the sum.
             absolute_sum: u64::MAX - 1,
             first: S::ZERO,
             previous: S::MIN,
-            quality: Quality::Complete,
+            saturation: false,
             policy: PhantomData,
         };
         saturating_sum.update(S::MAX).expect("saturating sum");
@@ -612,12 +577,11 @@ mod tests {
 
         let mut saturating_merge = SuccessiveDifference::<Saturating, u32, S> {
             samples: 2,
-            differences: 1,
             // One below the limit, so the next difference is what saturates the sum.
             absolute_sum: u64::MAX - 1,
             first: S::ZERO,
             previous: S::MAX,
-            quality: Quality::Complete,
+            saturation: false,
             policy: PhantomData,
         };
         let mut tail = SuccessiveDifference::<Saturating, u32, S>::new();
@@ -684,14 +648,19 @@ mod tests {
     }
 
     #[test]
-    fn narrower_counters_shrink_state_size() {
+    fn narrower_counters_take_no_more_state() {
+        // The `u64` sum aligns the state to 8 B, and the one counter fits in its padding.
         assert!(
             size_of::<SuccessiveDifference<Checked, u8, i16>>()
-                < size_of::<SuccessiveDifference<Checked, u32, i16>>()
+                <= size_of::<SuccessiveDifference<Checked, u32, i16>>()
         );
         assert!(
             size_of::<SuccessiveDifference<Checked, u16, i16>>()
                 <= size_of::<SuccessiveDifference<Checked, u32, i16>>()
+        );
+        assert!(
+            size_of::<SuccessiveDifference<Checked, u32, i16>>()
+                < size_of::<SuccessiveDifference<Saturating, u32, i16>>()
         );
     }
 

@@ -82,7 +82,8 @@ impl<const SHORT: usize, const LONG: usize, O, C: CounterWord, S: SampleValue> D
 impl<const SHORT: usize, const LONG: usize, O, C: CounterWord, S: SampleValue>
     OrdinalDrift<SHORT, LONG, O, C, S>
 {
-    /// Creates an empty tracker (`2 <= SHORT <= LONG` and `LONG - 1 <= u32::MAX`, checked at compile time).
+    /// Creates an empty tracker (`2 <= SHORT <= LONG` and `LONG - 1 <= u32::MAX`, checked at
+    /// compile time).
     pub const fn new() -> Self {
         const {
             assert!(

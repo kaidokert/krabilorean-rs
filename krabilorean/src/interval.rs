@@ -100,7 +100,8 @@ impl<'a, P: MergeableOnline, const INTERVALS: usize, C: CounterWord>
 }
 
 impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory<P, INTERVALS, C> {
-    /// Creates an empty history from an [`EmptyOnlineProfile`] in `const` contexts (`1 <= INTERVALS < usize::MAX`, checked at compile time).
+    /// Creates an empty history from an [`EmptyOnlineProfile`], usable in `const` contexts
+    /// (`1 <= INTERVALS < usize::MAX`, checked at compile time).
     pub const fn from_empty(template: EmptyOnlineProfile<P>) -> Self {
         Self::assemble_empty(template.into_profile())
     }
@@ -170,7 +171,8 @@ impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory
 
 c0nst::c0nst! {
     impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory<P, INTERVALS, C> {
-        /// Creates an empty history with `profile`'s configuration, resetting any accumulated state (`1 <= INTERVALS < usize::MAX`, checked at compile time).
+        /// Creates an empty history with `profile`'s configuration, resetting any accumulated state
+        /// (`1 <= INTERVALS < usize::MAX`, checked at compile time).
         pub c0nst fn new(mut profile: P) -> Self
         where
             P: [c0nst] MergeableOnline,

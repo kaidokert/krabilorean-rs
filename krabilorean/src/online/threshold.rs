@@ -183,7 +183,7 @@ mod tests {
 
     use super::{ConstFixedThreshold, ConstThreshold, ThresholdSource, raw_value_fits};
     use crate::online::{OnlineBuilder, ThresholdCrossings, ThresholdRuns};
-    use crate::policy::Checked;
+    use crate::policy::{Checked, Saturating};
     use crate::sample::SampleWord;
 
     /// Interleaves domain samples with `threshold` neighbors so sweeps exercise repeated crossings
@@ -315,9 +315,11 @@ mod tests {
 
     #[test]
     fn constant_thresholds_carry_no_state() {
-        let runtime = ThresholdCrossings::<Checked, u32, i16>::new(4000);
+        // Under `Checked` the `i16` threshold fits in the tail padding, so compare the
+        // `Saturating` layout, whose saturation flag fills that padding.
+        let runtime = ThresholdCrossings::<Saturating, u32, i16>::new(4000);
         let constant =
-            ThresholdCrossings::<Checked, u32, i16, ConstThreshold<4000>>::new(ConstThreshold);
+            ThresholdCrossings::<Saturating, u32, i16, ConstThreshold<4000>>::new(ConstThreshold);
         assert_eq!(
             size_of_val(&runtime) - size_of_val(&constant),
             size_of::<i16>().next_multiple_of(align_of::<u32>())

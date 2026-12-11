@@ -437,7 +437,8 @@ c0nst::c0nst! {
             };
             let n = C::nonzero_get(samples).to_u64();
             let (estimate_q16, quality) = if n <= 5 {
-                // `1 <= n <= 5` and `0 < numerator < denominator`, so `scaled < 4 * den` and `floor(scaled / den)` is in `0..=3`.
+                // `1 <= n <= 5` and `0 < numerator < denominator`, so `scaled < 4 * den` and
+                // `scaled / den`, the marker chosen below, is in `0..=3`.
                 let scaled = (self.quantile.numerator() as u64) * (n - 1);
                 let den = self.quantile.denominator().get() as u64;
                 let [m0, m1, m2, m3, _] = self.markers_q16;

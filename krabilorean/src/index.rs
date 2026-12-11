@@ -1,6 +1,6 @@
 //! Indices proven below an array length.
 
-/// Index into a `[T; N]`, bounded below `N` (`N >= 1`).
+/// Index into a `[T; N]`, clamped below `N` (`N >= 1`) so callers can index without a bounds check.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IndexBelow<const N: usize>(usize);
 
@@ -21,26 +21,27 @@ impl<const N: usize> IndexBelow<N> {
         if index < last { index } else { last }
     }
 
-    /// Unclamped index for test assertions.
+    /// An unclamped index, so that an oracle comparison catches an out-of-range result.
     #[cfg(test)]
     pub(crate) const fn raw(index: usize) -> Self {
         Self(index)
     }
 
-    /// Zero-based index below `N`.
+    /// Zero-based index, below `N`.
     #[inline(always)]
     pub(crate) const fn get(self) -> usize {
+        // Clamped on read as well, so that code doing its own arithmetic on the index sees the bound.
         Self::in_range(self.0)
     }
 
-    /// Next index, wrapping from `N - 1` to `0`.
+    /// The next index, wrapping from `N - 1` to `0`.
     #[inline(always)]
     pub(crate) const fn wrapping_next(self) -> Self {
         let next = self.get() + 1;
         if next >= N { Self(0) } else { Self(next) }
     }
 
-    /// `offset` slots after this index, wrapping modulo `N` (`offset < N`).
+    /// `offset` slots after this index, wrapping at `N` (caller: `offset < N`).
     #[inline(always)]
     pub(crate) const fn wrapping_add(self, offset: usize) -> Self {
         let index = self.get();
@@ -52,13 +53,14 @@ impl<const N: usize> IndexBelow<N> {
         })
     }
 
-    /// Borrows the indexed slot from `slots`.
+    /// The index's slot in `slots`.
     #[inline(always)]
     pub(crate) const fn slot<T>(self, slots: &[T; N]) -> &T {
+        // Clamped again here so that the bound holds even where `clamped` was not inlined.
         &slots[Self::in_range(self.0)]
     }
 
-    /// Mutably borrows the indexed slot from `slots`.
+    /// The index's slot in `slots`, mutably.
     #[inline(always)]
     pub(crate) const fn slot_mut<T>(self, slots: &mut [T; N]) -> &mut T {
         &mut slots[Self::in_range(self.0)]
