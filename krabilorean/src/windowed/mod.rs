@@ -1,6 +1,7 @@
 //! Bounded analysis of complete stable sample windows.
 
 mod compact;
+pub mod diagnostic;
 pub mod shape;
 pub mod spectral;
 

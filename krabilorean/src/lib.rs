@@ -413,6 +413,23 @@ mod sealed {
         pub c0nst trait ArithmeticPersonality {}
         pub c0nst trait BinaryShiftRounding {}
         pub c0nst trait PersonalityWord {}
+
+        pub c0nst trait DiagnosticWord: [c0nst] crate::sample::SampleWord {
+            const DIAGNOSTIC_IDS: crate::windowed::diagnostic::DiagnosticIds;
+            const ZERO_DIFFERENCE: Self::Difference;
+            /// Offset `self - MIN` into `0..2^BITS`.
+            fn domain_offset(self, internal: Internal) -> u32;
+            /// Exact widening of `Self::Difference` (`i16` or `i32`) to `i32`.
+            fn difference_i32(difference: Self::Difference, internal: Internal) -> i32;
+        }
+
+        pub c0nst trait DiagnosticRatioOutput: Sized {
+            /// Converts `ratio` into `Self`, truncating integer and fixed-point outputs toward zero.
+            fn from_ratio(
+                ratio: crate::arithmetic::UnsignedRatio,
+                internal: Internal,
+            ) -> Result<Self, crate::Error>;
+        }
     }
 
     pub trait TransientRulePolicy {}
@@ -1094,6 +1111,21 @@ pub mod __compile_fail_doctests {
     //! let window = BoundedExact64::<8>::centered_window(&samples, 8).unwrap();
     //! samples[0] = 1;
     //! let _ = window.correlation(NonZeroU32::MIN);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::diagnostic::DiagnosticWorkspace;
+    //! let _ = DiagnosticWorkspace::<257, 8, u16, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::diagnostic::DiagnosticWorkspace;
+    //! let _ = DiagnosticWorkspace::<1, 4, u8, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::windowed::diagnostic::DiagnosticWorkspace;
+    //! let _ = DiagnosticWorkspace::<8, 4, u8, i32>::new();
     //! ```
 }
 

@@ -425,6 +425,27 @@ pub(crate) const fn proven_ratio_to_q30(numerator: i64, denominator: u64) -> i32
     signed as i32
 }
 
+/// Truncated `log2(value)` in unsigned Q16 (31-bit mantissa); `0` for `value <= 1`.
+pub(crate) const fn log2_q16_u32(value: u32) -> u32 {
+    if value <= 1 {
+        return 0;
+    }
+    let integer = 31_u32 - value.leading_zeros();
+    let mut normalized = value << (31 - integer);
+    let mut fraction = 0_u32;
+    let mut bit = 0_u32;
+    while bit < 16 {
+        let mut squared = (normalized as u64) * (normalized as u64);
+        if squared >= (1_u64 << 63) {
+            squared >>= 1;
+            fraction |= 1_u32 << (15 - bit);
+        }
+        normalized = (squared >> 31) as u32;
+        bit += 1;
+    }
+    (integer << 16) | fraction
+}
+
 /// Truncated `log2(value)` in unsigned Q16 (63-bit mantissa); `0` for `value <= 1`.
 pub(crate) const fn log2_q16_u128(value: u128) -> u32 {
     if value <= 1 {
@@ -460,7 +481,7 @@ mod tests {
     use super::{
         BitIndex, NearestTiesAway, Positive, RoundingPolicy, accepted_shift_i64,
         accepted_shift_i128, checked_divide_i128, divide_nearest_i128, divide_nearest_i128_to_i32,
-        divide_nearest_i128_to_i64, divide_u128, isqrt, log2_q16_u128, ratio_to_q30,
+        divide_nearest_i128_to_i64, divide_u128, isqrt, log2_q16_u32, log2_q16_u128, ratio_to_q30,
         ratio_to_q30_wide, shl_exact_i128, shl_exact_u128, widen_count, widen_divisor,
     };
     use crate::Error;
@@ -1137,6 +1158,26 @@ mod tests {
         const LOG_ONE: u32 = log2_q16_u128(1);
         const LOG_EIGHT: u32 = log2_q16_u128(8);
         assert_eq!((LOG_ZERO, LOG_ONE, LOG_EIGHT), (0, 0, 3 << 16));
+        const LOG32_ZERO: u32 = log2_q16_u32(0);
+        const LOG32_ONE: u32 = log2_q16_u32(1);
+        const LOG32_EIGHT: u32 = log2_q16_u32(8);
+        assert_eq!((LOG32_ZERO, LOG32_ONE, LOG32_EIGHT), (0, 0, 3 << 16));
+        for exponent in 0..=31_u32 {
+            assert_eq!(log2_q16_u32(1_u32 << exponent), exponent << 16);
+        }
+        let mut prev32 = 0_u32;
+        for sample in (0_u32..=256).chain([65_535, u32::MAX]) {
+            let actual = log2_q16_u32(sample);
+            assert!(actual >= prev32, "non-monotonic u32 log2 at {sample}");
+            prev32 = actual;
+            if sample > 1 {
+                let expected = (f64::from(sample).log2() * 65_536.0).floor() as u32;
+                assert!(
+                    actual <= expected && expected - actual <= 1,
+                    "sample={sample} actual={actual} expected={expected}"
+                );
+            }
+        }
 
         for exponent in 0..=127_u32 {
             assert_eq!(log2_q16_u128(1_u128 << exponent), exponent << 16);
