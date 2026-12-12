@@ -3,10 +3,37 @@
 use core::marker::PhantomData;
 
 use super::{MergeSlot, Slot};
-use crate::distribution::{Bucket, BucketView, ExactBucketView, Occupancy, ValueBounds};
+use crate::distribution::{
+    Bucket, BucketView, DistributionRequirements, ExactBucketView, Occupancy, ValueBounds,
+};
+use crate::metadata::{
+    CategoricalDescriptor, Complexity, ComposedId, Descriptor, FieldShape, FieldUnit,
+    FullTableBehavior, History, KRABILOREAN_DISTRIBUTION_V1, Representation, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy, SaturationFlag};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
+
+word_id!(
+    ExactCategoricalId<S: SampleValue, C: CounterWord>,
+    "org.krabilorean/online/exact-categorical",
+    ["sorted-reject-new-", S::NAME, "-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of exact sparse categorical counts of `S` counted in `C` with reject-new behavior.
+pub const fn exact_categorical_descriptor<S: SampleValue, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<ExactCategoricalId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 0,
+        complexity: Complexity::LinearInCapacity,
+        provenance: KRABILOREAN_DISTRIBUTION_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series { axis: "category" },
+    }
+}
 
 /// One occupied categorical entry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -184,6 +211,28 @@ impl<const CAPACITY: usize, O: OverflowPolicy, C: CounterWord, S: SampleValue>
             samples: C::ZERO,
             saturation: <O::Saturation as SaturationFlag>::CLEAR,
             policy: PhantomData,
+        }
+    }
+
+    /// Returns the static semantics and compile-time capacity.
+    pub const fn descriptor(&self) -> CategoricalDescriptor {
+        CategoricalDescriptor {
+            profile: const { exact_categorical_descriptor::<S, C>() },
+            capacity: CAPACITY,
+            full_table: FullTableBehavior::RejectNew,
+        }
+    }
+
+    /// Returns concrete storage and bounded work classifications.
+    pub const fn requirements(&self) -> DistributionRequirements {
+        DistributionRequirements {
+            bucket_slots: CAPACITY,
+            state_bytes: core::mem::size_of::<Self>(),
+            snapshot_bytes: core::mem::size_of::<ExactCategoricalSnapshot<'_, C, S>>(),
+            update: Complexity::LinearInCapacity,
+            merge: Complexity::LinearInCapacity,
+            query: Complexity::LinearInCapacity,
+            exact: true,
         }
     }
 

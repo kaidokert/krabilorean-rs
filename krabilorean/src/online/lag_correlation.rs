@@ -189,6 +189,11 @@ impl<const LAGS: usize, O, C: CounterWord, S: SignedWord> LagCorrelations<LAGS, 
         }
     }
 
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> crate::metadata::Descriptor {
+        crate::metadata::ADAPTIVE_LAG_CORRELATION
+    }
+
     /// Resets accumulated sample count, paired moments, and saturation quality.
     pub const fn reset(&mut self) {
         self.samples = C::ZERO;

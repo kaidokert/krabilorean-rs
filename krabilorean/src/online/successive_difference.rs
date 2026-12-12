@@ -5,9 +5,42 @@ use core::num::NonZeroU64;
 
 use super::{MergeSlot, Slot};
 use crate::arithmetic::UnsignedRatio;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_INTERVAL_V1,
+    Representation, word_id,
+};
 use crate::policy::{Arithmetic, CounterWord, OverflowPolicy, SaturationFlag};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
+
+word_id!(
+    SuccessiveDifferenceId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/mean-absolute-successive-difference",
+    [S::NAME, "-", C::NAME, "-u64"],
+    "v2"
+);
+
+/// Descriptor of cumulative mean absolute successive difference of `S` samples counted in `C`.
+pub const fn successive_difference_descriptor<S: SampleWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<SuccessiveDifferenceId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::UnsignedRatio.scaled(<S as SampleWord>::FRACTIONAL_BITS),
+        minimum_samples: 2,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_INTERVAL_V1,
+        unit: FieldUnit::Mixed,
+        shape: &FieldShape::Record {
+            components: &[
+                "samples",
+                "differences",
+                "absolute_sum",
+                "first_sample",
+                "last_sample",
+            ],
+        },
+    }
+}
 
 /// Returns whether `(2^counter_bits - 1) * (2^bits - 1) <= u64::MAX` for `bits, counter_bits` in `1..=64`.
 pub const fn successive_difference_holds(bits: u32, counter_bits: u32) -> bool {
@@ -107,6 +140,11 @@ impl<O: OverflowPolicy, C: CounterWord, S: SampleWord> SuccessiveDifference<O, C
             saturation: <O::Saturation as SaturationFlag>::CLEAR,
             policy: PhantomData,
         }
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { successive_difference_descriptor::<S, C>() }
     }
 
     /// Clears all cumulative state.

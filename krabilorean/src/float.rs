@@ -23,6 +23,7 @@
 //! # Ok::<(), krabilorean::Error>(())
 //! ```
 
+use crate::metadata::Representation;
 use crate::sample::SampleValue;
 
 /// Finite `f32` or `f64` sample (`NaN` and `±infinity` rejected; `-0.0` canonicalized to `+0.0`).
@@ -62,7 +63,7 @@ c0nst::c0nst! {
 }
 
 macro_rules! finite {
-    ($float:ty, $from:ident, $name:literal) => {
+    ($float:ty, $from:ident, $name:literal, $representation:ident) => {
         c0nst::c0nst! {
             c0nst impl sealed::Float for $float {
                 #[inline]
@@ -150,6 +151,8 @@ macro_rules! finite {
 
         c0nst::c0nst! {
             c0nst impl crate::sealed::SampleValue for Finite<$float> {
+                const REPRESENTATION: Representation = Representation::$representation;
+
                 #[inline(always)]
                 fn above(self, threshold: Self) -> bool {
                     self.0 > threshold.0
@@ -170,8 +173,8 @@ macro_rules! finite {
     };
 }
 
-finite!(f32, from_f32, "f32");
-finite!(f64, from_f64, "f64");
+finite!(f32, from_f32, "f32", F32);
+finite!(f64, from_f64, "f64", F64);
 
 #[cfg(test)]
 mod tests {

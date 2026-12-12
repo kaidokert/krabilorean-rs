@@ -3,15 +3,40 @@
 use core::marker::PhantomData;
 
 use super::{MergeSlot, Slot};
-use crate::distribution::{Bucket, BucketView, ExactBucketView};
+use crate::distribution::{Bucket, BucketView, DistributionRequirements, ExactBucketView};
 use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
     bins_are_valid, linear_bin_bounds, linear_bucket, lowest_mode,
 };
 use crate::index::IndexBelow;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, HistogramDescriptor, History,
+    KRABILOREAN_V1, Representation, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
+
+word_id!(
+    LinearHistogramId<S: HistogramWord, C: CounterWord>,
+    "org.krabilorean/online/linear-histogram",
+    ["inclusive-", S::NAME, "-", C::NAME],
+    "v1"
+);
+
+/// Base descriptor of a linear histogram of `S` samples counted in `C`.
+pub const fn linear_histogram_profile<S: HistogramWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<LinearHistogramId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 0,
+        complexity: Complexity::LinearInCapacity,
+        provenance: KRABILOREAN_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series { axis: "linear-bin" },
+    }
+}
 
 /// Borrowed [`LinearHistogram`] snapshot; in [`BucketView`], slot `0` is below-range,
 /// `1..=BINS` are in-range bins, and `BINS + 1` is above-range.
@@ -132,6 +157,19 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
         }
     }
 
+    /// Returns concrete storage and bounded work classifications.
+    pub const fn requirements(&self) -> DistributionRequirements {
+        DistributionRequirements {
+            bucket_slots: BINS + 2,
+            state_bytes: core::mem::size_of::<Self>(),
+            snapshot_bytes: core::mem::size_of::<HistogramSnapshot<'_, BINS, C, S>>(),
+            update: Complexity::Constant,
+            merge: Complexity::LinearInCapacity,
+            query: Complexity::LinearInCapacity,
+            exact: true,
+        }
+    }
+
     /// Clears all counts without changing bounds.
     pub const fn reset(&mut self) {
         self.counts = [C::ZERO; BINS];
@@ -147,6 +185,11 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord> LinearHistogram<BIN
     pub const fn bounds(&self) -> HistogramBounds<S> {
         self.bounds
     }
+
+    /// Returns the complete semantic descriptor, including normative bounds and bin count.
+    pub const fn descriptor(&self) -> HistogramDescriptor<S> {
+        linear_descriptor::<BINS, C, S>(self.bounds)
+    }
 }
 
 impl<const BINS: usize, O, C: CounterWord, S: HistogramWord>
@@ -155,6 +198,22 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord>
     /// Returns the configured inclusive bounds.
     pub const fn bounds(&self) -> HistogramBounds<S> {
         self.bounds.bounds()
+    }
+
+    /// Returns the complete semantic descriptor, including normative bounds and bin count.
+    pub const fn descriptor(&self) -> HistogramDescriptor<S> {
+        linear_descriptor::<BINS, C, S>(self.bounds.bounds())
+    }
+}
+
+const fn linear_descriptor<const BINS: usize, C: CounterWord, S: HistogramWord>(
+    bounds: HistogramBounds<S>,
+) -> HistogramDescriptor<S> {
+    HistogramDescriptor {
+        profile: const { linear_histogram_profile::<S, C>() },
+        lower: bounds.lower(),
+        upper: bounds.upper(),
+        bins: BINS,
     }
 }
 
@@ -174,6 +233,15 @@ c0nst::c0nst! {
             B: [c0nst] LinearBounds<S>,
         {
             self.bounds.bounds()
+        }
+
+        /// Returns the complete semantic descriptor, including normative bounds and bin count.
+        pub c0nst fn descriptor(&self) -> HistogramDescriptor<S>
+        where
+            S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
+        {
+            linear_descriptor::<BINS, C, S>(self.bounds.bounds())
         }
     }
 

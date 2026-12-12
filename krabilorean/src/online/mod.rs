@@ -22,43 +22,60 @@ mod threshold;
 mod transient;
 
 pub use adaptive::{AdaptiveBuilder, AdaptiveOnline, AdaptiveProcessor, AdaptiveSnapshot};
-pub use categorical::{Category, ExactCategoricalSnapshot, ExactCategoricalTable};
-pub use centroid::{Centroid, CentroidHistogram, CentroidHistogramSnapshot};
-pub use crossings::{ThresholdCrossings, ThresholdCrossingsSnapshot};
+pub use categorical::{
+    Category, ExactCategoricalSnapshot, ExactCategoricalTable, exact_categorical_descriptor,
+};
+pub use centroid::{
+    Centroid, CentroidHistogram, CentroidHistogramSnapshot, adaptive_centroids_descriptor,
+};
+pub use crossings::{
+    ThresholdCrossings, ThresholdCrossingsSnapshot, threshold_crossings_descriptor,
+};
 pub use ew_variance::{
-    EW_VARIANCE_MAX_ALPHA_SHIFT, EwVariance, EwVarianceSnapshot, ew_variance_max_fractional_bits,
+    EW_VARIANCE_MAX_ALPHA_SHIFT, EwVariance, EwVarianceSnapshot, ew_variance_descriptor,
+    ew_variance_max_fractional_bits,
 };
 pub use ewma::{EW_MEAN_MAX_ALPHA_SHIFT, EwMean, EwMeanSnapshot, ew_mean_max_fractional_bits};
-pub use extrema::{Extrema, ExtremaSnapshot, Maximum, MaximumSnapshot, Minimum, MinimumSnapshot};
+pub use extrema::{
+    Extrema, ExtremaSnapshot, Maximum, MaximumSnapshot, Minimum, MinimumSnapshot,
+    extrema_descriptor, maximum_descriptor, minimum_descriptor,
+};
 pub use heavy_hitters::{
     HeavyHitterCandidate, HeavyHitterMode, HeavyHitters, HeavyHittersSnapshot,
+    heavy_hitters_descriptor,
 };
 pub use higher_moments::{
     HigherMomentWord, HigherMoments, HigherMomentsSnapshot, MAX_PROVEN_HIGHER_MOMENT_SAMPLES,
-    higher_moment_power_sum_bits,
+    higher_moment_power_sum_bits, higher_moments_descriptor,
 };
-pub use histogram::{HistogramSnapshot, LinearHistogram};
+pub use histogram::{HistogramSnapshot, LinearHistogram, linear_histogram_profile};
 pub use lag_correlation::{LagCorrelationSnapshot, LagCorrelations, lag_correlations_hold};
-pub use moments::{RawMomentsSnapshot, RunningMoments, raw_moments_hold};
+pub use moments::{
+    RawMomentsSnapshot, RunningMoments, population_variance_descriptor, raw_moments_descriptor,
+    raw_moments_hold,
+};
 pub use ordinal_drift::{OrdinalDrift, OrdinalDriftSnapshot, OrdinalHorizonSnapshot};
-pub use p2_quantile::{P2Markers, P2Quantile, P2QuantileSnapshot, P2Word};
+pub use p2_quantile::{P2Markers, P2Quantile, P2QuantileSnapshot, P2Word, p2_quantile_descriptor};
 pub use power_of_two::{
     PowerOfTwoHistogram, PowerOfTwoHistogramSnapshot, power_of_two_buckets_are_valid,
+    power_of_two_histogram_profile,
 };
 pub use retunable_histogram::{
     CompletedHistogramEpoch, ExpandOnly, HysteresisMargin, Margin, RetunableBounds,
     RetunableHistogram, RetunableHistogramSnapshot, RetuneOutcome, RetunePolicy,
+    retunable_histogram_descriptor,
 };
-pub use runs::{ThresholdRuns, ThresholdRunsSnapshot};
+pub use runs::{ThresholdRuns, ThresholdRunsSnapshot, threshold_runs_descriptor};
 pub use successive_difference::{
-    SuccessiveDifference, SuccessiveDifferenceSnapshot, successive_difference_holds,
+    SuccessiveDifference, SuccessiveDifferenceSnapshot, successive_difference_descriptor,
+    successive_difference_holds,
 };
 pub use threshold::{ConstFixedThreshold, ConstThreshold, ThresholdSource};
 pub use transient::{
     Directional, Either, Falling, PositiveDeviation, Q16TransientIndicator, Rising,
     TRANSIENT_MAX_ALPHA_SHIFT, TransientConfig, TransientDirection, TransientDirectionPolicy,
     TransientIndicator, TransientRule, TransientRulePolicy, TransientSnapshot,
-    transient_max_fractional_bits,
+    transient_descriptor, transient_max_fractional_bits,
 };
 
 use core::marker::PhantomData;

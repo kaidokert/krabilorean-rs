@@ -13,6 +13,7 @@ use core::num::{NonZeroU8, NonZeroU32, NonZeroU64};
 use const_fixed::types::U16F16;
 
 use crate::arithmetic::{divide_u128, isqrt, log2_q16_u128, widen_divisor};
+use crate::metadata::SpectralProfileDescriptor;
 use crate::sample::SampleWord;
 use crate::sealed::Internal;
 use crate::view::SampleView;
@@ -163,6 +164,13 @@ pub enum DcKind {
     Keep,
     /// Subtract the exact window mean before applying the window function.
     RemoveMean,
+}
+
+/// Fixed coefficient-product rounding identity.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SpectralRounding {
+    /// Round to nearest integer; an exact half is rounded away from zero.
+    NearestTiesAway,
 }
 
 /// Unit rectangular window policy.
@@ -427,6 +435,9 @@ c0nst::c0nst! {
         /// Backend identity.
         const KIND: SpectrumBackendKind;
 
+        /// Asymptotic transform-work class.
+        const COMPLEXITY: crate::metadata::Complexity;
+
         #[doc(hidden)]
         #[allow(private_interfaces)]
         fn transform<
@@ -450,6 +461,7 @@ c0nst::c0nst! {
         type Workspace = DirectDftWorkspace<N>;
 
         const KIND: SpectrumBackendKind = SpectrumBackendKind::DirectDft;
+        const COMPLEXITY: crate::metadata::Complexity = crate::metadata::Complexity::CapacitySquared;
 
         #[inline(never)]
         #[allow(private_interfaces)]
@@ -473,6 +485,8 @@ c0nst::c0nst! {
         type Workspace = Radix2FftWorkspace<N>;
 
         const KIND: SpectrumBackendKind = SpectrumBackendKind::Radix2Fft;
+        const COMPLEXITY: crate::metadata::Complexity =
+            crate::metadata::Complexity::SamplesLogSamples;
 
         #[inline(never)]
         #[allow(private_interfaces, clippy::question_mark)]
@@ -675,6 +689,30 @@ where
     /// Returns the runtime profile parameters.
     pub const fn config(self) -> SpectralConfig {
         self.config
+    }
+
+    /// Returns machine-readable static and runtime semantics.
+    pub const fn descriptor(&self) -> SpectralProfileDescriptor {
+        let mut fields = crate::metadata::SPECTRAL_FIELDS;
+        fields[0].complexity = B::COMPLEXITY;
+        SpectralProfileDescriptor {
+            transform_samples: N,
+            sample_rate_hz: self.config.sample_rate_hz(),
+            low_band_end_bin: self.config.low_band_end_bin(),
+            roll_off_numerator: self.config.roll_off_numerator(),
+            roll_off_denominator: self.config.roll_off_denominator(),
+            backend: B::KIND,
+            transform_complexity: B::COMPLEXITY,
+            window: W::KIND,
+            dc: D::KIND,
+            conditioned_input_scale: N,
+            coefficient_fractional_bits: 30,
+            transform_normalized: false,
+            interior_power_multiplier: 2,
+            rounding: SpectralRounding::NearestTiesAway,
+            checked_overflow: true,
+            fields,
+        }
     }
 
     /// Returns the exact rational hertz value for one configured one-sided bin, or `None` when

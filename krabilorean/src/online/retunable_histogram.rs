@@ -9,9 +9,36 @@ use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
     admit_linear_bounds, bins_are_valid, linear_bin_bounds, linear_bucket, lowest_mode,
 };
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_ADAPTIVE_V1,
+    Representation, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
+
+word_id!(
+    RetunableHistogramId<S: HistogramWord, C: CounterWord>,
+    "org.krabilorean/online/retunable-linear-histogram",
+    ["epoch-", S::NAME, "-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of a retunable linear histogram of `S` samples counted in `C`.
+pub const fn retunable_histogram_descriptor<S: HistogramWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<RetunableHistogramId<S, C>>::ID,
+        history: History::ConfigurationEpoch,
+        representation: Representation::Count,
+        minimum_samples: 1,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_ADAPTIVE_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series {
+            axis: "linear-bin-with-tails",
+        },
+    }
+}
 
 c0nst::c0nst! {
     /// Sealed policy selecting the next epoch's inclusive bounds from the current and observed ranges.
@@ -400,6 +427,11 @@ impl<const BINS: usize, O, P: RetunePolicy, C: CounterWord, S: HistogramWord, B:
     /// Returns the current epoch number.
     pub const fn epoch(&self) -> u32 {
         self.epoch
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { retunable_histogram_descriptor::<S, C>() }
     }
 
     /// Clears counts and observed extrema without changing bounds or epoch.

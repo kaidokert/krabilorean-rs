@@ -5,9 +5,20 @@ use core::marker::PhantomData;
 use super::Slot;
 use crate::BitIndex;
 use crate::arithmetic::{RoundingPolicy, accepted_shift_i64};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_V1,
+    Representation, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
+
+word_id!(
+    EwMeanId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/ew-mean",
+    [S::NAME, "-", C::NAME, "-q"],
+    "v1"
+);
 
 /// A defined exponentially weighted mean in a declared Q format.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,6 +127,25 @@ impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S
             mean_q: 0,
             quality: Quality::Approximate,
             policies: PhantomData,
+        }
+    }
+
+    /// Returns the semantic descriptor for this format and smoothing shift.
+    pub const fn descriptor(&self) -> Descriptor {
+        Descriptor {
+            id: ComposedId::<EwMeanId<S, C>>::ID,
+            history: History::ExponentiallyWeighted {
+                alpha_shift: ALPHA_SHIFT,
+            },
+            representation: Representation::SignedQ {
+                fractional_bits: FRACTIONAL_BITS,
+            }
+            .scaled(<S as SampleWord>::FRACTIONAL_BITS),
+            minimum_samples: 1,
+            complexity: Complexity::Constant,
+            provenance: KRABILOREAN_V1,
+            unit: FieldUnit::Sample,
+            shape: &FieldShape::Scalar,
         }
     }
 

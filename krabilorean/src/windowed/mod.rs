@@ -16,11 +16,99 @@ use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
     admit_linear_bounds, bins_are_valid, linear_bin_bounds, linear_bucket, lowest_mode,
 };
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_V1,
+    WindowProfileDescriptor, word_id,
+};
 use crate::policy::CounterWord;
-use crate::sample::{HistogramWord, WindowWord};
+use crate::sample::{HistogramWord, SampleWord, WindowWord};
 use crate::sealed::{CenteredEnergy, SquareSumOps, WindowLane};
 use crate::view::SampleView;
 use crate::{Error, Quality};
+
+word_id!(
+    WindowBasicId<S: WindowWord>,
+    "org.krabilorean/window/basic",
+    [S::NAME, "-exact"],
+    "v1"
+);
+word_id!(
+    WindowCompactId<S: WindowWord>,
+    "org.krabilorean/window/compact-scalars",
+    [S::NAME, "-exact"],
+    "v1"
+);
+
+/// Descriptor of [`BasicProfile`]'s scalar summary and histogram over `S` samples.
+pub const fn window_basic_descriptor<S: WindowWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<WindowBasicId<S>>::ID,
+        history: History::RectangularWindow,
+        representation:
+            <S::Sum as crate::sealed::SumOps<S::SquareSum, S::Mean>>::MEAN_REPRESENTATION
+                .scaled(<S as SampleWord>::FRACTIONAL_BITS),
+        minimum_samples: 1,
+        complexity: Complexity::LinearInSamples,
+        provenance: KRABILOREAN_V1,
+        unit: FieldUnit::Mixed,
+        shape: &FieldShape::IndexedRecord {
+            leading: &[
+                "samples",
+                "minimum",
+                "maximum",
+                "sum",
+                "sum_of_squares",
+                "mean_numerator",
+                "mean_denominator",
+                "variance_numerator",
+                "variance_denominator",
+                "differences",
+                "absolute_difference_sum",
+                "mean_absolute_difference_numerator",
+                "mean_absolute_difference_denominator",
+                "histogram_below",
+            ],
+            indexed: "histogram_bin",
+            trailing: &[
+                "histogram_above",
+                "histogram_mode_bin",
+                "histogram_mode_count",
+            ],
+        },
+    }
+}
+
+/// Descriptor of [`CompactProfile`]'s scalar summary over `S` samples.
+pub const fn window_compact_descriptor<S: WindowWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<WindowCompactId<S>>::ID,
+        history: History::RectangularWindow,
+        representation:
+            <S::Sum as crate::sealed::SumOps<S::SquareSum, S::Mean>>::MEAN_REPRESENTATION
+                .scaled(<S as SampleWord>::FRACTIONAL_BITS),
+        minimum_samples: 1,
+        complexity: Complexity::LinearInSamples,
+        provenance: KRABILOREAN_V1,
+        unit: FieldUnit::Mixed,
+        shape: &FieldShape::Record {
+            components: &[
+                "samples",
+                "minimum",
+                "maximum",
+                "sum",
+                "sum_of_squares",
+                "mean_numerator",
+                "mean_denominator",
+                "variance_numerator",
+                "variance_denominator",
+                "differences",
+                "absolute_difference_sum",
+                "mean_absolute_difference_numerator",
+                "mean_absolute_difference_denominator",
+            ],
+        },
+    }
+}
 
 /// Maximum proven window length of [`BasicProfile`] and [`CompactProfile`] (see [`WindowWord`]).
 pub const MAX_PROVEN_BASIC_SAMPLES: usize = 256;
@@ -296,6 +384,11 @@ impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord,
     pub const fn histogram_bounds(&self) -> HistogramBounds<S> {
         self.histogram_bounds
     }
+
+    /// Returns the complete semantic descriptor, including all normative capacities and bounds.
+    pub const fn descriptor(&self) -> WindowProfileDescriptor<S> {
+        basic_descriptor::<MAX_LEN, BINS, LAGS, S>(self.histogram_bounds)
+    }
 }
 
 impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord, S: WindowWord>
@@ -304,6 +397,29 @@ impl<const MAX_LEN: usize, const BINS: usize, const LAGS: usize, C: CounterWord,
     /// Returns the inclusive fixed histogram bounds.
     pub const fn histogram_bounds(&self) -> HistogramBounds<S> {
         self.histogram_bounds.bounds()
+    }
+
+    /// Returns the complete semantic descriptor, including all normative capacities and bounds.
+    pub const fn descriptor(&self) -> WindowProfileDescriptor<S> {
+        basic_descriptor::<MAX_LEN, BINS, LAGS, S>(self.histogram_bounds.bounds())
+    }
+}
+
+const fn basic_descriptor<
+    const MAX_LEN: usize,
+    const BINS: usize,
+    const LAGS: usize,
+    S: WindowWord,
+>(
+    bounds: HistogramBounds<S>,
+) -> WindowProfileDescriptor<S> {
+    WindowProfileDescriptor {
+        profile: const { window_basic_descriptor::<S>() },
+        histogram_lower: bounds.lower(),
+        histogram_upper: bounds.upper(),
+        maximum_samples: MAX_LEN,
+        bins: BINS,
+        lags: LAGS,
     }
 }
 
@@ -337,6 +453,15 @@ c0nst::c0nst! {
             B: [c0nst] LinearBounds<S>,
         {
             self.histogram_bounds.bounds()
+        }
+
+        /// Returns the complete semantic descriptor, including all normative capacities and bounds.
+        pub c0nst fn descriptor(&self) -> WindowProfileDescriptor<S>
+        where
+            S: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<S>,
+        {
+            basic_descriptor::<MAX_LEN, BINS, LAGS, S>(self.histogram_bounds.bounds())
         }
     }
 

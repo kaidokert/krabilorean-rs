@@ -17,14 +17,41 @@ use evaluate::{HorizonState, empty_state, evaluate, evaluate_into, work, work_bo
 
 use crate::histogram::{HistogramBounds, LinearBounds};
 use crate::index::IndexBelow;
+use crate::metadata::{ComposedId, Descriptor, ROLLING_WINDOW, RollingProfileDescriptor, word_id};
 use crate::policy::{CounterWord, OverflowPolicy};
-use crate::sample::WindowWord;
+use crate::sample::{SampleWord, WindowWord};
 use crate::sealed::{SumOps, WindowLane};
 use crate::view::{SampleRun, SampleView};
 use crate::{Error, Quality};
 
 /// Maximum ring length covered by the complete-domain rolling-arithmetic proof at every [`WindowWord`].
 pub const MAX_PROVEN_ROLLING_SAMPLES: usize = 256;
+
+word_id!(
+    RollingWindowId<S: WindowWord>,
+    "org.krabilorean/rolling",
+    ["shared-ring-", S::NAME, "-exact"],
+    "v1"
+);
+
+#[inline]
+const fn is_i16(name: &str) -> bool {
+    let name = name.as_bytes();
+    name.len() == 3 && name[0] == b'i' && name[1] == b'1' && name[2] == b'6'
+}
+
+/// Family descriptor of a rolling engine over `S` samples.
+pub const fn rolling_window_descriptor<S: WindowWord>() -> Descriptor {
+    let mut descriptor = ROLLING_WINDOW;
+    // Reuse the constant's static ID slice for `i16` to avoid emitting a duplicate buffer.
+    if !is_i16(S::NAME) {
+        descriptor.id = ComposedId::<RollingWindowId<S>>::ID;
+    }
+    descriptor.representation = descriptor
+        .representation
+        .scaled(<S as SampleWord>::FRACTIONAL_BITS);
+    descriptor
+}
 
 /// Returns whether static ring capacity (`1..=256`) and horizon count (`>= 1`) are valid.
 pub const fn rolling_capacities_are_valid<const CAPACITY: usize, const HORIZONS: usize>() -> bool {
@@ -707,6 +734,16 @@ impl<
     pub const fn horizons(&self) -> &[usize; HORIZONS] {
         &self.core.horizons
     }
+
+    /// Returns the complete machine-readable rolling semantic description.
+    pub const fn descriptor(&self) -> RollingProfileDescriptor<'_, S> {
+        descriptor::<D, CAPACITY, LAGS, S>(
+            C::BITS,
+            RollingPersonality::Deferred,
+            &self.core.horizons,
+            &self.profile,
+        )
+    }
 }
 
 c0nst::c0nst! {
@@ -950,6 +987,16 @@ impl<
     /// Returns configured rectangular suffix lengths by horizon index.
     pub const fn horizons(&self) -> &[usize; HORIZONS] {
         &self.core.horizons
+    }
+
+    /// Returns the complete machine-readable rolling semantic description.
+    pub const fn descriptor(&self) -> RollingProfileDescriptor<'_, S> {
+        descriptor::<D, CAPACITY, LAGS, S>(
+            C::BITS,
+            RollingPersonality::Eager,
+            &self.core.horizons,
+            &self.profile,
+        )
     }
 }
 
@@ -1197,6 +1244,32 @@ const fn horizon_requirements<
         state_bytes: size_of::<HorizonState<D::State, LAGS, S>>(),
         result_bytes: size_of::<HorizonResult<'_, D, LAGS, S>>(),
     })
+}
+
+const fn descriptor<
+    'a,
+    D: Distribution<S>,
+    const CAPACITY: usize,
+    const LAGS: usize,
+    S: WindowWord,
+>(
+    samples_seen_counter_bits: u32,
+    personality: RollingPersonality,
+    horizons: &'a [usize],
+    profile: &'a RollingProfile<D, LAGS, S>,
+) -> RollingProfileDescriptor<'a, S> {
+    RollingProfileDescriptor {
+        profile: const { rolling_window_descriptor::<S>() },
+        personality,
+        capacity: CAPACITY,
+        horizons,
+        threshold: profile.threshold,
+        selected_lags: &profile.selected_lags,
+        distribution: D::KIND,
+        distribution_slots: D::BUCKET_SLOTS,
+        distribution_counter_bits: D::COUNTER_BITS,
+        samples_seen_counter_bits,
+    }
 }
 
 const fn requirements<

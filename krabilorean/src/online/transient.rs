@@ -6,11 +6,28 @@ use core::num::{NonZeroU16, NonZeroU32};
 use super::Slot;
 use crate::BitIndex;
 use crate::arithmetic::{NearestTiesAway, RoundingPolicy, accepted_shift_i64};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_ADAPTIVE_V1,
+    Representation, word_id,
+};
 use crate::policy::{Arithmetic, CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
 
 type Markers<R, O, S> = PhantomData<fn() -> (R, O, S)>;
+
+word_id!(
+    StrictTransientId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/ew-residual-surprise",
+    ["strict-", S::NAME, "-", C::NAME, "-q"],
+    "v1"
+);
+word_id!(
+    DirectionalTransientId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/ew-residual-surprise",
+    ["directional-", S::NAME, "-", C::NAME, "-q"],
+    "v1"
+);
 
 /// Prediction-residual sign eligible to start or continue a transient episode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -332,6 +349,20 @@ const fn rounded_threshold_q(deviation_q: i64, multiplier_q8: NonZeroU16) -> i64
     (high + (low >> 8)) as i64
 }
 
+/// Returns the positive-deviation family descriptor for `S` samples counted in `C` (`alpha = 2^-alpha_shift`).
+pub const fn transient_descriptor<S: SampleWord, C: CounterWord>(alpha_shift: u32) -> Descriptor {
+    Descriptor {
+        id: ComposedId::<StrictTransientId<S, C>>::ID,
+        history: History::ExponentiallyWeighted { alpha_shift },
+        representation: Representation::Count,
+        minimum_samples: 2,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_ADAPTIVE_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Scalar,
+    }
+}
+
 impl<const A: u32, const F: u32, T: TransientRulePolicy, R, O, C: CounterWord, S: SampleWord>
     TransientIndicator<A, F, T, R, O, C, S>
 {
@@ -368,6 +399,26 @@ impl<const A: u32, const F: u32, T: TransientRulePolicy, R, O, C: CounterWord, S
     /// Returns the active runtime configuration.
     pub const fn config(&self) -> TransientConfig<T> {
         self.config
+    }
+
+    /// Returns the configured semantic descriptor for this indicator.
+    pub const fn descriptor(&self) -> crate::metadata::TransientDescriptor
+    where
+        O: OverflowPolicy,
+    {
+        let mut profile = transient_descriptor::<S, C>(A);
+        if T::DIRECTION.is_some() {
+            profile.id = ComposedId::<DirectionalTransientId<S, C>>::ID;
+        }
+        profile.minimum_samples = self.config.minimum_samples.get();
+        crate::metadata::TransientDescriptor {
+            saturating: O::SATURATING,
+            profile,
+            fractional_bits: F.saturating_add(S::FRACTIONAL_BITS),
+            rule: self.config.rule(),
+            minimum_samples: self.config.minimum_samples,
+            surprise_multiplier_q8: self.config.surprise_multiplier_q8,
+        }
     }
 
     /// Clears EW baselines and episode counters while preserving configuration.

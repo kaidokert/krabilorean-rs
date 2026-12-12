@@ -7,10 +7,38 @@ use const_num_traits::Positive;
 use super::categorical::shift_insert;
 use super::{MergeSlot, Slot};
 use crate::arithmetic::divide_nearest_i128;
-use crate::distribution::{Occupancy, Quantile};
+use crate::distribution::{DistributionRequirements, Occupancy, Quantile};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_ADAPTIVE_V1,
+    Representation, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
+
+word_id!(
+    CentroidsId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/adaptive-centroids",
+    ["closest-pair-", S::NAME, "-", C::NAME, "-q16"],
+    "v1"
+);
+
+/// Semantic descriptor of [`CentroidHistogram`] (`16 + S::FRACTIONAL_BITS` fractional bits in sample units).
+pub const fn adaptive_centroids_descriptor<S: SampleWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<CentroidsId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::SignedQ {
+            fractional_bits: 16,
+        }
+        .scaled(<S as SampleWord>::FRACTIONAL_BITS),
+        minimum_samples: 1,
+        complexity: Complexity::CapacitySquared,
+        provenance: KRABILOREAN_ADAPTIVE_V1,
+        unit: FieldUnit::Sample,
+        shape: &FieldShape::Series { axis: "centroid" },
+    }
+}
 
 /// One occupied adaptive centroid.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -244,6 +272,24 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleWord> CentroidHistogram<
             compressed: false,
             quality: Quality::Complete,
             policy: PhantomData,
+        }
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { adaptive_centroids_descriptor::<S, C>() }
+    }
+
+    /// Returns concrete storage sizes and work classifications.
+    pub const fn requirements(&self) -> DistributionRequirements {
+        DistributionRequirements {
+            bucket_slots: CAPACITY,
+            state_bytes: core::mem::size_of::<Self>(),
+            snapshot_bytes: core::mem::size_of::<CentroidHistogramSnapshot<'_, C, S>>(),
+            update: Complexity::LinearInCapacity,
+            merge: Complexity::CapacitySquared,
+            query: Complexity::LinearInCapacity,
+            exact: false,
         }
     }
 

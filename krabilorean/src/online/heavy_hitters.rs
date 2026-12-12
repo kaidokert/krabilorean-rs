@@ -5,11 +5,37 @@ use core::marker::PhantomData;
 use super::categorical::{KeySlot, locate_slot, shift_insert};
 use super::{MergeSlot, Slot};
 use crate::distribution::{
-    Bucket, BucketView, CountBounds, Occupancy, Quantile, QuantileBounds, TailBounds, ValueBounds,
+    Bucket, BucketView, CountBounds, DistributionRequirements, Occupancy, Quantile, QuantileBounds,
+    TailBounds, ValueBounds,
+};
+use crate::metadata::{
+    CategoricalDescriptor, Complexity, ComposedId, Descriptor, FieldShape, FieldUnit,
+    FullTableBehavior, History, KRABILOREAN_DISTRIBUTION_V1, Representation, word_id,
 };
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
+
+word_id!(
+    HeavyHittersId<S: SampleValue, C: CounterWord>,
+    "org.krabilorean/online/heavy-hitters",
+    ["misra-gries-", S::NAME, "-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of bounded heavy-hitter candidates of `S` samples and their error bounds.
+pub const fn heavy_hitters_descriptor<S: SampleValue, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<HeavyHittersId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 0,
+        complexity: Complexity::CapacitySquared,
+        provenance: KRABILOREAN_DISTRIBUTION_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series { axis: "category" },
+    }
+}
 
 /// One retained heavy-hitter candidate and its conservative frequency bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -391,6 +417,28 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleValue> HeavyHitters<CAPA
             maximum_error: C::ZERO,
             quality: Quality::Complete,
             policy: PhantomData,
+        }
+    }
+
+    /// Returns the static semantics, capacity, and reduce-on-full behavior.
+    pub const fn descriptor(&self) -> CategoricalDescriptor {
+        CategoricalDescriptor {
+            profile: const { heavy_hitters_descriptor::<S, C>() },
+            capacity: CAPACITY,
+            full_table: FullTableBehavior::ReduceCounters,
+        }
+    }
+
+    /// Returns concrete storage and bounded work classifications.
+    pub const fn requirements(&self) -> DistributionRequirements {
+        DistributionRequirements {
+            bucket_slots: CAPACITY,
+            state_bytes: core::mem::size_of::<Self>(),
+            snapshot_bytes: core::mem::size_of::<HeavyHittersSnapshot<'_, C, S>>(),
+            update: Complexity::LinearInCapacity,
+            merge: Complexity::CapacitySquared,
+            query: Complexity::LinearInCapacity,
+            exact: false,
         }
     }
 

@@ -105,6 +105,11 @@ impl<const SHORT: usize, const LONG: usize, O, C: CounterWord, S: SampleValue>
         }
     }
 
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> crate::metadata::Descriptor {
+        const { crate::metadata::adaptive_ordinal_drift::<C>(LONG) }
+    }
+
     /// Resets retained samples, `samples_seen`, and `quality`.
     pub const fn reset(&mut self) {
         self.ring = [S::ZERO; LONG];

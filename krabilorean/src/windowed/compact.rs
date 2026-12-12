@@ -3,9 +3,10 @@ use core::mem::size_of;
 
 use super::{
     AutocorrelationUndefined, MAX_PROVEN_BASIC_SAMPLES, Requirements, WindowSummary, counter_holds,
-    scalar_centered,
+    scalar_centered, window_compact_descriptor,
 };
 use crate::histogram::HistogramBounds;
+use crate::metadata::CompactProfileDescriptor;
 use crate::policy::CounterWord;
 use crate::sample::WindowWord;
 use crate::sealed::{SquareSumOps, WindowLane};
@@ -99,6 +100,15 @@ impl<const N: usize, const L: usize, C: CounterWord, S: WindowWord> CompactProfi
     /// Returns the configured strictly increasing lag axis.
     pub const fn selected_lags(&self) -> &[u8; L] {
         &self.selected_lags
+    }
+
+    /// Complete configured metadata, including the selected lag axis.
+    pub const fn descriptor(&self) -> CompactProfileDescriptor<'_> {
+        CompactProfileDescriptor {
+            profile: const { window_compact_descriptor::<S>() },
+            maximum_samples: N,
+            selected_lags: &self.selected_lags,
+        }
     }
 
     /// Exact input reads and supported lag products; storage includes all declared capacity.

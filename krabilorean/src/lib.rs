@@ -4,19 +4,22 @@
 #![deny(missing_docs)]
 //! Bounded time-series statistics and feature extraction, suitable for embedded systems.
 //!
-//! # Online extrema
+//! # Basic online statistics
 //!
 //! ```
-//! use krabilorean::online::Extrema;
 //! use krabilorean::policy::Checked;
+//! use krabilorean::profiles::core_merge_profile;
 //!
-//! let mut extrema = Extrema::<Checked, u32, i16>::new();
+//! let mut stats = core_merge_profile::<Checked, i16>();
 //! for sample in [4_i16, -2, 7, 3] {
-//!     extrema.update(sample)?;
+//!     stats.update(sample)?;
 //! }
 //!
-//! let snapshot = extrema.snapshot().expect("at least one sample");
-//! assert_eq!((snapshot.samples, snapshot.minimum, snapshot.maximum), (4, -2, 7));
+//! let snapshot = stats.snapshot();
+//! let extrema = snapshot.extrema.expect("at least one sample");
+//! let moments = snapshot.moments.expect("at least one sample");
+//! assert_eq!((extrema.minimum, extrema.maximum), (-2, 7));
+//! assert_eq!((moments.samples.get(), moments.sum), (4, 12));
 //! # Ok::<(), krabilorean::Error>(())
 //! ```
 
@@ -40,8 +43,10 @@ pub mod float;
 pub mod histogram;
 mod index;
 pub mod interval;
+pub mod metadata;
 pub mod online;
 pub mod personality;
+pub mod planning;
 pub mod policy;
 pub mod profiles;
 pub mod quality;
@@ -95,6 +100,12 @@ mod sealed {
         const NAME: &'static str;
     }
 
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub enum PowerOfTwoPartition {
+        Signed,
+        Unsigned,
+    }
+
     c0nst::c0nst! {
         pub c0nst trait OverflowPolicy {}
 
@@ -128,6 +139,8 @@ mod sealed {
         pub c0nst trait MergeableOnline {}
 
         pub c0nst trait SampleValue: Sized + IntegerName {
+            const REPRESENTATION: crate::metadata::Representation;
+
             /// `self > threshold`, compared by value in the type's own order.
             fn above(self, threshold: Self) -> bool;
 
@@ -162,6 +175,7 @@ mod sealed {
         }
 
         pub c0nst trait HistogramWord: [c0nst] SampleWord + [c0nst] ReciprocalWord {
+            const POWER_OF_TWO_PARTITION: PowerOfTwoPartition;
             /// `self - lower` in `u64`; callers must hold `self >= lower`.
             fn offset_from(self, lower: Self, internal: Internal) -> u64;
             /// Distinct representable values in `lower..=upper`; callers must hold `lower <= upper`.
@@ -169,6 +183,7 @@ mod sealed {
         }
 
         pub c0nst trait SumOps<SquareSum, Mean>: Copy {
+            const MEAN_REPRESENTATION: crate::metadata::Representation;
             /// `self * self`; callers must pass a single widened sample.
             fn square(self, internal: Internal) -> SquareSum;
             fn to_i128(self) -> i128;
@@ -302,7 +317,9 @@ mod sealed {
 
         pub c0nst trait ShapeSlot {}
 
-        pub c0nst trait ShapeWord: [c0nst] WindowWord {}
+        pub c0nst trait ShapeWord: [c0nst] WindowWord {
+            const SHAPE_IDS: crate::windowed::shape::ShapeIds;
+        }
 
         pub c0nst trait HigherMomentWord: [c0nst] MomentWord {}
 
@@ -1037,6 +1054,12 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::policy::Checked;
     //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(3, 512).unwrap());
     //! let _ = CaptureTrigger::<2, 8, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg);
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::servo_interval_shape_profile;
+    //! let _ = servo_interval_shape_profile::<4, 7, Checked, u32>();
     //! ```
     //!
     //! ```compile_fail,E0080
