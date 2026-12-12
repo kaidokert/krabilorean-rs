@@ -157,6 +157,27 @@ pub struct CaptureTrigger<
     latest: Option<CaptureDecision<C>>,
 }
 
+/// Static descriptors and runtime thresholds of [`CaptureTrigger`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CaptureTriggerDescriptor {
+    /// Configured residual-surprise detector descriptor.
+    pub transient: crate::metadata::TransientDescriptor,
+    /// EW central-variance descriptor compared against [`Self::variance_threshold_q32`].
+    pub variance: crate::metadata::Descriptor,
+    /// Long-horizon ordinal-balance descriptor.
+    pub ordinal_drift: crate::metadata::Descriptor,
+    /// EW shift shared by variance and transient detectors.
+    pub alpha_shift: u32,
+    /// Short ordinal horizon (`SHORT`).
+    pub short_ordinal_samples: usize,
+    /// Long ordinal horizon (`LONG`).
+    pub long_ordinal_samples: usize,
+    /// Strict variance threshold in Q32 squared raw sample units.
+    pub variance_threshold_q32: u128,
+    /// Strict truncated-Q16 `|short - long|` ordinal-balance threshold.
+    pub ordinal_divergence_threshold_q16: u32,
+}
+
 impl<
     const A: u32,
     const S: usize,
@@ -209,6 +230,23 @@ impl<
             variance_threshold_q32: self.variance_threshold_q32,
             ordinal_divergence_threshold_q16: self.ordinal_divergence_threshold_q16,
             transient: self.transient.config(),
+        }
+    }
+
+    /// Returns the semantic descriptor for this trigger's word, counter, and thresholds.
+    pub const fn descriptor(&self) -> CaptureTriggerDescriptor
+    where
+        O: OverflowPolicy,
+    {
+        CaptureTriggerDescriptor {
+            transient: self.transient.descriptor(),
+            variance: self.variance.descriptor(),
+            ordinal_drift: crate::metadata::adaptive_ordinal_drift::<C>(L),
+            alpha_shift: A,
+            short_ordinal_samples: S,
+            long_ordinal_samples: L,
+            variance_threshold_q32: self.variance_threshold_q32,
+            ordinal_divergence_threshold_q16: self.ordinal_divergence_threshold_q16,
         }
     }
 

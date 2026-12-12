@@ -479,6 +479,9 @@ macro_rules! sum_ops {
     ($($sum:ty => $mean:ident: $($square:ty),*);* $(;)?) => {$($(
         c0nst::c0nst! {
             c0nst impl crate::sealed::SumOps<$square, $mean> for $sum {
+                const MEAN_REPRESENTATION: crate::metadata::Representation =
+                    crate::metadata::Representation::$mean;
+
                 #[inline(always)]
                 fn square(self, _: crate::sealed::Internal) -> $square {
                     (self * self) as $square
@@ -601,7 +604,7 @@ c0nst::c0nst! {
 
 macro_rules! sample_word {
     (
-        $word:ty, $difference:ty, $sum:ty, $square_sum:ty, $mean:ty,
+        $word:ty, $width:ident, $difference:ty, $sum:ty, $square_sum:ty, $mean:ty,
         $sum_bits_fn:ident, $square_sum_bits_fn:ident
     ) => {
         const _: () = assert!(<$difference>::BITS > <$word>::BITS);
@@ -610,6 +613,9 @@ macro_rules! sample_word {
 
         c0nst::c0nst! {
             c0nst impl crate::sealed::SampleValue for $word {
+                const REPRESENTATION: crate::metadata::Representation =
+                    crate::metadata::Representation::$width;
+
                 #[inline(always)]
                 fn above(self, threshold: Self) -> bool {
                     self > threshold
@@ -710,6 +716,9 @@ macro_rules! signed_histogram_word {
 
         c0nst::c0nst! {
             c0nst impl crate::sealed::HistogramWord for $word {
+                const POWER_OF_TWO_PARTITION: crate::sealed::PowerOfTwoPartition =
+                    crate::sealed::PowerOfTwoPartition::Signed;
+
                 #[inline(always)]
                 fn offset_from(self, lower: Self, _: crate::sealed::Internal) -> u64 {
                     // Both operands fit `$difference`, and so does their difference, which is
@@ -793,6 +802,9 @@ macro_rules! unsigned_histogram_word {
 
         c0nst::c0nst! {
             c0nst impl crate::sealed::HistogramWord for $word {
+                const POWER_OF_TWO_PARTITION: crate::sealed::PowerOfTwoPartition =
+                    crate::sealed::PowerOfTwoPartition::Unsigned;
+
                 #[inline(always)]
                 fn offset_from(self, lower: Self, _: crate::sealed::Internal) -> u64 {
                     // Non-negative under the caller's `self >= lower`, and below `2^BITS`.
@@ -845,11 +857,39 @@ macro_rules! unsigned_histogram_word {
     };
 }
 
-sample_word!(i8, i16, i64, u64, SignedRatio, sum_bits, square_sum_bits);
-sample_word!(i16, i32, i64, u64, SignedRatio, sum_bits, square_sum_bits);
-sample_word!(i32, i64, i64, u128, SignedRatio, sum_bits, square_sum_bits);
+sample_word!(
+    i8,
+    I8,
+    i16,
+    i64,
+    u64,
+    SignedRatio,
+    sum_bits,
+    square_sum_bits
+);
+sample_word!(
+    i16,
+    I16,
+    i32,
+    i64,
+    u64,
+    SignedRatio,
+    sum_bits,
+    square_sum_bits
+);
+sample_word!(
+    i32,
+    I32,
+    i64,
+    i64,
+    u128,
+    SignedRatio,
+    sum_bits,
+    square_sum_bits
+);
 sample_word!(
     u8,
+    U8,
     i16,
     u64,
     u64,
@@ -859,6 +899,7 @@ sample_word!(
 );
 sample_word!(
     u16,
+    U16,
     i32,
     u64,
     u64,
@@ -868,6 +909,7 @@ sample_word!(
 );
 sample_word!(
     u32,
+    U32,
     i64,
     u64,
     u128,
@@ -986,7 +1028,7 @@ fixed_reciprocal_word!(
 );
 
 macro_rules! fixed_sample_word {
-    ($fixed:ident, $bits:ty, $leq:ident, $prefix:literal, [$($frac:literal)*]) => {
+    ($fixed:ident, $bits:ty, $leq:ident, $rep:ident, $prefix:literal, [$($frac:literal)*]) => {
         impl<Frac: const_fixed::types::extra::$leq> crate::sealed::IntegerName
             for const_fixed::$fixed<Frac>
         {
@@ -1002,6 +1044,11 @@ macro_rules! fixed_sample_word {
             c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::SampleValue
                 for const_fixed::$fixed<Frac>
             {
+                const REPRESENTATION: crate::metadata::Representation =
+                    crate::metadata::Representation::$rep {
+                        fractional_bits: <Frac as const_fixed::types::extra::Unsigned>::U32,
+                    };
+
                 #[inline(always)]
                 fn above(self, threshold: Self) -> bool {
                     self.to_bits() > threshold.to_bits()
@@ -1096,6 +1143,9 @@ macro_rules! fixed_sample_word {
             c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::HistogramWord
                 for const_fixed::$fixed<Frac>
             {
+                const POWER_OF_TWO_PARTITION: crate::sealed::PowerOfTwoPartition =
+                    <$bits as crate::sealed::HistogramWord>::POWER_OF_TWO_PARTITION;
+
                 #[inline(always)]
                 fn offset_from(self, lower: Self, internal: crate::sealed::Internal) -> u64 {
                     <$bits as crate::sealed::HistogramWord>::offset_from(
@@ -1145,11 +1195,12 @@ macro_rules! fixed_sample_word {
     };
 }
 
-fixed_sample_word!(FixedI8, i8, LeEqU8, "i8q", [0 1 2 3 4 5 6 7 8]);
+fixed_sample_word!(FixedI8, i8, LeEqU8, SignedQ, "i8q", [0 1 2 3 4 5 6 7 8]);
 fixed_sample_word!(
     FixedI16,
     i16,
     LeEqU16,
+    SignedQ,
     "i16q",
     [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16]
 );
@@ -1157,14 +1208,16 @@ fixed_sample_word!(
     FixedI32,
     i32,
     LeEqU32,
+    SignedQ,
     "i32q",
     [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32]
 );
-fixed_sample_word!(FixedU8, u8, LeEqU8, "u8q", [0 1 2 3 4 5 6 7 8]);
+fixed_sample_word!(FixedU8, u8, LeEqU8, UnsignedQ, "u8q", [0 1 2 3 4 5 6 7 8]);
 fixed_sample_word!(
     FixedU16,
     u16,
     LeEqU16,
+    UnsignedQ,
     "u16q",
     [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16]
 );
@@ -1172,6 +1225,7 @@ fixed_sample_word!(
     FixedU32,
     u32,
     LeEqU32,
+    UnsignedQ,
     "u32q",
     [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32]
 );

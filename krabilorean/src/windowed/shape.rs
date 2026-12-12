@@ -15,8 +15,12 @@ use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, PrecomputedBounds, classify,
 };
 use crate::index::IndexBelow;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_SHAPE_V1,
+    Representation, ShapeProfileDescriptor, word_id,
+};
 use crate::sample::{SampleWord, WindowWord};
-use crate::sealed::WindowLane;
+use crate::sealed::{IntegerName, WindowLane};
 use crate::view::SampleView;
 use crate::{Error, Quality};
 
@@ -55,6 +59,181 @@ const fn maximum_span(bits: u32) -> u32 {
     }
 }
 
+/// Profile and slot semantic IDs for one sample word.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct ShapeIds {
+    shape: &'static str,
+    run_lengths: &'static str,
+    difference_threshold: &'static str,
+    time_reversal: &'static str,
+    data_range_modes: &'static str,
+}
+
+macro_rules! literal_ids {
+    ($word:ty, $cube:ty) => {
+        ShapeIds {
+            shape: concat!(
+                "org.krabilorean/window/shape/",
+                stringify!($word),
+                "-exact/v1"
+            ),
+            run_lengths: concat!(
+                "org.krabilorean/window/run-lengths/strict-",
+                stringify!($word),
+                "/v1"
+            ),
+            difference_threshold: concat!(
+                "org.krabilorean/window/difference-threshold/strict-",
+                stringify!($word),
+                "/v1"
+            ),
+            time_reversal: concat!(
+                "org.krabilorean/window/time-reversal/mean-cubed-lag1-",
+                stringify!($word),
+                "-",
+                stringify!($cube),
+                "/v1"
+            ),
+            data_range_modes: concat!(
+                "org.krabilorean/window/data-range-mode/inclusive-",
+                stringify!($word),
+                "/v1"
+            ),
+        }
+    };
+}
+
+macro_rules! composed_ids {
+    ($word:ty) => {
+        ShapeIds {
+            shape: ComposedId::<WindowShapeId<$word>>::ID,
+            run_lengths: ComposedId::<WindowRunLengthsId<$word>>::ID,
+            difference_threshold: ComposedId::<WindowDifferenceThresholdId<$word>>::ID,
+            time_reversal: ComposedId::<WindowTimeReversalId<$word>>::ID,
+            data_range_modes: ComposedId::<WindowDataRangeModesId<$word>>::ID,
+        }
+    };
+}
+
+word_id!(
+    WindowShapeId<S: WindowWord>,
+    "org.krabilorean/window/shape",
+    [S::NAME, "-exact"],
+    "v1"
+);
+word_id!(
+    WindowRunLengthsId<S: WindowWord>,
+    "org.krabilorean/window/run-lengths",
+    ["strict-", S::NAME],
+    "v1"
+);
+word_id!(
+    WindowDifferenceThresholdId<S: WindowWord>,
+    "org.krabilorean/window/difference-threshold",
+    ["strict-", S::NAME],
+    "v1"
+);
+word_id!(
+    WindowTimeReversalId<S: WindowWord>,
+    "org.krabilorean/window/time-reversal",
+    [
+        "mean-cubed-lag1-",
+        S::NAME,
+        "-",
+        <ShapeCubeSum<S> as IntegerName>::NAME
+    ],
+    "v1"
+);
+word_id!(
+    WindowDataRangeModesId<S: WindowWord>,
+    "org.krabilorean/window/data-range-mode",
+    ["inclusive-", S::NAME],
+    "v1"
+);
+
+/// Semantic descriptor of a [`ShapeProfile`] over `S` words.
+pub const fn window_shape_descriptor<S: ShapeWord>() -> Descriptor {
+    Descriptor {
+        id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.shape,
+        history: History::RectangularWindow,
+        representation: Representation::UnsignedInteger,
+        minimum_samples: 1,
+        complexity: Complexity::LinearInSamples,
+        provenance: KRABILOREAN_SHAPE_V1,
+        unit: FieldUnit::Mixed,
+        shape: &FieldShape::Record {
+            components: &[
+                "run_lengths",
+                "difference_threshold",
+                "time_reversal_asymmetry",
+                "data_range_modes",
+            ],
+        },
+    }
+}
+
+/// Semantic descriptor of [`RunLengths`] over `S` words.
+pub const fn window_run_lengths_descriptor<S: ShapeWord>() -> Descriptor {
+    Descriptor {
+        id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.run_lengths,
+        history: History::RectangularWindow,
+        representation: Representation::Count,
+        minimum_samples: 1,
+        complexity: Complexity::LinearInSamples,
+        provenance: KRABILOREAN_SHAPE_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Record {
+            components: &["above_mean", "decreasing_differences"],
+        },
+    }
+}
+
+/// Semantic descriptor of [`DifferenceThreshold`] over `S` words.
+pub const fn window_difference_threshold_descriptor<S: ShapeWord>() -> Descriptor {
+    Descriptor {
+        id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.difference_threshold,
+        history: History::RectangularWindow,
+        representation: Representation::UnsignedRatio,
+        minimum_samples: 2,
+        complexity: Complexity::LinearInSamples,
+        provenance: KRABILOREAN_SHAPE_V1,
+        unit: FieldUnit::Dimensionless,
+        shape: &FieldShape::Scalar,
+    }
+}
+
+/// Semantic descriptor of [`TimeReversalAsymmetry`] over `S` words.
+pub const fn window_time_reversal_descriptor<S: ShapeWord>() -> Descriptor {
+    Descriptor {
+        id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.time_reversal,
+        history: History::RectangularWindow,
+        representation: Representation::SignedRatio
+            .scaled(<S as SampleWord>::FRACTIONAL_BITS.saturating_mul(3)),
+        minimum_samples: 2,
+        complexity: Complexity::LinearInSamples,
+        provenance: KRABILOREAN_SHAPE_V1,
+        unit: FieldUnit::SampleCubed,
+        shape: &FieldShape::Scalar,
+    }
+}
+
+/// Semantic descriptor of [`DataRangeModes`] over `S` words.
+pub const fn window_data_range_modes_descriptor<S: ShapeWord>() -> Descriptor {
+    Descriptor {
+        id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.data_range_modes,
+        history: History::RectangularWindow,
+        representation: Representation::UnsignedInteger,
+        minimum_samples: 1,
+        complexity: Complexity::LinearInSamples,
+        provenance: KRABILOREAN_SHAPE_V1,
+        unit: FieldUnit::Index,
+        shape: &FieldShape::Record {
+            components: &["mode_5", "mode_10"],
+        },
+    }
+}
+
 c0nst::c0nst! {
     /// Sample word supported by [`ShapeProfile`]; fixed-point words use raw `2^-FRACTIONAL_BITS` units.
     pub c0nst trait ShapeWord: [c0nst] WindowWord + [c0nst] crate::sealed::ShapeWord {}
@@ -62,9 +241,14 @@ c0nst::c0nst! {
     #[doc(hidden)]
     pub c0nst trait Slot<S>: [c0nst] crate::sealed::ShapeSlot {
         type Output: Copy;
+        const SELECTED: bool;
         const READ_PASSES: usize;
         const DIFF_PASSES: usize;
         const CLASSIFICATION_PASSES: usize;
+
+        fn difference_threshold(&self) -> Option<u32> {
+            None
+        }
 
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
@@ -86,6 +270,7 @@ c0nst::c0nst! {
 
     c0nst impl<S> Slot<S> for Disabled {
         type Output = ();
+        const SELECTED: bool = false;
         const READ_PASSES: usize = 0;
         const DIFF_PASSES: usize = 0;
         const CLASSIFICATION_PASSES: usize = 0;
@@ -258,6 +443,7 @@ c0nst::c0nst! {
 
     c0nst impl<S: ShapeWord> Slot<S> for RunLengths {
         type Output = RunLengthsSnapshot;
+        const SELECTED: bool = true;
         const READ_PASSES: usize = 2;
         const DIFF_PASSES: usize = 1;
         const CLASSIFICATION_PASSES: usize = 0;
@@ -277,9 +463,14 @@ c0nst::c0nst! {
 
     c0nst impl<S: ShapeWord> Slot<S> for DifferenceThreshold {
         type Output = DifferenceThresholdSnapshot;
+        const SELECTED: bool = true;
         const READ_PASSES: usize = 1;
         const DIFF_PASSES: usize = 1;
         const CLASSIFICATION_PASSES: usize = 0;
+
+        fn difference_threshold(&self) -> Option<u32> {
+            Some(self.threshold)
+        }
 
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
@@ -296,6 +487,7 @@ c0nst::c0nst! {
 
     c0nst impl<S: ShapeWord> Slot<S> for TimeReversalAsymmetry {
         type Output = TimeReversalSnapshot<ShapeCubeSum<S>>;
+        const SELECTED: bool = true;
         const READ_PASSES: usize = 1;
         const DIFF_PASSES: usize = 1;
         const CLASSIFICATION_PASSES: usize = 0;
@@ -315,6 +507,7 @@ c0nst::c0nst! {
 
     c0nst impl<S: ShapeWord> Slot<S> for DataRangeModes {
         type Output = DataRangeModesSnapshot<S>;
+        const SELECTED: bool = true;
         const READ_PASSES: usize = 2;
         const DIFF_PASSES: usize = 0;
         const CLASSIFICATION_PASSES: usize = 2;
@@ -610,27 +803,35 @@ c0nst::c0nst! {
 }
 
 macro_rules! impl_shape_word {
-    ($([$($generics:tt)*] $word:ty),+ $(,)?) => {$(
+    ($([$($generics:tt)*] $word:ty => $ids:expr),+ $(,)?) => {$(
         c0nst::c0nst! {
-            c0nst impl<$($generics)*> crate::sealed::ShapeWord for $word {}
+            c0nst impl<$($generics)*> crate::sealed::ShapeWord for $word {
+                const SHAPE_IDS: ShapeIds = $ids;
+            }
             c0nst impl<$($generics)*> ShapeWord for $word {}
         }
     )+};
 }
 
 impl_shape_word!(
-    [] i8,
-    [] i16,
-    [] i32,
-    [] u8,
-    [] u16,
-    [] u32,
-    [Frac: const_fixed::types::extra::LeEqU8] const_fixed::FixedI8<Frac>,
-    [Frac: const_fixed::types::extra::LeEqU16] const_fixed::FixedI16<Frac>,
-    [Frac: const_fixed::types::extra::LeEqU32] const_fixed::FixedI32<Frac>,
-    [Frac: const_fixed::types::extra::LeEqU8] const_fixed::FixedU8<Frac>,
-    [Frac: const_fixed::types::extra::LeEqU16] const_fixed::FixedU16<Frac>,
-    [Frac: const_fixed::types::extra::LeEqU32] const_fixed::FixedU32<Frac>,
+    [] i8 => literal_ids!(i8, i64),
+    [] i16 => literal_ids!(i16, i64),
+    [] i32 => literal_ids!(i32, i128),
+    [] u8 => literal_ids!(u8, i64),
+    [] u16 => literal_ids!(u16, i64),
+    [] u32 => literal_ids!(u32, i128),
+    [Frac: const_fixed::types::extra::LeEqU8] const_fixed::FixedI8<Frac> =>
+        composed_ids!(const_fixed::FixedI8<Frac>),
+    [Frac: const_fixed::types::extra::LeEqU16] const_fixed::FixedI16<Frac> =>
+        composed_ids!(const_fixed::FixedI16<Frac>),
+    [Frac: const_fixed::types::extra::LeEqU32] const_fixed::FixedI32<Frac> =>
+        composed_ids!(const_fixed::FixedI32<Frac>),
+    [Frac: const_fixed::types::extra::LeEqU8] const_fixed::FixedU8<Frac> =>
+        composed_ids!(const_fixed::FixedU8<Frac>),
+    [Frac: const_fixed::types::extra::LeEqU16] const_fixed::FixedU16<Frac> =>
+        composed_ids!(const_fixed::FixedU16<Frac>),
+    [Frac: const_fixed::types::extra::LeEqU32] const_fixed::FixedU32<Frac> =>
+        composed_ids!(const_fixed::FixedU32<Frac>),
 );
 
 /// Type-state builder for [`ShapeProfile`].
@@ -803,6 +1004,8 @@ pub type ShapeOutput<R, D, T, M, S> = ShapeResult<
 impl<const MAX_LEN: usize, R: Slot<S>, D: Slot<S>, T: Slot<S>, M: Slot<S>, S: ShapeWord>
     ShapeProfile<MAX_LEN, R, D, T, M, S>
 {
+    const PROFILE_DESCRIPTOR: Descriptor = window_shape_descriptor::<S>();
+
     const fn validate_len(&self, samples: usize) -> Result<(), Error> {
         if samples == 0 {
             return Err(Error::EmptyInput);
@@ -840,6 +1043,22 @@ c0nst::c0nst! {
     impl<const MAX_LEN: usize, R: Slot<S>, D: Slot<S>, T: Slot<S>, M: Slot<S>, S: ShapeWord>
         ShapeProfile<MAX_LEN, R, D, T, M, S>
     {
+        /// Returns the semantic profile description and selected runtime threshold.
+        pub c0nst fn descriptor(&self) -> ShapeProfileDescriptor<S>
+        where
+            D: [c0nst] Slot<S>,
+        {
+            ShapeProfileDescriptor {
+                profile: Self::PROFILE_DESCRIPTOR,
+                maximum_samples: MAX_LEN,
+                run_lengths: R::SELECTED,
+                difference_threshold: self.difference_threshold.difference_threshold(),
+                time_reversal_asymmetry: T::SELECTED,
+                data_range_modes: M::SELECTED,
+                word: PhantomData,
+            }
+        }
+
         /// Evaluates all selected slots over `samples` (`1..=MAX_LEN` samples).
         #[allow(clippy::question_mark)]
         pub c0nst fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
@@ -882,6 +1101,20 @@ c0nst::c0nst! {
                 data_range_modes,
             })
         }
+    }
+}
+
+impl<S: ShapeWord> ShapeProfileDescriptor<S> {
+    /// Returns the four slot descriptors in output order (`RunLengths`, `DifferenceThreshold`,
+    /// `TimeReversalAsymmetry`, `DataRangeModes`).
+    #[must_use]
+    pub const fn fields(&self) -> [Descriptor; 4] {
+        [
+            window_run_lengths_descriptor::<S>(),
+            window_difference_threshold_descriptor::<S>(),
+            window_time_reversal_descriptor::<S>(),
+            window_data_range_modes_descriptor::<S>(),
+        ]
     }
 }
 

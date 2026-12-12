@@ -1,8 +1,35 @@
 //! Bounded ring history of caller-completed [`MergeableOnline`] intervals.
 
 use crate::Error;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, IntervalHistoryDescriptor,
+    KRABILOREAN_INTERVAL_V1, Representation, word_id,
+};
 use crate::online::{EmptyOnlineProfile, MergeableOnline};
 use crate::policy::{Checked, CounterWord};
+
+word_id!(
+    IntervalHistoryId<C: CounterWord>,
+    "org.krabilorean/online/interval-history",
+    ["manual-oldest-replacement-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of a manually rotated interval history counted in `C` (newest interval first).
+pub const fn interval_history_descriptor<C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<IntervalHistoryId<C>>::ID,
+        history: History::CallerDefinedIntervals,
+        representation: Representation::Count,
+        minimum_samples: 1,
+        complexity: Complexity::LinearInCapacity,
+        provenance: KRABILOREAN_INTERVAL_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series {
+            axis: "interval-age",
+        },
+    }
+}
 
 /// Returns whether `INTERVALS` is non-zero and `INTERVALS + 1` (the worst-case merge count
 /// including the active interval) fits in `usize`.
@@ -119,6 +146,16 @@ impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory
             oldest: 0,
             completed_len: 0,
             active_samples: C::ZERO,
+        }
+    }
+
+    /// Returns the static coordinator semantics and capacity.
+    pub const fn descriptor(&self) -> IntervalHistoryDescriptor {
+        IntervalHistoryDescriptor {
+            profile: const { interval_history_descriptor::<C>() },
+            retained_intervals: INTERVALS,
+            manual_rotation: true,
+            replace_oldest: true,
         }
     }
 

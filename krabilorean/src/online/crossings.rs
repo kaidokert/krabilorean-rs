@@ -4,9 +4,36 @@ use core::marker::PhantomData;
 
 use super::ThresholdSource;
 use super::{MergeSlot, Slot};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_INTERVAL_V1,
+    Representation, word_id,
+};
 use crate::policy::{Arithmetic, CounterWord, OverflowPolicy, SaturationFlag};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
+
+word_id!(
+    ThresholdCrossingsId<S: SampleValue, C: CounterWord>,
+    "org.krabilorean/online/threshold-crossings",
+    ["inclusive-high-", S::NAME, "-", C::NAME],
+    "v2"
+);
+
+/// Descriptor of cumulative threshold crossings of `S` samples.
+pub const fn threshold_crossings_descriptor<S: SampleValue, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<ThresholdCrossingsId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 2,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_INTERVAL_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Record {
+            components: &["samples", "crossings"],
+        },
+    }
+}
 
 /// Cumulative threshold-crossing result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -71,6 +98,11 @@ impl<O: OverflowPolicy, C: CounterWord, S: SampleValue, T: ThresholdSource<S>>
             saturation: <O::Saturation as SaturationFlag>::CLEAR,
             policy: PhantomData,
         }
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { threshold_crossings_descriptor::<S, C>() }
     }
 
     /// Clears counts while retaining the configured threshold.

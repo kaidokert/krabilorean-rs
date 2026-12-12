@@ -5,12 +5,75 @@ use core::num::NonZeroU64;
 
 use super::{MergeSlot, Slot};
 use crate::arithmetic::UnsignedWideRatio;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_V1,
+    Representation, word_id,
+};
 use crate::policy::{Accumulator, CounterWord, OverflowPolicy};
 use crate::sample::{
     MomentWord, square_sum_bits, sum_bits, unsigned_square_sum_bits, unsigned_sum_bits,
 };
-use crate::sealed::{SquareSumOps, SumOps};
+use crate::sealed::{IntegerName, SquareSumOps, SumOps};
 use crate::{Error, Quality};
+
+word_id!(
+    RawMomentsId<S: MomentWord, C: CounterWord>,
+    "org.krabilorean/online/raw-moments",
+    [
+        S::NAME,
+        "-",
+        C::NAME,
+        "-",
+        <S::Sum as IntegerName>::NAME,
+        "-",
+        <S::SquareSum as IntegerName>::NAME,
+    ],
+    "v1"
+);
+word_id!(
+    PopulationVarianceId<S: MomentWord, C: CounterWord>,
+    "org.krabilorean/online/population-variance",
+    [S::NAME, "-", C::NAME, "-u128-u64"],
+    "v1"
+);
+
+/// Descriptor of cumulative raw moments of `S` samples counted in `C`.
+pub const fn raw_moments_descriptor<S: MomentWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<RawMomentsId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: <S::Sum as SumOps<S::SquareSum, S::Mean>>::MEAN_REPRESENTATION
+            .scaled(<S as crate::sample::SampleWord>::FRACTIONAL_BITS),
+        minimum_samples: 1,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_V1,
+        unit: FieldUnit::Mixed,
+        shape: &FieldShape::Record {
+            components: &[
+                "samples",
+                "sum",
+                "sum_of_squares",
+                "mean_numerator",
+                "mean_denominator",
+            ],
+        },
+    }
+}
+
+/// Descriptor of exact cumulative population variance of `S` samples counted in `C`.
+pub const fn population_variance_descriptor<S: MomentWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<PopulationVarianceId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::UnsignedWideRatio
+            .scaled(<S as crate::sample::SampleWord>::FRACTIONAL_BITS.saturating_mul(2)),
+        minimum_samples: 1,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_V1,
+        unit: FieldUnit::SampleSquared,
+        shape: &FieldShape::Scalar,
+    }
+}
 
 const MAX_VARIANCE_COUNTER_BITS: u32 = u64::BITS / 2;
 
@@ -102,6 +165,16 @@ impl<O, C: CounterWord, S: MomentWord> RunningMoments<O, C, S> {
             quality: Quality::Complete,
             policy: PhantomData,
         }
+    }
+
+    /// Returns the raw-moment semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { raw_moments_descriptor::<S, C>() }
+    }
+
+    /// Returns the population-variance semantic descriptor.
+    pub const fn population_variance_descriptor(&self) -> Descriptor {
+        const { population_variance_descriptor::<S, C>() }
     }
 
     /// Clears all cumulative state.

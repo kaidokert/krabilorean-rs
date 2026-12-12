@@ -3,12 +3,64 @@
 use core::marker::PhantomData;
 
 use super::{MergeSlot, Slot};
-use crate::distribution::{Bucket, BucketView, ExactBucketView, ValueBounds};
+use crate::distribution::{
+    Bucket, BucketView, DistributionRequirements, ExactBucketView, ValueBounds,
+};
 use crate::histogram::HistogramBounds;
 use crate::index::IndexBelow;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History,
+    KRABILOREAN_LOG_HISTOGRAM_V2, KRABILOREAN_UNSIGNED_LOG_HISTOGRAM_V1,
+    PowerOfTwoHistogramDescriptor, Representation, word_id,
+};
 use crate::policy::{Checked, CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
+use crate::sealed::PowerOfTwoPartition;
 use crate::{Error, Quality};
+
+word_id!(
+    SignedPowerOfTwoId<S: HistogramWord, C: CounterWord>,
+    "org.krabilorean/online/power-of-two-histogram",
+    ["signed-", S::NAME, "-", C::NAME],
+    "v2"
+);
+word_id!(
+    UnsignedPowerOfTwoId<S: HistogramWord, C: CounterWord>,
+    "org.krabilorean/online/unsigned-power-of-two-histogram",
+    [S::NAME, "-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of the power-of-two histogram of `S` samples counted in `C` words.
+pub const fn power_of_two_histogram_profile<S: HistogramWord, C: CounterWord>() -> Descriptor {
+    let (id, provenance, shape) = match <S as crate::sealed::HistogramWord>::POWER_OF_TWO_PARTITION
+    {
+        PowerOfTwoPartition::Signed => (
+            ComposedId::<SignedPowerOfTwoId<S, C>>::ID,
+            KRABILOREAN_LOG_HISTOGRAM_V2,
+            &FieldShape::Series {
+                axis: "signed-logarithmic-bucket",
+            },
+        ),
+        PowerOfTwoPartition::Unsigned => (
+            ComposedId::<UnsignedPowerOfTwoId<S, C>>::ID,
+            KRABILOREAN_UNSIGNED_LOG_HISTOGRAM_V1,
+            &FieldShape::Series {
+                axis: "unsigned-logarithmic-bucket",
+            },
+        ),
+    };
+    Descriptor {
+        id,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 0,
+        complexity: Complexity::LinearInCapacity,
+        provenance,
+        unit: FieldUnit::Count,
+        shape,
+    }
+}
 
 /// Returns whether `1 <= N && N <=` [`HistogramWord::POWER_OF_TWO_CELLS`].
 pub const fn power_of_two_buckets_are_valid<const N: usize, S: HistogramWord>() -> bool {
@@ -145,6 +197,31 @@ impl<const N: usize, O, C: CounterWord, S: HistogramWord> PowerOfTwoHistogram<N,
     /// Borrows the current bucket counts.
     pub const fn snapshot(&self) -> PowerOfTwoHistogramSnapshot<'_, N, C, S> {
         PowerOfTwoHistogramSnapshot::from_parts(&self.counts, self.samples, self.quality)
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> PowerOfTwoHistogramDescriptor {
+        PowerOfTwoHistogramDescriptor {
+            profile: const { power_of_two_histogram_profile::<S, C>() },
+            buckets: N,
+            full_resolution_buckets: S::POWER_OF_TWO_CELLS,
+        }
+    }
+
+    /// Returns concrete storage and bounded work classifications.
+    pub const fn requirements(&self) -> DistributionRequirements
+    where
+        O: OverflowPolicy,
+    {
+        DistributionRequirements {
+            bucket_slots: N,
+            state_bytes: core::mem::size_of::<Self>(),
+            snapshot_bytes: core::mem::size_of::<PowerOfTwoHistogramSnapshot<'_, N, C, S>>(),
+            update: Complexity::Constant,
+            merge: Complexity::LinearInCapacity,
+            query: Complexity::LinearInCapacity,
+            exact: !O::SATURATING,
+        }
     }
 
     /// Clears all counts.

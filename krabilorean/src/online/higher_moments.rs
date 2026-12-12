@@ -17,8 +17,12 @@ use core::num::NonZeroU128;
 
 use super::{MergeSlot, Slot};
 use crate::arithmetic::{I256, U256, bounded_quotient, divide_u128, isqrt};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_ADAPTIVE_V1,
+    Representation, word_id,
+};
 use crate::policy::{Accumulator, Arithmetic, CounterWord, OverflowPolicy};
-use crate::sample::MomentWord;
+use crate::sample::{MomentWord, SampleWord};
 use crate::{Error, Quality};
 
 /// Maximum accepted sample count (`2^14`) of [`HigherMoments`]; exceeding it returns [`Error::CapacityExceeded`].
@@ -236,6 +240,31 @@ c0nst::c0nst! {
     }
 }
 
+word_id!(
+    HigherMomentsId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/population-skewness-excess-kurtosis",
+    [S::NAME, "-", C::NAME, "-q16"],
+    "v1"
+);
+
+/// Semantic descriptor for signed-Q16 skewness (`samples >= 3`) and excess kurtosis (`samples >= 4`).
+pub const fn higher_moments_descriptor<S: HigherMomentWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<HigherMomentsId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::SignedQ {
+            fractional_bits: 16,
+        },
+        minimum_samples: 3,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_ADAPTIVE_V1,
+        unit: FieldUnit::Dimensionless,
+        shape: &FieldShape::Record {
+            components: &["skewness", "excess_kurtosis"],
+        },
+    }
+}
+
 /// Non-empty cumulative raw sums through order four and signed-Q16 skewness and excess kurtosis.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HigherMomentsSnapshot<C: CounterWord, S: HigherMomentWord> {
@@ -332,6 +361,11 @@ impl<O, C: CounterWord, S: HigherMomentWord> HigherMoments<O, C, S> {
         self.sum_of_cubes = S::ZERO_CUBE_SUM;
         self.sum_of_fourth_powers = S::ZERO_FOURTH_POWER_SUM;
         self.quality = Quality::Complete;
+    }
+
+    /// Semantic descriptor for this estimator's skewness and excess-kurtosis output.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { higher_moments_descriptor::<S, C>() }
     }
 }
 

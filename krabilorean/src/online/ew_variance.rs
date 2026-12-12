@@ -5,9 +5,44 @@ use core::marker::PhantomData;
 use super::Slot;
 use crate::BitIndex;
 use crate::arithmetic::{RoundingPolicy, accepted_shift_i64, accepted_shift_i128};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_ADAPTIVE_V1,
+    Representation, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
+
+word_id!(
+    EwVarianceId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/ew-variance",
+    ["west-", S::NAME, "-", C::NAME, "-q"],
+    "v1"
+);
+
+/// Family descriptor of `S` samples counted in `C` (Q16 mean, Q32 variance) for `alpha_shift`.
+pub const fn ew_variance_descriptor<S: SampleWord, C: CounterWord>(alpha_shift: u32) -> Descriptor {
+    ew_variance_format_descriptor::<S, C>(alpha_shift, 16)
+}
+
+const fn ew_variance_format_descriptor<S: SampleWord, C: CounterWord>(
+    alpha_shift: u32,
+    fractional_bits: u32,
+) -> Descriptor {
+    Descriptor {
+        id: ComposedId::<EwVarianceId<S, C>>::ID,
+        history: History::ExponentiallyWeighted { alpha_shift },
+        representation: Representation::UnsignedQ {
+            fractional_bits: fractional_bits.saturating_mul(2),
+        }
+        .scaled(<S as SampleWord>::FRACTIONAL_BITS.saturating_mul(2)),
+        minimum_samples: 1,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_ADAPTIVE_V1,
+        unit: FieldUnit::SampleSquared,
+        shape: &FieldShape::Scalar,
+    }
+}
 
 type Policies<R, O, S> = PhantomData<fn() -> (R, O, S)>;
 
@@ -145,6 +180,11 @@ impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S
             quality: Quality::Approximate,
             policies: PhantomData,
         }
+    }
+
+    /// Returns the weighted-variance semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        ew_variance_format_descriptor::<S, C>(ALPHA_SHIFT, FRACTIONAL_BITS)
     }
 
     /// Clears all weighted state.

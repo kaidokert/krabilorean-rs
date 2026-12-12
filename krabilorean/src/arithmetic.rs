@@ -346,6 +346,7 @@ pub(crate) const fn isqrt(value: u128) -> u128 {
 }
 
 /// Wide (`i128` / `u128`) counterpart of [`ratio_to_q30`].
+#[inline]
 pub(crate) const fn ratio_to_q30_wide(numerator: i128, denominator: u128) -> Result<i32, Error> {
     if denominator == 0 || numerator.unsigned_abs() > denominator {
         return Err(Error::InvalidConfiguration);
@@ -385,6 +386,7 @@ pub(crate) const fn proven_ratio_to_q30_wide(numerator: i128, denominator: u128)
 }
 
 /// Truncating signed Q30 ratio `numerator / denominator` for ratios in `[-1, 1]` (`±1 -> ±2^30`).
+#[inline]
 pub(crate) const fn ratio_to_q30(numerator: i64, denominator: u64) -> Result<i32, Error> {
     if denominator == 0 || numerator.unsigned_abs() > denominator {
         return Err(Error::InvalidConfiguration);

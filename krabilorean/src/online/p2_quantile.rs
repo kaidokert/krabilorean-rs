@@ -5,6 +5,10 @@ use core::num::{NonZeroU64, NonZeroU128};
 
 use super::Slot;
 use crate::distribution::Quantile;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, JAIN_CHLAMTAC_P2_1985,
+    P2QuantileDescriptor, Representation, word_id,
+};
 use crate::policy::CounterWord;
 use crate::sample::SampleWord;
 use crate::{Error, Quality};
@@ -32,6 +36,30 @@ impl_p2_word!(
     [Frac: const_fixed::types::extra::LeEqU16] const_fixed::FixedU16<Frac>,
     [Frac: const_fixed::types::extra::LeEqU32] const_fixed::FixedU32<Frac>,
 );
+
+word_id!(
+    P2Id<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/p2-quantile",
+    [S::NAME, "-", C::NAME, "-q16"],
+    "v2"
+);
+
+/// Semantic descriptor for a five-marker P² quantile estimator of `S` counted in `C`.
+pub const fn p2_quantile_descriptor<S: P2Word, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<P2Id<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::SignedQ {
+            fractional_bits: 16,
+        }
+        .scaled(<S as SampleWord>::FRACTIONAL_BITS),
+        minimum_samples: 1,
+        complexity: Complexity::Constant,
+        provenance: JAIN_CHLAMTAC_P2_1985,
+        unit: FieldUnit::Sample,
+        shape: &FieldShape::Scalar,
+    }
+}
 
 /// Five-marker state of [`P2Quantile`] once `samples >= 5`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -132,6 +160,14 @@ impl<C: CounterWord, S: P2Word> P2Quantile<C, S> {
         self.samples = C::ZERO;
         self.markers_q16 = [0; 5];
         self.positions = <C as crate::sealed::CounterWord>::ONE_TO_FIVE;
+    }
+
+    /// Semantic descriptor including this estimator's configured target quantile.
+    pub const fn descriptor(&self) -> P2QuantileDescriptor {
+        P2QuantileDescriptor {
+            profile: const { p2_quantile_descriptor::<S, C>() },
+            quantile: self.quantile,
+        }
     }
 }
 

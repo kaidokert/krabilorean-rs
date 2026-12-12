@@ -4,6 +4,7 @@ use core::num::{NonZeroU32, NonZeroU64};
 
 use crate::arithmetic::{divide_u128, widen_divisor};
 use crate::histogram::HistogramBounds;
+pub use crate::metadata::DistributionRequirements;
 use crate::policy::CounterWord;
 use crate::sample::SampleValue;
 use crate::{Error, Quality};

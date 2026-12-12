@@ -6,9 +6,57 @@ use core::num::NonZeroUsize;
 use crate::Error;
 use crate::distribution::Occupancy;
 use crate::histogram::{HistogramBounds, HistogramClass, LinearBounds, bins_are_valid};
+use crate::metadata::{
+    BandedDescriptor, Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History,
+    KRABILOREAN_STRATIFIED_V1, Representation, StratifiedDescriptor, word_id,
+};
 use crate::online::{EmptyOnlineProfile, MergeableOnline};
 use crate::policy::{Checked, CounterWord};
 use crate::sample::HistogramWord;
+
+word_id!(
+    StratifiedId<C: CounterWord>,
+    "org.krabilorean/online/stratified",
+    ["direct-index-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of per-group sample counts for [`Stratified`] counted in `C`.
+pub const fn stratified_descriptor<C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<StratifiedId<C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 0,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_STRATIFIED_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series { axis: "group" },
+    }
+}
+
+word_id!(
+    BandedId<X: HistogramWord, C: CounterWord>,
+    "org.krabilorean/online/stratified",
+    ["linear-band-", X::NAME, "-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of below-range, per-band, and above-range sample counts for [`Banded`] over key `X` counted in `C`.
+pub const fn banded_descriptor<X: HistogramWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<BandedId<X, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 0,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_STRATIFIED_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series {
+            axis: "linear-band",
+        },
+    }
+}
 
 /// Returns whether a [`Stratified`] container may hold `GROUPS` groups (`GROUPS >= 1`).
 pub const fn stratified_groups_are_valid<const GROUPS: usize>() -> bool {
@@ -106,6 +154,14 @@ impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord> Stratified<P, GROU
         Self {
             groups: [profile; GROUPS],
             samples: [C::ZERO; GROUPS],
+        }
+    }
+
+    /// Returns the static semantics and group count.
+    pub const fn descriptor(&self) -> StratifiedDescriptor {
+        StratifiedDescriptor {
+            samples: const { stratified_descriptor::<C>() },
+            groups: GROUPS,
         }
     }
 
@@ -406,6 +462,21 @@ c0nst::c0nst! {
             self.bounds.bounds()
         }
 
+        /// Returns the static semantics, band count, and key bounds.
+        pub c0nst fn descriptor(&self) -> BandedDescriptor<X>
+        where
+            X: [c0nst] HistogramWord,
+            B: [c0nst] LinearBounds<X>,
+        {
+            let bounds = self.bounds.bounds();
+            BandedDescriptor {
+                samples: const { banded_descriptor::<X, C>() },
+                groups: GROUPS,
+                lower: bounds.lower(),
+                upper: bounds.upper(),
+            }
+        }
+
         /// Returns the [`Band`] `key` maps to (`floor(offset * GROUPS / span)` when in range, where
         /// `offset = key - lower` and `span = upper - lower + 1` are in raw representable-key steps).
         pub c0nst fn classify(&self, key: X) -> Band<GROUPS>
@@ -533,6 +604,72 @@ c0nst::c0nst! {
         fn merge(&mut self, newer: &Self) -> Result<(), Error> {
             Banded::merge(self, newer)
         }
+    }
+}
+
+#[cfg(all(test, feature = "nightly"))]
+mod nightly_tests {
+    use super::{Band, Banded, GroupId, Stratified};
+    use crate::histogram::ConstBounds;
+    use crate::policy::Checked;
+    use crate::profiles::{CoreMergeProfile, core_merge_profile};
+
+    #[test]
+    fn c0nst_stratified_evaluates_in_const() {
+        const SUMMARY: (u32, u32, usize, i64) = {
+            let (Some(zero), Some(two)) = (GroupId::<3>::new(0), GroupId::<3>::new(2)) else {
+                panic!("in range");
+            };
+            let Ok(mut older) =
+                Stratified::<CoreMergeProfile<Checked, i16>, 3, u32>::new(core_merge_profile())
+            else {
+                panic!("valid group count");
+            };
+            let mut newer = older;
+            assert!(older.update(zero, -4).is_ok());
+            assert!(newer.update(zero, 10).is_ok());
+            assert!(newer.update(two, 6).is_ok());
+            assert!(older.merge(&newer).is_ok());
+            let sum = match older.group(zero).snapshot().moments {
+                Some(moments) => moments.sum,
+                None => 0,
+            };
+            (
+                older.group_samples(zero),
+                older.group_samples(two),
+                older.occupancy().occupied,
+                sum,
+            )
+        };
+        assert_eq!(SUMMARY, (2, 1, 2, 6));
+    }
+
+    #[test]
+    fn c0nst_banded_evaluates_in_const() {
+        type Bands = Banded<CoreMergeProfile<Checked, i16>, 4, u32, i16, ConstBounds<0, 99>>;
+        const SUMMARY: (u32, u32, u32, usize, i16, i16) = {
+            let Ok(mut older) = Bands::new(ConstBounds, core_merge_profile()) else {
+                panic!("valid bands");
+            };
+            let mut newer = older;
+            assert!(matches!(older.update(-1, 5), Ok(Band::Below)));
+            assert!(matches!(newer.update(99, 5), Ok(Band::Group(_))));
+            assert!(matches!(newer.update(100, 5), Ok(Band::Above)));
+            assert!(older.merge(&newer).is_ok());
+            let desc = older.descriptor();
+            let Some(last) = GroupId::new(3) else {
+                panic!("in range");
+            };
+            (
+                older.below(),
+                older.above(),
+                older.group_samples(last),
+                older.occupancy().occupied,
+                desc.lower,
+                desc.upper,
+            )
+        };
+        assert_eq!(SUMMARY, (1, 1, 1, 1, 0, 99));
     }
 }
 

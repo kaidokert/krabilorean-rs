@@ -761,6 +761,18 @@ impl SignedDoubleWord32 {
         }
         Ok(Self { low, high })
     }
+
+    /// Exact `self + right`; callers must hold the sum within the signed 64-bit range.
+    const fn add_i32_proven(self, right: i32) -> Self {
+        let (low, carry) = self.low.overflowing_add(right as u32);
+        let sign_extension = if right < 0 { u32::MAX } else { 0 };
+        Self {
+            low,
+            high: (self.high as u32)
+                .wrapping_add(sign_extension)
+                .wrapping_add(carry as u32) as i32,
+        }
+    }
 }
 
 /// Carrier selecting the 32-bit limb [`WideningMul`] implementation.
@@ -2169,18 +2181,28 @@ c0nst::c0nst! {
             }
             let lag_offset = lag.get() as usize;
             let pair_count = pairs.get() as usize;
-            // Accumulate positive and negative magnitudes separately so canceling prefixes cannot
-            // spuriously overflow `i64`; by AM-GM, `positive + negative <= energy <= u64::MAX`.
+            // Wide words accumulate positive and negative magnitudes separately so canceling
+            // prefixes cannot spuriously overflow `i64`; by AM-GM,
+            // `positive + negative <= energy <= u64::MAX`.
             let mut positive = DoubleWord32::ZERO;
             let mut negative = DoubleWord32::ZERO;
+            // Narrow words: `pairs < 2^32` products of magnitude `<= 2^30` keep every prefix
+            // within `2^62`, so one signed sum is exact.
+            let mut narrow = SignedDoubleWord32::ZERO;
+            let sample_limit = recheck_limit::<S>(self.artifact.samples);
             let mut index = 0_usize;
             while index < pair_count {
                 let left = crate::const_try!(sample_i32(self.samples, index));
                 let right = crate::const_try!(sample_i32(self.samples, index + lag_offset));
-                let left =
-                    crate::const_try!(centered_value(self.artifact.samples.get(), left, self.artifact.sum));
-                let right = crate::const_try!(centered_value(
+                let left = crate::const_try!(rechecked_centered_value(
                     self.artifact.samples.get(),
+                    sample_limit,
+                    left,
+                    self.artifact.sum,
+                ));
+                let right = crate::const_try!(rechecked_centered_value(
+                    self.artifact.samples.get(),
+                    sample_limit,
                     right,
                     self.artifact.sum,
                 ));
@@ -2192,28 +2214,29 @@ c0nst::c0nst! {
                 };
                 let left = S::operand_to_i32(left);
                 let right = S::operand_to_i32(right);
-                let target = if (left < 0) != (right < 0) {
-                    &mut negative
-                } else {
-                    &mut positive
-                };
                 if 2 * S::BITS <= i32::BITS {
-                    // `pairs < count <= i32::MAX` and `|left| * |right| <= 2^30`, so sum `< 2^61`.
-                    *target = target.add_word_proven(left.unsigned_abs() * right.unsigned_abs());
+                    narrow = narrow.add_i32_proven(left.wrapping_mul(right));
                 } else {
                     let magnitude =
                         LimbExact32::multiply_u32(left.unsigned_abs(), right.unsigned_abs());
-                    *target = crate::const_try!(target.checked_add(magnitude));
+                    if (left < 0) != (right < 0) {
+                        negative = crate::const_try!(negative.checked_add(magnitude));
+                    } else {
+                        positive = crate::const_try!(positive.checked_add(magnitude));
+                    }
                 }
                 index += 1;
             }
-            let (is_negative, magnitude) = if positive.is_less_than(negative) {
-                (true, negative.sub_proven(positive))
+            let centered_product = if 2 * S::BITS <= i32::BITS {
+                narrow
             } else {
-                (false, positive.sub_proven(negative))
+                let (is_negative, magnitude) = if positive.is_less_than(negative) {
+                    (true, negative.sub_proven(positive))
+                } else {
+                    (false, positive.sub_proven(negative))
+                };
+                crate::const_try!(SignedDoubleWord32::from_magnitude(is_negative, magnitude))
             };
-            let centered_product =
-                crate::const_try!(SignedDoubleWord32::from_magnitude(is_negative, magnitude));
             let correlation_q30 = Some(crate::const_try!(ratio_to_q30_limbs(
                 centered_product,
                 self.artifact.energy,
@@ -2649,17 +2672,20 @@ c0nst::c0nst! {
             let pair_count = pairs.get() as usize;
             let mut product =
                 ProductAccumulator32::<SIGNIFICAND_BITS, R, u32>::empty(self.artifact.plan);
+            let sample_limit = recheck_limit::<S>(self.artifact.samples);
             let mut index = 0_usize;
             while index < pair_count {
                 let left = crate::const_try!(sample_i32(self.samples, index));
                 let right = crate::const_try!(sample_i32(self.samples, index + lag_offset));
-                let left = crate::const_try!(centered_value(
+                let left = crate::const_try!(rechecked_centered_value(
                     self.artifact.samples.get(),
+                    sample_limit,
                     left,
                     self.artifact.sum,
                 ));
-                let right = crate::const_try!(centered_value(
+                let right = crate::const_try!(rechecked_centered_value(
                     self.artifact.samples.get(),
+                    sample_limit,
                     right,
                     self.artifact.sum,
                 ));
@@ -2774,15 +2800,38 @@ const fn lag_pairs(samples: NonZeroU32, lag: NonZeroU32) -> Result<NonZeroU32, E
     Ok(NonZeroU32::MIN.saturating_add(samples.get() - lag.get() - 1))
 }
 
-/// Exact `samples * sample - sum` for `samples <= i32::MAX` (proved by `personality_envelope_32`).
+/// Exact `samples * sample - sum` for an admitted sample (`samples * |sample| <= i32::MAX`).
 const fn centered_value(samples: u32, sample: i32, sum: i32) -> Result<i32, Error> {
-    match (samples as i32).checked_mul(sample) {
-        Some(scaled) => match scaled.checked_sub(sum) {
-            Some(centered) => Ok(centered),
-            None => Err(Error::Overflow),
-        },
+    match (samples as i32).wrapping_mul(sample).checked_sub(sum) {
+        Some(centered) => Ok(centered),
         None => Err(Error::Overflow),
     }
+}
+
+/// Largest sample magnitude whose product with `samples` fits `i32`, or `None` when every `S`
+/// word fits. Rechecking against this limit avoids an overflow-checked 32-bit multiply per sample.
+const fn recheck_limit<S: PersonalityWord>(samples: NonZeroU32) -> Option<u32> {
+    let limit = i32::MAX as u32 / samples.get();
+    if limit >= personality_magnitude_32::<S>() {
+        None
+    } else {
+        Some(limit)
+    }
+}
+
+/// [`centered_value`] for a sample re-read from a window view, guarded by [`recheck_limit`].
+const fn rechecked_centered_value(
+    samples: u32,
+    sample_limit: Option<u32>,
+    sample: i32,
+    sum: i32,
+) -> Result<i32, Error> {
+    if let Some(limit) = sample_limit
+        && sample.unsigned_abs() > limit
+    {
+        return Err(Error::Overflow);
+    }
+    centered_value(samples, sample, sum)
 }
 
 c0nst::c0nst! {
@@ -3146,6 +3195,45 @@ mod tests {
         assert_eq!(signed_limbs_i64(NIGHTLY_LIMB_SUMS.1), -30);
         assert_eq!(NIGHTLY_CORRELATIONS.0, NIGHTLY_CORRELATIONS.1);
         assert_eq!(NIGHTLY_CORRELATIONS.0, NIGHTLY_CORRELATIONS.2);
+    }
+
+    #[test]
+    fn correlations_recheck_samples_only_when_a_word_can_overflow() {
+        let nz = |n: u32| NonZeroU32::new(n).unwrap();
+        // `65_535 * 32_768 <= i32::MAX`, so no `i16` sample needs a check.
+        assert_eq!(recheck_limit::<i16>(nz(65_535)), None);
+        assert_eq!(recheck_limit::<i16>(nz(65_536)), Some(32_767));
+        assert_eq!(recheck_limit::<i8>(nz(16_777_215)), None);
+        assert_eq!(recheck_limit::<i32>(nz(2)), Some(i32::MAX as u32 / 2));
+        assert_eq!(
+            rechecked_centered_value(2, Some(4), 5, 0),
+            Err(Error::Overflow)
+        );
+        assert_eq!(rechecked_centered_value(2, Some(4), -4, 1), Ok(-9));
+        assert_eq!(rechecked_centered_value(2, None, 5, 0), Ok(10));
+
+        // Direct limb carry/borrow checks across `0`, `±2^32`, and `i32::MIN`.
+        let mut acc = SignedDoubleWord32::ZERO;
+        acc = acc.add_i32_proven(i32::MAX);
+        acc = acc.add_i32_proven(i32::MAX);
+        acc = acc.add_i32_proven(2);
+        assert_eq!(signed_limbs_i64(acc), 1_i64 << 32);
+        acc = acc.add_i32_proven(i32::MIN);
+        acc = acc.add_i32_proven(i32::MIN);
+        assert_eq!(signed_limbs_i64(acc), 0);
+        acc = acc.add_i32_proven(-1);
+        assert_eq!(signed_limbs_i64(acc), -1);
+        acc = acc.add_i32_proven(1);
+        assert_eq!(signed_limbs_i64(acc), 0);
+
+        // Exercise narrow single-accumulator correlation crossing `±2^32`.
+        let samples: [i16; 12] = [
+            2_000, 2_000, 2_000, 2_000, 2_000, 2_000, -2_000, -2_000, -2_000, -2_000, -2_000,
+            -2_000,
+        ];
+        let window = LimbExact32::centered_window(&samples, 2_000).unwrap();
+        let corr = window.correlation(NonZeroU32::new(1).unwrap()).unwrap();
+        assert_eq!(signed_limbs_i64(corr.centered_product), 5_184_000_000);
     }
 
     #[test]

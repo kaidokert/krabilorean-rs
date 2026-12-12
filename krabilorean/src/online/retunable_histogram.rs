@@ -9,9 +9,36 @@ use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
     admit_linear_bounds, bins_are_valid, linear_bin_bounds, linear_bucket, lowest_mode,
 };
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_ADAPTIVE_V1,
+    Representation, RetunableHistogramDescriptor, RetunePolicyDescriptor, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::HistogramWord;
 use crate::{Error, Quality};
+
+word_id!(
+    RetunableHistogramId<S: HistogramWord, C: CounterWord>,
+    "org.krabilorean/online/retunable-linear-histogram",
+    ["epoch-", S::NAME, "-", C::NAME],
+    "v1"
+);
+
+/// Descriptor of a retunable linear histogram of `S` samples counted in `C`.
+pub const fn retunable_histogram_descriptor<S: HistogramWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<RetunableHistogramId<S, C>>::ID,
+        history: History::ConfigurationEpoch,
+        representation: Representation::Count,
+        minimum_samples: 0,
+        complexity: Complexity::LinearInCapacity,
+        provenance: KRABILOREAN_ADAPTIVE_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Series {
+            axis: "linear-bin-with-tails",
+        },
+    }
+}
 
 c0nst::c0nst! {
     /// Sealed policy selecting the next epoch's inclusive bounds from the current and observed ranges.
@@ -20,6 +47,9 @@ c0nst::c0nst! {
     {
         /// Whether the policy's const parameters are valid; [`RetunableHistogram::new`] rejects `false`.
         const VALID: bool;
+
+        /// Static identity and parameters of this retuning policy.
+        const DESCRIPTOR: RetunePolicyDescriptor;
     }
 
     /// Expands bounds to the union of the current and observed ranges, never shrinking.
@@ -48,6 +78,7 @@ c0nst::c0nst! {
 
     c0nst impl RetunePolicy for ExpandOnly {
         const VALID: bool = true;
+        const DESCRIPTOR: RetunePolicyDescriptor = RetunePolicyDescriptor::ExpandOnly;
     }
 
     /// Re-centers each epoch around the observed range widened by `ceil(span * PERCENT / 100)` raw steps per side, clamped to `S`.
@@ -66,6 +97,8 @@ c0nst::c0nst! {
 
     c0nst impl<const PERCENT: u16> RetunePolicy for Margin<PERCENT> {
         const VALID: bool = true;
+        const DESCRIPTOR: RetunePolicyDescriptor =
+            RetunePolicyDescriptor::Margin { percent: PERCENT };
     }
 
     /// Re-centers with [`Margin<MARGIN_PERCENT>`](Margin) when observations exit `[lower + inset, upper - inset]` (`inset = (upper - lower) * TRIGGER_PERCENT / 100`, `TRIGGER_PERCENT <= 49`).
@@ -94,6 +127,10 @@ c0nst::c0nst! {
 
     c0nst impl<const T: u16, const M: u16> RetunePolicy for HysteresisMargin<T, M> {
         const VALID: bool = T <= 49;
+        const DESCRIPTOR: RetunePolicyDescriptor = RetunePolicyDescriptor::HysteresisMargin {
+            trigger_percent: T,
+            margin_percent: M,
+        };
     }
 
     c0nst fn margin_bounds<const PERCENT: u16, S: [c0nst] HistogramWord>(
@@ -423,6 +460,14 @@ impl<const BINS: usize, O, P, C: CounterWord, S: HistogramWord>
     pub const fn bounds(&self) -> HistogramBounds<S> {
         self.bounds
     }
+
+    /// Returns the active epoch bounds, bin count, epoch number, and retuning policy descriptor.
+    pub const fn descriptor(&self) -> RetunableHistogramDescriptor<S>
+    where
+        P: RetunePolicy,
+    {
+        retunable_descriptor::<BINS, P, C, S>(self.bounds, self.epoch)
+    }
 }
 
 impl<const BINS: usize, O, P, C: CounterWord, S: HistogramWord>
@@ -431,6 +476,33 @@ impl<const BINS: usize, O, P, C: CounterWord, S: HistogramWord>
     /// Returns the current inclusive bounds.
     pub const fn bounds(&self) -> HistogramBounds<S> {
         self.bounds.bounds()
+    }
+
+    /// Returns the active epoch bounds, bin count, epoch number, and retuning policy descriptor.
+    pub const fn descriptor(&self) -> RetunableHistogramDescriptor<S>
+    where
+        P: RetunePolicy,
+    {
+        retunable_descriptor::<BINS, P, C, S>(self.bounds.bounds(), self.epoch)
+    }
+}
+
+const fn retunable_descriptor<
+    const BINS: usize,
+    P: RetunePolicy,
+    C: CounterWord,
+    S: HistogramWord,
+>(
+    bounds: HistogramBounds<S>,
+    epoch: u32,
+) -> RetunableHistogramDescriptor<S> {
+    RetunableHistogramDescriptor {
+        profile: const { retunable_histogram_descriptor::<S, C>() },
+        lower: bounds.lower(),
+        upper: bounds.upper(),
+        bins: BINS,
+        epoch,
+        retune_policy: P::DESCRIPTOR,
     }
 }
 

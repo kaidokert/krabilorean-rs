@@ -4,9 +4,36 @@ use core::marker::PhantomData;
 
 use super::ThresholdSource;
 use super::{MergeSlot, Slot};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_INTERVAL_V1,
+    Representation, word_id,
+};
 use crate::policy::{Arithmetic, CounterWord, OverflowPolicy};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
+
+word_id!(
+    ThresholdRunsId<S: SampleValue, C: CounterWord>,
+    "org.krabilorean/online/threshold-runs",
+    ["strict-high-", S::NAME, "-", C::NAME],
+    "v2"
+);
+
+/// Descriptor of cumulative strict threshold runs of `S` samples.
+pub const fn threshold_runs_descriptor<S: SampleValue, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<ThresholdRunsId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::Count,
+        minimum_samples: 1,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_INTERVAL_V1,
+        unit: FieldUnit::Count,
+        shape: &FieldShape::Record {
+            components: &["current", "longest"],
+        },
+    }
+}
 
 /// Cumulative strict threshold-run result.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -59,6 +86,11 @@ impl<O, C: CounterWord, S: SampleValue, T: ThresholdSource<S>> ThresholdRuns<O, 
             quality: Quality::Complete,
             policy: PhantomData,
         }
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { threshold_runs_descriptor::<S, C>() }
     }
 
     /// Clears run state while retaining the configured threshold.

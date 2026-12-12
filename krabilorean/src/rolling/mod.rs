@@ -17,14 +17,41 @@ use evaluate::{HorizonState, empty_state, evaluate, evaluate_into, work, work_bo
 
 use crate::histogram::{HistogramBounds, LinearBounds};
 use crate::index::IndexBelow;
+use crate::metadata::{ComposedId, Descriptor, ROLLING_WINDOW, RollingProfileDescriptor, word_id};
 use crate::policy::{CounterWord, OverflowPolicy};
-use crate::sample::WindowWord;
+use crate::sample::{SampleWord, WindowWord};
 use crate::sealed::{SumOps, WindowLane};
 use crate::view::{SampleRun, SampleView};
 use crate::{Error, Quality};
 
 /// Maximum ring length covered by the complete-domain rolling-arithmetic proof at every [`WindowWord`].
 pub const MAX_PROVEN_ROLLING_SAMPLES: usize = 256;
+
+word_id!(
+    RollingWindowId<S: WindowWord>,
+    "org.krabilorean/rolling",
+    ["shared-ring-", S::NAME, "-exact"],
+    "v1"
+);
+
+#[inline]
+const fn is_i16(name: &str) -> bool {
+    let name = name.as_bytes();
+    name.len() == 3 && name[0] == b'i' && name[1] == b'1' && name[2] == b'6'
+}
+
+/// Family descriptor of a rolling engine over `S` samples.
+pub const fn rolling_window_descriptor<S: WindowWord>() -> Descriptor {
+    let mut descriptor = ROLLING_WINDOW;
+    // Reuse the constant's static ID slice for `i16` to avoid emitting a duplicate buffer.
+    if !is_i16(S::NAME) {
+        descriptor.id = ComposedId::<RollingWindowId<S>>::ID;
+    }
+    descriptor.representation = descriptor
+        .representation
+        .scaled(<S as SampleWord>::FRACTIONAL_BITS);
+    descriptor
+}
 
 /// Returns whether static ring capacity (`1..=256`) and horizon count (`>= 1`) are valid.
 pub const fn rolling_capacities_are_valid<const CAPACITY: usize, const HORIZONS: usize>() -> bool {
@@ -720,6 +747,19 @@ c0nst::c0nst! {
         S: WindowWord,
     > DeferredRolling<'_, CAPACITY, HORIZONS, D, LAGS, O, C, S>
     {
+        /// Returns the complete machine-readable rolling semantic description.
+        pub c0nst fn descriptor(&self) -> RollingProfileDescriptor<'_, S>
+        where
+            D: [c0nst] Distribution<S>,
+        {
+            descriptor::<D, CAPACITY, LAGS, S>(
+                C::BITS,
+                RollingPersonality::Deferred,
+                &self.core.horizons,
+                &self.profile,
+            )
+        }
+
         /// Appends one sample transactionally in constant time; returns [`Error::Overflow`] on
         /// checked `samples_seen` or `revision` exhaustion.
         #[allow(clippy::question_mark)]
@@ -964,6 +1004,19 @@ c0nst::c0nst! {
         S: WindowWord,
     > EagerRolling<'_, CAPACITY, HORIZONS, D, LAGS, O, C, S>
     {
+        /// Returns the complete machine-readable rolling semantic description.
+        pub c0nst fn descriptor(&self) -> RollingProfileDescriptor<'_, S>
+        where
+            D: [c0nst] Distribution<S>,
+        {
+            descriptor::<D, CAPACITY, LAGS, S>(
+                C::BITS,
+                RollingPersonality::Eager,
+                &self.core.horizons,
+                &self.profile,
+            )
+        }
+
         /// Evaluates every prospective horizon, then commits the ring and caches transactionally;
         /// returns [`Error::Overflow`] (counter/revision exhaustion) or [`Error::CapacityExceeded`]
         /// (categorical overflow) with all state preserved.
@@ -1197,6 +1250,35 @@ const fn horizon_requirements<
         state_bytes: size_of::<HorizonState<D::State, LAGS, S>>(),
         result_bytes: size_of::<HorizonResult<'_, D, LAGS, S>>(),
     })
+}
+
+c0nst::c0nst! {
+    c0nst fn descriptor<
+        'a,
+        D: [c0nst] Distribution<S>,
+        const CAPACITY: usize,
+        const LAGS: usize,
+        S: WindowWord,
+    >(
+        samples_seen_counter_bits: u32,
+        personality: RollingPersonality,
+        horizons: &'a [usize],
+        profile: &'a RollingProfile<D, LAGS, S>,
+    ) -> RollingProfileDescriptor<'a, S> {
+        RollingProfileDescriptor {
+            profile: const { rolling_window_descriptor::<S>() },
+            personality,
+            capacity: CAPACITY,
+            horizons,
+            threshold: profile.threshold,
+            selected_lags: &profile.selected_lags,
+            distribution: D::KIND,
+            distribution_slots: D::BUCKET_SLOTS,
+            distribution_bounds: profile.distribution.linear_bounds(),
+            distribution_counter_bits: D::COUNTER_BITS,
+            samples_seen_counter_bits,
+        }
+    }
 }
 
 const fn requirements<
@@ -2172,6 +2254,28 @@ mod tests {
                     Ok(e) => e,
                     Err(_) => panic!("valid"),
                 };
+            let Some(d_bounds) = deferred.descriptor().distribution_bounds else {
+                panic!("linear bounds");
+            };
+            let Some(e_bounds) = eager.descriptor().distribution_bounds else {
+                panic!("linear bounds");
+            };
+            assert!(d_bounds.lower() == -10 && d_bounds.upper() == 10);
+            assert!(e_bounds.lower() == -10 && e_bounds.upper() == 10);
+            let scalar = match scalar_rolling_profile::<1, i16>(0, [1]) {
+                Ok(p) => p,
+                Err(_) => panic!("valid"),
+            };
+            let mut ring_s = [0_i16; 4];
+            let deferred_s = match DeferredRolling::<4, 1, _, 1, Checked, u32, i16>::new(
+                &mut ring_s,
+                [4],
+                scalar,
+            ) {
+                Ok(e) => e,
+                Err(_) => panic!("valid"),
+            };
+            assert!(deferred_s.descriptor().distribution_bounds.is_none());
             let mut ws = DeferredWorkspace::new(&profile);
             assert!(deferred.update(-5).is_ok());
             assert!(deferred.update(10).is_ok());

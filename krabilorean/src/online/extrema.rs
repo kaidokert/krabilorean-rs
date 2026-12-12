@@ -3,9 +3,67 @@
 use core::marker::PhantomData;
 
 use super::{MergeSlot, Slot};
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_V1, word_id,
+};
 use crate::policy::{CounterWord, OverflowPolicy};
 use crate::sample::SampleValue;
 use crate::{Error, Quality};
+
+word_id!(
+    MinimumId<S: SampleValue, C: CounterWord>,
+    "org.krabilorean/online/minimum",
+    [S::NAME, "-", C::NAME],
+    "v1"
+);
+word_id!(
+    MaximumId<S: SampleValue, C: CounterWord>,
+    "org.krabilorean/online/maximum",
+    [S::NAME, "-", C::NAME],
+    "v1"
+);
+word_id!(
+    ExtremaId<S: SampleValue, C: CounterWord>,
+    "org.krabilorean/online/extrema",
+    [S::NAME, "-", C::NAME],
+    "v1"
+);
+
+const fn cumulative_sample_units<S: SampleValue>(
+    id: &'static str,
+    shape: &'static FieldShape,
+) -> Descriptor {
+    Descriptor {
+        id,
+        history: History::Cumulative,
+        representation: <S as crate::sealed::SampleValue>::REPRESENTATION,
+        minimum_samples: 1,
+        complexity: Complexity::Constant,
+        provenance: KRABILOREAN_V1,
+        unit: FieldUnit::Sample,
+        shape,
+    }
+}
+
+/// Descriptor of cumulative minimum of `S` samples counted in `C`.
+pub const fn minimum_descriptor<S: SampleValue, C: CounterWord>() -> Descriptor {
+    cumulative_sample_units::<S>(ComposedId::<MinimumId<S, C>>::ID, &FieldShape::Scalar)
+}
+
+/// Descriptor of cumulative maximum of `S` samples counted in `C`.
+pub const fn maximum_descriptor<S: SampleValue, C: CounterWord>() -> Descriptor {
+    cumulative_sample_units::<S>(ComposedId::<MaximumId<S, C>>::ID, &FieldShape::Scalar)
+}
+
+/// Descriptor of fused cumulative extrema of `S` samples counted in `C`.
+pub const fn extrema_descriptor<S: SampleValue, C: CounterWord>() -> Descriptor {
+    cumulative_sample_units::<S>(
+        ComposedId::<ExtremaId<S, C>>::ID,
+        &FieldShape::Record {
+            components: &["minimum", "maximum"],
+        },
+    )
+}
 
 /// Non-empty cumulative minimum from [`Minimum`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +101,11 @@ impl<O, C: CounterWord, S: SampleValue> Minimum<O, C, S> {
             quality: Quality::Complete,
             policy: PhantomData,
         }
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { minimum_descriptor::<S, C>() }
     }
 
     /// Clears all cumulative state.
@@ -219,6 +282,11 @@ impl<O, C: CounterWord, S: SampleValue> Maximum<O, C, S> {
             quality: Quality::Complete,
             policy: PhantomData,
         }
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { maximum_descriptor::<S, C>() }
     }
 
     /// Clears all cumulative state.
@@ -400,6 +468,11 @@ impl<O, C: CounterWord, S: SampleValue> Extrema<O, C, S> {
             quality: Quality::Complete,
             policy: PhantomData,
         }
+    }
+
+    /// Returns the static semantic descriptor.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { extrema_descriptor::<S, C>() }
     }
 
     /// Clears all cumulative state.

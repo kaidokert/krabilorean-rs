@@ -195,6 +195,10 @@ c0nst::c0nst! {
             mode: None,
         };
 
+        fn linear_bounds(&self) -> Option<HistogramBounds<S>> {
+            Some(self.bounds.bounds())
+        }
+
         fn evaluate(
             &self,
             samples: &SampleRun<'_, S>,
