@@ -939,7 +939,7 @@ pub const DIAGNOSTIC_TRANSITION_STRUCTURE: Descriptor = Descriptor {
     id: "org.krabilorean/window/diagnostic/transition-structure/complete-domain/v1",
     history: History::RectangularWindow,
     representation: Representation::Count,
-    minimum_samples: 2,
+    minimum_samples: 1,
     complexity: Complexity::CapacitySquared,
     provenance: KRABILOREAN_DIAGNOSTIC_V1,
     unit: FieldUnit::Mixed,
@@ -1906,5 +1906,6 @@ mod tests {
         let mut expected_fields = DIAGNOSTIC_FIELDS;
         expected_fields[5].minimum_samples = 3;
         assert_eq!(diag_desc.fields, expected_fields);
+        assert_eq!(diag_desc.fields[6].minimum_samples, 1);
     }
 }

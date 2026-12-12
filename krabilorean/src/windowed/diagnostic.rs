@@ -522,7 +522,7 @@ pub struct DiagnosticRequirements {
     pub matrix_cells_per_scan: usize,
     /// Full square-matrix scans across transition and mutual-information reductions.
     pub matrix_scans: usize,
-    /// Total count-matrix cell reads.
+    /// Count-matrix cell reads across reduction scans (`matrix_cells_per_scan * matrix_scans`).
     pub matrix_cell_reads: usize,
     /// Count-matrix cells zeroed before evaluation.
     pub matrix_zero_writes: usize,
