@@ -158,7 +158,10 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
     }
 
     /// Returns concrete storage and bounded work classifications.
-    pub const fn requirements(&self) -> DistributionRequirements {
+    pub const fn requirements(&self) -> DistributionRequirements
+    where
+        O: OverflowPolicy,
+    {
         DistributionRequirements {
             bucket_slots: BINS + 2,
             state_bytes: core::mem::size_of::<Self>(),
@@ -166,7 +169,7 @@ impl<const BINS: usize, O, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
             update: Complexity::Constant,
             merge: Complexity::LinearInCapacity,
             query: Complexity::LinearInCapacity,
-            exact: true,
+            exact: !O::SATURATING,
         }
     }
 

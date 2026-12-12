@@ -209,7 +209,10 @@ impl<const N: usize, O, C: CounterWord, S: HistogramWord> PowerOfTwoHistogram<N,
     }
 
     /// Returns concrete storage and bounded work classifications.
-    pub const fn requirements(&self) -> DistributionRequirements {
+    pub const fn requirements(&self) -> DistributionRequirements
+    where
+        O: OverflowPolicy,
+    {
         DistributionRequirements {
             bucket_slots: N,
             state_bytes: core::mem::size_of::<Self>(),
@@ -217,7 +220,7 @@ impl<const N: usize, O, C: CounterWord, S: HistogramWord> PowerOfTwoHistogram<N,
             update: Complexity::Constant,
             merge: Complexity::LinearInCapacity,
             query: Complexity::LinearInCapacity,
-            exact: true,
+            exact: !O::SATURATING,
         }
     }
 

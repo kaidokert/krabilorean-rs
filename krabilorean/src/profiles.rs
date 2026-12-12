@@ -45,7 +45,7 @@ pub type ServoAdaptiveProfile<
     CentroidHistogram<CENTROIDS, O, u32, S>,
 >;
 
-/// Builds a [`ServoAdaptiveProfile`] over the signed sample word `S`.
+/// Builds a [`ServoAdaptiveProfile`] over the signed sample word `S` (rejects `transient.minimum_samples() >` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`]).
 pub const fn servo_adaptive_profile<
     const ALPHA_SHIFT: u32,
     const SHORT: usize,
@@ -63,6 +63,9 @@ pub const fn servo_adaptive_profile<
     transient: TransientConfig<T>,
 ) -> Result<ServoAdaptiveProfile<ALPHA_SHIFT, SHORT, LONG, LAGS, BINS, CENTROIDS, T, O, P, S>, Error>
 {
+    if transient.minimum_samples().get() > MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
+        return Err(Error::InvalidConfiguration);
+    }
     Ok(AdaptiveProcessor::new(
         EwVariance::new(),
         HigherMoments::new(),
@@ -75,7 +78,7 @@ pub const fn servo_adaptive_profile<
     ))
 }
 
-/// Returns the static servo profile descriptor inventory over `S` without runtime transient settings.
+/// Returns the servo adaptive profile descriptor over `S` without runtime transient settings.
 pub const fn servo_adaptive_descriptor<
     const ALPHA_SHIFT: u32,
     const SHORT: usize,
@@ -83,10 +86,12 @@ pub const fn servo_adaptive_descriptor<
     const LAGS: usize,
     const BINS: usize,
     const CENTROIDS: usize,
+    P: RetunePolicy,
     S: SignedWord + HigherMomentWord + HistogramWord + P2Word,
 >(
+    histogram_bounds: HistogramBounds<S>,
     quantile: Quantile,
-) -> Result<AdaptiveProfileDescriptor, Error> {
+) -> Result<AdaptiveProfileDescriptor<S>, Error> {
     if !crate::planning::adaptive_dimensions_are_valid::<
         ALPHA_SHIFT,
         SHORT,
@@ -94,7 +99,7 @@ pub const fn servo_adaptive_descriptor<
         LAGS,
         BINS,
         CENTROIDS,
-        crate::online::ExpandOnly,
+        P,
     >() || quantile.numerator() == 0
         || quantile.numerator() >= quantile.denominator().get()
     {
@@ -130,13 +135,16 @@ pub const fn servo_adaptive_descriptor<
         long_ordinal_samples: LONG,
         correlation_lags: LAGS,
         histogram_bins: BINS,
+        histogram_lower: histogram_bounds.lower(),
+        histogram_upper: histogram_bounds.upper(),
+        retune_policy: P::DESCRIPTOR,
         centroid_capacity: CENTROIDS,
         quantile_numerator: quantile.numerator(),
         quantile_denominator: quantile.denominator(),
     })
 }
 
-/// Returns the servo profile descriptor inventory over `S` with the configured transient settings.
+/// Returns the servo adaptive profile descriptor over `S` with runtime transient settings (rejects `config.minimum_samples() >` [`MAX_PROVEN_HIGHER_MOMENT_SAMPLES`]).
 pub const fn servo_adaptive_descriptor_with_transient<
     const ALPHA_SHIFT: u32,
     const SHORT: usize,
@@ -146,11 +154,16 @@ pub const fn servo_adaptive_descriptor_with_transient<
     const CENTROIDS: usize,
     T: TransientRulePolicy,
     O: OverflowPolicy,
+    P: RetunePolicy,
     S: SignedWord + HigherMomentWord + HistogramWord + P2Word,
 >(
+    histogram_bounds: HistogramBounds<S>,
     quantile: Quantile,
     config: TransientConfig<T>,
-) -> Result<AdaptiveProfileDescriptor, Error> {
+) -> Result<AdaptiveProfileDescriptor<S>, Error> {
+    if config.minimum_samples().get() > MAX_PROVEN_HIGHER_MOMENT_SAMPLES {
+        return Err(Error::InvalidConfiguration);
+    }
     let mut descriptor = crate::const_try!(servo_adaptive_descriptor::<
         ALPHA_SHIFT,
         SHORT,
@@ -158,8 +171,9 @@ pub const fn servo_adaptive_descriptor_with_transient<
         LAGS,
         BINS,
         CENTROIDS,
+        P,
         S,
-    >(quantile));
+    >(histogram_bounds, quantile));
     let transient = crate::const_try!(TransientIndicator::<
         ALPHA_SHIFT,
         16,
@@ -1137,6 +1151,28 @@ mod tests {
         }
         assert!(profile.snapshot().higher_moments.is_some());
 
+        let boundary_transient =
+            TransientConfig::<PositiveDeviation>::new(MAX_PROVEN_HIGHER_MOMENT_SAMPLES, 512)
+                .unwrap();
+        assert!(
+            servo_adaptive_profile::<2, 2, 4, 2, 4, 4, _, Checked, ExpandOnly, i16>(
+                bounds,
+                quantile,
+                boundary_transient,
+            )
+            .is_ok()
+        );
+        let unreachable_transient =
+            TransientConfig::<PositiveDeviation>::new(MAX_PROVEN_HIGHER_MOMENT_SAMPLES + 1, 512)
+                .unwrap();
+        assert_eq!(
+            servo_adaptive_profile::<2, 2, 4, 2, 4, 4, _, Checked, ExpandOnly, i16>(
+                bounds,
+                quantile,
+                unreachable_transient,
+            ),
+            Err(Error::InvalidConfiguration)
+        );
         let bad_transient =
             TransientConfig::<Directional<Either>>::directional(2, 512, 300).unwrap();
         let bounds_i8 = HistogramBounds::new(-10_i8, 10).unwrap();
@@ -1163,43 +1199,94 @@ mod tests {
             Err(Error::InvalidConfiguration)
         );
 
-        let desc = servo_adaptive_descriptor::<2, 2, 4, 2, 4, 4, i16>(quantile).unwrap();
+        let desc = servo_adaptive_descriptor::<2, 2, 4, 2, 4, 4, ExpandOnly, i16>(bounds, quantile)
+            .unwrap();
         assert!(desc.transient.is_none());
         assert_eq!(desc.alpha_shift, 2);
+        assert_eq!(desc.histogram_lower, -20);
+        assert_eq!(desc.histogram_upper, 20);
+        assert_eq!(
+            desc.retune_policy,
+            crate::metadata::RetunePolicyDescriptor::ExpandOnly
+        );
         assert_eq!(desc.quantile_numerator, 1);
         assert_eq!(desc.quantile_denominator.get(), 2);
         assert_eq!(
-            servo_adaptive_descriptor::<2, 0, 4, 2, 4, 4, i16>(quantile),
+            servo_adaptive_descriptor::<2, 0, 4, 2, 4, 4, ExpandOnly, i16>(bounds, quantile),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            servo_adaptive_descriptor::<2, 2, 4, 2, 4, 4, i16>(Quantile::new(0, 1).unwrap()),
+            servo_adaptive_descriptor::<2, 2, 4, 2, 4, 4, HysteresisMargin<50, 10>, i16>(
+                bounds, quantile
+            ),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            servo_adaptive_descriptor::<2, 2, 4, 2, 4, 4, i16>(Quantile::new(1, 1).unwrap()),
+            servo_adaptive_descriptor::<2, 2, 4, 2, 4, 4, ExpandOnly, i16>(
+                bounds,
+                Quantile::new(0, 1).unwrap()
+            ),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            servo_adaptive_descriptor::<2, 2, 4, 2, 4, 4, ExpandOnly, i16>(
+                bounds,
+                Quantile::new(1, 1).unwrap()
+            ),
             Err(Error::InvalidConfiguration)
         );
 
         let dir_cfg = TransientConfig::<Directional<Either>>::directional(4, 512, 3).unwrap();
-        let with_tr =
-            servo_adaptive_descriptor_with_transient::<2, 2, 4, 2, 4, 4, _, Checked, i16>(
-                quantile, dir_cfg,
-            )
-            .unwrap();
+        let with_tr = servo_adaptive_descriptor_with_transient::<
+            2,
+            2,
+            4,
+            2,
+            4,
+            4,
+            _,
+            Checked,
+            HysteresisMargin<10, 20>,
+            i16,
+        >(bounds, quantile, dir_cfg)
+        .unwrap();
+        assert_eq!(
+            with_tr.retune_policy,
+            crate::metadata::RetunePolicyDescriptor::HysteresisMargin {
+                trigger_percent: 10,
+                margin_percent: 20,
+            }
+        );
         assert_eq!(
             with_tr.transient.unwrap().profile.id,
             "org.krabilorean/online/ew-residual-surprise/directional-i16-u32-q/v1"
         );
         assert_eq!(with_tr.fields[4], with_tr.transient.unwrap().profile);
+        assert!(
+            servo_adaptive_descriptor_with_transient::<2, 2, 4, 2, 4, 4, _, Checked, ExpandOnly, i16>(
+                bounds,
+                quantile,
+                boundary_transient,
+            )
+            .is_ok()
+        );
         assert_eq!(
-            servo_adaptive_descriptor_with_transient::<2, 0, 4, 2, 4, 4, _, Checked, i16>(
-                quantile, dir_cfg,
+            servo_adaptive_descriptor_with_transient::<2, 2, 4, 2, 4, 4, _, Checked, ExpandOnly, i16>(
+                bounds,
+                quantile,
+                unreachable_transient
             ),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            servo_adaptive_descriptor_with_transient::<2, 2, 4, 2, 4, 4, _, Checked, i8>(
+            servo_adaptive_descriptor_with_transient::<2, 0, 4, 2, 4, 4, _, Checked, ExpandOnly, i16>(
+                bounds, quantile, dir_cfg
+            ),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
+            servo_adaptive_descriptor_with_transient::<2, 2, 4, 2, 4, 4, _, Checked, ExpandOnly, i8>(
+                bounds_i8,
                 quantile,
                 bad_transient,
             ),

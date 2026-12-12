@@ -232,7 +232,7 @@ impl<const CAPACITY: usize, O: OverflowPolicy, C: CounterWord, S: SampleValue>
             update: Complexity::LinearInCapacity,
             merge: Complexity::LinearInCapacity,
             query: Complexity::LinearInCapacity,
-            exact: true,
+            exact: !O::SATURATING,
         }
     }
 

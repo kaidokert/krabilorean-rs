@@ -157,12 +157,19 @@ pub const fn window_shape_descriptor<S: ShapeWord>() -> Descriptor {
     Descriptor {
         id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.shape,
         history: History::RectangularWindow,
-        representation: Representation::Count,
+        representation: Representation::UnsignedInteger,
         minimum_samples: 1,
         complexity: Complexity::LinearInSamples,
         provenance: KRABILOREAN_SHAPE_V1,
-        unit: FieldUnit::Count,
-        shape: &FieldShape::Scalar,
+        unit: FieldUnit::Mixed,
+        shape: &FieldShape::Record {
+            components: &[
+                "run_lengths",
+                "difference_threshold",
+                "time_reversal_asymmetry",
+                "data_range_modes",
+            ],
+        },
     }
 }
 
@@ -216,7 +223,7 @@ pub const fn window_data_range_modes_descriptor<S: ShapeWord>() -> Descriptor {
     Descriptor {
         id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.data_range_modes,
         history: History::RectangularWindow,
-        representation: Representation::Count,
+        representation: Representation::UnsignedInteger,
         minimum_samples: 1,
         complexity: Complexity::LinearInSamples,
         provenance: KRABILOREAN_SHAPE_V1,

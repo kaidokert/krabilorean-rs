@@ -378,6 +378,10 @@ mod sealed {
             type State: Copy + Eq + core::fmt::Debug;
             const EMPTY_STATE: Self::State;
 
+            fn linear_bounds(&self) -> Option<crate::histogram::HistogramBounds<S>> {
+                None
+            }
+
             #[allow(private_interfaces)]
             fn evaluate(
                 &self,

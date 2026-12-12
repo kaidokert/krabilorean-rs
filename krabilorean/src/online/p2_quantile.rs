@@ -7,7 +7,7 @@ use super::Slot;
 use crate::distribution::Quantile;
 use crate::metadata::{
     Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, JAIN_CHLAMTAC_P2_1985,
-    Representation, word_id,
+    P2QuantileDescriptor, Representation, word_id,
 };
 use crate::policy::CounterWord;
 use crate::sample::SampleWord;
@@ -162,9 +162,12 @@ impl<C: CounterWord, S: P2Word> P2Quantile<C, S> {
         self.positions = <C as crate::sealed::CounterWord>::ONE_TO_FIVE;
     }
 
-    /// Semantic descriptor for this estimator at sample word `S` and counter `C`.
-    pub const fn descriptor(&self) -> Descriptor {
-        const { p2_quantile_descriptor::<S, C>() }
+    /// Semantic descriptor including this estimator's configured target quantile.
+    pub const fn descriptor(&self) -> P2QuantileDescriptor {
+        P2QuantileDescriptor {
+            profile: const { p2_quantile_descriptor::<S, C>() },
+            quantile: self.quantile,
+        }
     }
 }
 

@@ -170,7 +170,7 @@ pub const KRABILOREAN_SHAPE_V1: Provenance = Provenance {
     revision: "window-shape-v1",
 };
 
-/// Semantic provenance for exact interval concatenation.
+/// Semantic provenance for mergeable interval statistics and history.
 pub const KRABILOREAN_INTERVAL_V1: Provenance = Provenance {
     source: "krabilorean",
     revision: "interval-merge-v1",
@@ -400,6 +400,62 @@ pub struct HistogramDescriptor<S> {
     pub bins: usize,
 }
 
+/// Static identity and parameters of a [`RetunePolicy`](crate::online::RetunePolicy).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RetunePolicyDescriptor {
+    /// Expands bounds to the union of current and observed ranges, never shrinking.
+    ExpandOnly,
+    /// Re-centers each epoch around the observed range widened by `percent` per side.
+    Margin {
+        /// Per-side margin percentage.
+        percent: u16,
+    },
+    /// Re-centers with `margin_percent` when observations exit the `trigger_percent` inset.
+    HysteresisMargin {
+        /// Edge inset trigger percentage (`0..=49`).
+        trigger_percent: u16,
+        /// Per-side margin percentage.
+        margin_percent: u16,
+    },
+}
+
+const _: () =
+    assert!(size_of::<Option<RetunePolicyDescriptor>>() == size_of::<RetunePolicyDescriptor>());
+
+/// Runtime and static parameters needed to interpret a [`RetunableHistogram`](crate::online::RetunableHistogram).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RetunableHistogramDescriptor<S> {
+    /// Static output-family contract.
+    pub profile: Descriptor,
+    /// Active epoch inclusive lower bound.
+    pub lower: S,
+    /// Active epoch inclusive upper bound.
+    pub upper: S,
+    /// Compile-time linear bin count.
+    pub bins: usize,
+    /// Active configuration epoch number.
+    pub epoch: u32,
+    /// Selected epoch-retuning policy.
+    pub retune_policy: RetunePolicyDescriptor,
+}
+
+const _: () = assert!(
+    size_of::<Option<RetunableHistogramDescriptor<i16>>>()
+        == size_of::<RetunableHistogramDescriptor<i16>>()
+);
+
+/// Static and target-quantile semantics of a [`P2Quantile`](crate::online::P2Quantile).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct P2QuantileDescriptor {
+    /// Static output-family contract.
+    pub profile: Descriptor,
+    /// Configured open-interval target quantile.
+    pub quantile: crate::distribution::Quantile,
+}
+
+const _: () =
+    assert!(size_of::<Option<P2QuantileDescriptor>>() == size_of::<P2QuantileDescriptor>());
+
 /// Static parameters needed to interpret a power-of-two histogram.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PowerOfTwoHistogramDescriptor {
@@ -556,8 +612,8 @@ pub struct BandedDescriptor<X> {
 
 /// Static and runtime parameters for the servo adaptive characterization profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AdaptiveProfileDescriptor {
-    /// Configured transient semantics, or `None` for the static inventory helper.
+pub struct AdaptiveProfileDescriptor<S> {
+    /// Configured transient semantics, or `None` when omitted by [`servo_adaptive_descriptor`](crate::profiles::servo_adaptive_descriptor).
     pub transient: Option<TransientDescriptor>,
     /// Stable descriptors in profile-slot order.
     pub fields: [Descriptor; 8],
@@ -571,6 +627,12 @@ pub struct AdaptiveProfileDescriptor {
     pub correlation_lags: usize,
     /// Bins in the active histogram epoch.
     pub histogram_bins: usize,
+    /// Initial inclusive lower histogram bound.
+    pub histogram_lower: S,
+    /// Initial inclusive upper histogram bound.
+    pub histogram_upper: S,
+    /// Selected epoch-retuning policy.
+    pub retune_policy: RetunePolicyDescriptor,
     /// Adaptive-centroid capacity.
     pub centroid_capacity: usize,
     /// Selected P² quantile numerator.
@@ -580,7 +642,8 @@ pub struct AdaptiveProfileDescriptor {
 }
 
 const _: () = assert!(
-    size_of::<Option<AdaptiveProfileDescriptor>>() == size_of::<AdaptiveProfileDescriptor>()
+    size_of::<Option<AdaptiveProfileDescriptor<i16>>>()
+        == size_of::<AdaptiveProfileDescriptor<i16>>()
 );
 
 /// Returns EW central-variance metadata for `i16` samples counted in `u32`.
@@ -627,7 +690,9 @@ pub const fn adaptive_ordinal_drift<C: crate::policy::CounterWord>(
         complexity: Complexity::LinearInCapacity,
         provenance: KRABILOREAN_ADAPTIVE_V1,
         unit: FieldUnit::Dimensionless,
-        shape: &FieldShape::Scalar,
+        shape: &FieldShape::Record {
+            components: &["short", "long"],
+        },
     }
 }
 
@@ -636,7 +701,7 @@ pub const fn adaptive_ordinal_drift<C: crate::policy::CounterWord>(
 pub struct TransientDescriptor {
     /// Whether `C` counters saturate with quality instead of rejecting overflow.
     pub saturating: bool,
-    /// Event-count scalar projection, history, minimum input, complexity, and provenance.
+    /// Detector family contract, EW smoothing history, minimum input, complexity, and provenance.
     pub profile: Descriptor,
     /// Fractional bits in baseline, residual, and threshold values in sample units.
     pub fractional_bits: u32,
@@ -685,6 +750,8 @@ pub struct RollingProfileDescriptor<'a, S> {
     pub distribution: crate::rolling::distribution::RollingDistributionKind,
     /// Compile-time bucket or category slots retained per evaluated horizon.
     pub distribution_slots: usize,
+    /// Inclusive linear-histogram bounds when `distribution` is `Linear`, or `None` otherwise.
+    pub distribution_bounds: Option<crate::histogram::HistogramBounds<S>>,
     /// Distribution counter width in bits, or `0` when no distribution is selected.
     pub distribution_counter_bits: u32,
     /// Accepted-sample counter width in bits.
@@ -825,7 +892,7 @@ pub const SPECTRAL_BAND_POWER: Descriptor = Descriptor {
 pub const SPECTRAL_DOMINANT_BIN: Descriptor = Descriptor {
     id: "org.krabilorean/window/spectral/dominant-bin/non-dc-low-tie/v1",
     history: History::RectangularWindow,
-    representation: Representation::Count,
+    representation: Representation::UnsignedInteger,
     minimum_samples: 4,
     complexity: Complexity::LinearInCapacity,
     provenance: KRABILOREAN_SPECTRAL_V1,
@@ -837,7 +904,7 @@ pub const SPECTRAL_DOMINANT_BIN: Descriptor = Descriptor {
 pub const SPECTRAL_MEDIAN_POWER_BIN: Descriptor = Descriptor {
     id: "org.krabilorean/window/spectral/median-power-bin/non-dc/v1",
     history: History::RectangularWindow,
-    representation: Representation::Count,
+    representation: Representation::UnsignedInteger,
     minimum_samples: 4,
     complexity: Complexity::LinearInCapacity,
     provenance: KRABILOREAN_SPECTRAL_V1,
@@ -877,7 +944,7 @@ pub const SPECTRAL_SPREAD: Descriptor = Descriptor {
 pub const SPECTRAL_ROLL_OFF: Descriptor = Descriptor {
     id: "org.krabilorean/window/spectral/roll-off-bin/non-dc-rational/v1",
     history: History::RectangularWindow,
-    representation: Representation::Count,
+    representation: Representation::UnsignedInteger,
     minimum_samples: 4,
     complexity: Complexity::LinearInCapacity,
     provenance: KRABILOREAN_SPECTRAL_V1,
@@ -1096,12 +1163,23 @@ mod tests {
             "org.krabilorean/online/recent-ordinal-drift/signed-ratio-u16/v1"
         );
         assert_eq!(
+            adaptive_ordinal_drift::<u16>(16).shape,
+            &FieldShape::Record {
+                components: &["short", "long"],
+            }
+        );
+        assert_eq!(
             adaptive_transient(2).id,
             "org.krabilorean/online/ew-residual-surprise/strict-i16-u32-q/v1"
         );
         assert_eq!(
             ADAPTIVE_RETUNABLE_HISTOGRAM.id,
             "org.krabilorean/online/retunable-linear-histogram/epoch-i16-u32/v1"
+        );
+        assert_eq!(ADAPTIVE_RETUNABLE_HISTOGRAM.minimum_samples, 0);
+        assert_eq!(
+            ADAPTIVE_RETUNABLE_HISTOGRAM.complexity,
+            Complexity::LinearInCapacity
         );
         assert_eq!(
             ADAPTIVE_P2_QUANTILE.id,
@@ -1112,6 +1190,18 @@ mod tests {
             "org.krabilorean/online/adaptive-centroids/closest-pair-i16-u32-q16/v1"
         );
         assert_eq!(SPECTRAL_FIELDS.len(), 8);
+        assert_eq!(
+            SPECTRAL_DOMINANT_BIN.representation,
+            Representation::UnsignedInteger
+        );
+        assert_eq!(
+            SPECTRAL_MEDIAN_POWER_BIN.representation,
+            Representation::UnsignedInteger
+        );
+        assert_eq!(
+            SPECTRAL_ROLL_OFF.representation,
+            Representation::UnsignedInteger
+        );
     }
 
     #[test]
@@ -1154,16 +1244,17 @@ mod tests {
         use crate::interval::{IntervalHistory, interval_history_descriptor};
         use crate::online::{
             CentroidHistogram, Directional, EwMean, EwVariance, ExactCategoricalTable, ExpandOnly,
-            Extrema, HeavyHitters, HigherMoments, LagCorrelations, LinearHistogram, Maximum,
-            Minimum, OrdinalDrift, P2Quantile, PositiveDeviation, PowerOfTwoHistogram,
-            RetunableHistogram, Rising, RunningMoments, SuccessiveDifference, ThresholdCrossings,
-            ThresholdRuns, TransientConfig, TransientIndicator, adaptive_centroids_descriptor,
-            ew_variance_descriptor, exact_categorical_descriptor, extrema_descriptor,
-            heavy_hitters_descriptor, higher_moments_descriptor, linear_histogram_profile,
-            maximum_descriptor, minimum_descriptor, p2_quantile_descriptor,
-            population_variance_descriptor, power_of_two_histogram_profile, raw_moments_descriptor,
-            retunable_histogram_descriptor, successive_difference_descriptor,
-            threshold_crossings_descriptor, threshold_runs_descriptor, transient_descriptor,
+            Extrema, HeavyHitters, HigherMoments, HysteresisMargin, LagCorrelations,
+            LinearHistogram, Margin, Maximum, Minimum, OrdinalDrift, P2Quantile, PositiveDeviation,
+            PowerOfTwoHistogram, RetunableHistogram, Rising, RunningMoments, SuccessiveDifference,
+            ThresholdCrossings, ThresholdRuns, TransientConfig, TransientIndicator,
+            adaptive_centroids_descriptor, ew_variance_descriptor, exact_categorical_descriptor,
+            extrema_descriptor, heavy_hitters_descriptor, higher_moments_descriptor,
+            linear_histogram_profile, maximum_descriptor, minimum_descriptor,
+            p2_quantile_descriptor, population_variance_descriptor, power_of_two_histogram_profile,
+            raw_moments_descriptor, retunable_histogram_descriptor,
+            successive_difference_descriptor, threshold_crossings_descriptor,
+            threshold_runs_descriptor, transient_descriptor,
         };
         use crate::policy::{Checked, Saturating};
         use crate::profiles::core_merge_profile;
@@ -1269,6 +1360,8 @@ mod tests {
         );
         assert_eq!(runtime_hist.requirements().bucket_slots, 6);
         assert!(runtime_hist.requirements().exact);
+        let sat_hist = LinearHistogram::<4, Saturating, u32, i16>::new(bounds).unwrap();
+        assert!(!sat_hist.requirements().exact);
 
         let pre_bounds = PrecomputedBounds::<4, i16>::new(bounds).unwrap();
         let pre_hist =
@@ -1292,6 +1385,9 @@ mod tests {
         );
         assert_eq!(signed_pow2.descriptor().buckets, 8);
         assert_eq!(signed_pow2.requirements().bucket_slots, 8);
+        assert!(signed_pow2.requirements().exact);
+        let sat_pow2 = PowerOfTwoHistogram::<8, Saturating, u32, i16>::new();
+        assert!(!sat_pow2.requirements().exact);
         let unsigned_pow2 = PowerOfTwoHistogram::<8, Checked, u32, u16>::new();
         assert_eq!(
             unsigned_pow2.descriptor().profile,
@@ -1309,6 +1405,8 @@ mod tests {
         );
         assert_eq!(cat.descriptor().full_table, FullTableBehavior::RejectNew);
         assert!(cat.requirements().exact);
+        let sat_cat = ExactCategoricalTable::<4, Saturating, u32, i16>::new();
+        assert!(!sat_cat.requirements().exact);
 
         let hh = HeavyHitters::<4, Checked, u32, i16>::new();
         assert_eq!(
@@ -1333,14 +1431,70 @@ mod tests {
         assert_eq!(centroids.requirements().bucket_slots, 4);
         assert!(!centroids.requirements().exact);
 
-        let p2 = P2Quantile::<u32, i16>::new(Quantile::new(1, 2).unwrap()).unwrap();
-        assert_eq!(p2.descriptor(), p2_quantile_descriptor::<i16, u32>());
+        let median = Quantile::new(1, 2).unwrap();
+        let p90 = Quantile::new(9, 10).unwrap();
+        let p2 = P2Quantile::<u32, i16>::new(median).unwrap();
+        assert_eq!(
+            p2.descriptor(),
+            P2QuantileDescriptor {
+                profile: p2_quantile_descriptor::<i16, u32>(),
+                quantile: median,
+            }
+        );
+        let p2_high = P2Quantile::<u32, i16>::new(p90).unwrap();
+        assert_ne!(p2.descriptor(), p2_high.descriptor());
+        assert_eq!(p2_high.descriptor().quantile, p90);
 
-        let retunable =
+        let mut retunable =
             RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(bounds).unwrap();
         assert_eq!(
             retunable.descriptor(),
-            retunable_histogram_descriptor::<i16, u32>()
+            RetunableHistogramDescriptor {
+                profile: retunable_histogram_descriptor::<i16, u32>(),
+                lower: -10,
+                upper: 10,
+                bins: 4,
+                epoch: 0,
+                retune_policy: RetunePolicyDescriptor::ExpandOnly,
+            }
+        );
+        retunable.update(25).unwrap();
+        retunable.complete_epoch().unwrap();
+        assert_eq!(retunable.descriptor().epoch, 1);
+        assert_eq!(retunable.descriptor().upper, 25);
+
+        let pre_retunable =
+            RetunableHistogram::<4, Checked, ExpandOnly, u32, i16, PrecomputedBounds<4, i16>>::new(
+                pre_bounds,
+            )
+            .unwrap();
+        assert_eq!(
+            pre_retunable.descriptor(),
+            RetunableHistogramDescriptor {
+                profile: retunable_histogram_descriptor::<i16, u32>(),
+                lower: -10,
+                upper: 10,
+                bins: 4,
+                epoch: 0,
+                retune_policy: RetunePolicyDescriptor::ExpandOnly,
+            }
+        );
+
+        let margin_retunable =
+            RetunableHistogram::<4, Checked, Margin<15>, u32, i16>::new(bounds).unwrap();
+        assert_eq!(
+            margin_retunable.descriptor().retune_policy,
+            RetunePolicyDescriptor::Margin { percent: 15 }
+        );
+        let hyst_retunable =
+            RetunableHistogram::<4, Checked, HysteresisMargin<10, 20>, u32, i16>::new(bounds)
+                .unwrap();
+        assert_eq!(
+            hyst_retunable.descriptor().retune_policy,
+            RetunePolicyDescriptor::HysteresisMargin {
+                trigger_percent: 10,
+                margin_percent: 20,
+            }
         );
 
         let strict_cfg = TransientConfig::new(4, 512).unwrap();
@@ -1417,8 +1571,9 @@ mod tests {
         use crate::histogram::{ConstBounds, HistogramBounds, PrecomputedBounds};
         use crate::policy::Checked;
         use crate::rolling::{
-            DeferredRolling, EagerRolling, RollingPersonality, rolling_window_descriptor,
-            scalar_rolling_profile,
+            DeferredRolling, EagerRolling, RollingPersonality, categorical_rolling_profile,
+            linear_rolling_profile, linear_rolling_profile_with, power_of_two_rolling_profile,
+            rolling_window_descriptor, scalar_rolling_profile,
         };
         use crate::windowed::shape::{
             ShapeBuilder, window_data_range_modes_descriptor,
@@ -1449,15 +1604,88 @@ mod tests {
             RollingPersonality::Deferred
         );
         assert_eq!(deferred.descriptor().capacity, 8);
+        assert_eq!(deferred.descriptor().distribution_bounds, None);
         assert_eq!(deferred.descriptor().samples_seen_counter_bits, 32);
 
         let mut storage_b = [0_i16; 8];
         let eager = EagerRolling::<8, 1, _, 1, Checked, u16, i16>::new(&mut storage_b, [4], scalar)
             .unwrap();
         assert_eq!(eager.descriptor().personality, RollingPersonality::Eager);
+        assert_eq!(eager.descriptor().distribution_bounds, None);
         assert_eq!(eager.descriptor().samples_seen_counter_bits, 16);
 
         let bounds = HistogramBounds::new(-10_i16, 10).unwrap();
+        let wide_bounds = HistogramBounds::new(0_i16, 100).unwrap();
+        let linear_a = linear_rolling_profile::<4, 1, u16, i16>(0, bounds, [1]).unwrap();
+        let linear_b = linear_rolling_profile::<4, 1, u16, i16>(0, wide_bounds, [1]).unwrap();
+        let mut storage_c = [0_i16; 8];
+        let deferred_linear_a =
+            DeferredRolling::<8, 1, _, 1, Checked, u32, i16>::new(&mut storage_c, [4], linear_a)
+                .unwrap();
+        let mut storage_d = [0_i16; 8];
+        let deferred_linear_b =
+            DeferredRolling::<8, 1, _, 1, Checked, u32, i16>::new(&mut storage_d, [4], linear_b)
+                .unwrap();
+        assert_eq!(
+            deferred_linear_a.descriptor().distribution_bounds,
+            Some(bounds)
+        );
+        assert_eq!(
+            deferred_linear_b.descriptor().distribution_bounds,
+            Some(wide_bounds)
+        );
+        assert_ne!(
+            deferred_linear_a.descriptor(),
+            deferred_linear_b.descriptor()
+        );
+
+        let pre_linear = linear_rolling_profile_with::<4, 1, u16, i16, PrecomputedBounds<4, i16>>(
+            0,
+            PrecomputedBounds::<4, i16>::new(bounds).unwrap(),
+            [1],
+        )
+        .unwrap();
+        let mut storage_e = [0_i16; 8];
+        let eager_pre =
+            EagerRolling::<8, 1, _, 1, Checked, u32, i16>::new(&mut storage_e, [4], pre_linear)
+                .unwrap();
+        assert_eq!(eager_pre.descriptor().distribution_bounds, Some(bounds));
+
+        let const_linear = linear_rolling_profile_with::<4, 1, u16, i16, ConstBounds<-10, 10>>(
+            0,
+            ConstBounds,
+            [1],
+        )
+        .unwrap();
+        let mut storage_f = [0_i16; 8];
+        let deferred_const = DeferredRolling::<8, 1, _, 1, Checked, u32, i16>::new(
+            &mut storage_f,
+            [4],
+            const_linear,
+        )
+        .unwrap();
+        assert_eq!(
+            deferred_const.descriptor().distribution_bounds,
+            Some(bounds)
+        );
+
+        let pow2_profile = power_of_two_rolling_profile::<8, 1, u16, i16>(0, [1]).unwrap();
+        let mut storage_g = [0_i16; 8];
+        let deferred_pow2 = DeferredRolling::<8, 1, _, 1, Checked, u32, i16>::new(
+            &mut storage_g,
+            [4],
+            pow2_profile,
+        )
+        .unwrap();
+        assert_eq!(deferred_pow2.descriptor().distribution_bounds, None);
+
+        let cat_profile = categorical_rolling_profile::<4, 1, u16, i16>(0, [1]).unwrap();
+        let mut storage_h = [0_i16; 8];
+        let deferred_cat =
+            DeferredRolling::<8, 1, _, 1, Checked, u32, i16>::new(&mut storage_h, [4], cat_profile)
+                .unwrap();
+        assert_eq!(deferred_cat.descriptor().distribution_bounds, None);
+
         let basic = BasicProfile::<16, 4, 2, u32, i16>::new(bounds).unwrap();
         assert_eq!(basic.descriptor().profile, window_basic_descriptor::<i16>());
         assert_eq!(
@@ -1487,6 +1715,22 @@ mod tests {
         let shape_empty = ShapeBuilder::<16, i16>::new().build().unwrap();
         let empty_desc = shape_empty.descriptor();
         assert_eq!(empty_desc.profile, window_shape_descriptor::<i16>());
+        assert_eq!(
+            empty_desc.profile.representation,
+            Representation::UnsignedInteger
+        );
+        assert_eq!(empty_desc.profile.unit, FieldUnit::Mixed);
+        assert_eq!(
+            empty_desc.profile.shape,
+            &FieldShape::Record {
+                components: &[
+                    "run_lengths",
+                    "difference_threshold",
+                    "time_reversal_asymmetry",
+                    "data_range_modes",
+                ],
+            }
+        );
         assert_eq!(empty_desc.difference_threshold, None);
         assert!(!empty_desc.run_lengths);
 
@@ -1511,6 +1755,10 @@ mod tests {
                 window_time_reversal_descriptor::<i16>(),
                 window_data_range_modes_descriptor::<i16>(),
             ]
+        );
+        assert_eq!(
+            window_data_range_modes_descriptor::<i16>().representation,
+            Representation::UnsignedInteger
         );
         assert_eq!(
             window_time_reversal_descriptor::<FixedI16<U4>>().representation,
