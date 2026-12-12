@@ -206,6 +206,12 @@ pub const KRABILOREAN_ROLLING_V1: Provenance = Provenance {
     revision: "shared-ring-rolling-v1",
 };
 
+/// Semantic provenance for shared-artifact fixed-point diagnostics.
+pub const KRABILOREAN_DIAGNOSTIC_V1: Provenance = Provenance {
+    source: "krabilorean",
+    revision: "fixed-diagnostic-profile-v1",
+};
+
 /// Semantic provenance for bounded fixed-point spectral analysis.
 pub const KRABILOREAN_SPECTRAL_V1: Provenance = Provenance {
     source: "krabilorean",
@@ -534,6 +540,30 @@ pub struct ShapeProfileDescriptor<S> {
     pub word: core::marker::PhantomData<fn() -> S>,
 }
 
+/// Static and runtime parameters for a diagnostic profile over `S`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DiagnosticProfileDescriptor<S> {
+    /// Maximum accepted window length.
+    pub maximum_samples: usize,
+    /// Equal-width complete-domain symbol count.
+    pub symbols: usize,
+    /// Strict absolute successive-change threshold in raw `S` units.
+    pub pnn_threshold: u32,
+    /// Positive symbol-pair lag used for mutual information.
+    pub delayed_lag: NonZeroU8,
+    /// Strict negative-outlier threshold.
+    pub negative_outlier_threshold: S,
+    /// Strict positive-outlier threshold.
+    pub positive_outlier_threshold: S,
+    /// Stable descriptors in [`DiagnosticValues`](crate::windowed::diagnostic::DiagnosticValues) field order.
+    pub fields: [Descriptor; 8],
+}
+
+const _: () = assert!(
+    size_of::<Option<DiagnosticProfileDescriptor<i16>>>()
+        == size_of::<DiagnosticProfileDescriptor<i16>>()
+);
+
 /// Normative static and runtime parameters for a spectral profile.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpectralProfileDescriptor {
@@ -859,6 +889,88 @@ pub const WINDOW_TIME_REVERSAL_ASYMMETRY: Descriptor =
 /// Descriptor for `i16` data-range five- and ten-bin modal indices.
 pub const WINDOW_DATA_RANGE_MODES: Descriptor =
     crate::windowed::shape::window_data_range_modes_descriptor::<i16>();
+
+/// Descriptor for `i16` two-sample local linear-extrapolation error.
+pub const DIAGNOSTIC_LOCAL_FORECAST_ERROR: Descriptor =
+    crate::windowed::diagnostic::diagnostic_local_forecast_error_descriptor::<i16>();
+
+/// Descriptor for `i16` strict pNN-style successive-change rate.
+pub const DIAGNOSTIC_PNN_CHANGE_RATE: Descriptor =
+    crate::windowed::diagnostic::diagnostic_pnn_change_rate_descriptor::<i16>();
+
+/// Descriptor for `i16` strict above-mean and decreasing-transition stretches.
+pub const DIAGNOSTIC_LONG_STRETCHES: Descriptor =
+    crate::windowed::diagnostic::diagnostic_long_stretches_descriptor::<i16>();
+
+/// Descriptor for `i16` lag-one mean cubed successive difference.
+pub const DIAGNOSTIC_TIME_REVERSAL: Descriptor =
+    crate::windowed::diagnostic::diagnostic_time_reversal_descriptor::<i16>();
+
+/// Descriptor for adjacent two-symbol motif entropy.
+pub const DIAGNOSTIC_MOTIF_ENTROPY: Descriptor = Descriptor {
+    id: "org.krabilorean/window/diagnostic/motif2-entropy/complete-domain-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::UnsignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 2,
+    complexity: Complexity::CapacitySquared,
+    provenance: KRABILOREAN_DIAGNOSTIC_V1,
+    unit: FieldUnit::Bits,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for lagged complete-domain histogram mutual information.
+pub const DIAGNOSTIC_HISTOGRAM_MUTUAL_INFORMATION: Descriptor = Descriptor {
+    id: "org.krabilorean/window/diagnostic/histogram-mi/complete-domain-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 2,
+    complexity: Complexity::CapacitySquared,
+    provenance: KRABILOREAN_DIAGNOSTIC_V1,
+    unit: FieldUnit::Bits,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for adjacent-symbol transition structure.
+pub const DIAGNOSTIC_TRANSITION_STRUCTURE: Descriptor = Descriptor {
+    id: "org.krabilorean/window/diagnostic/transition-structure/complete-domain/v1",
+    history: History::RectangularWindow,
+    representation: Representation::Count,
+    minimum_samples: 2,
+    complexity: Complexity::CapacitySquared,
+    provenance: KRABILOREAN_DIAGNOSTIC_V1,
+    unit: FieldUnit::Mixed,
+    shape: &FieldShape::Record {
+        components: &[
+            "transitions",
+            "self_transitions",
+            "upward_transitions",
+            "downward_transitions",
+            "occupied_edges",
+            "strongest_edge",
+            "self_transition_rate",
+        ],
+    },
+};
+
+/// Descriptor for `i16` strict positive and negative outlier event timing.
+pub const DIAGNOSTIC_OUTLIER_TIMING: Descriptor =
+    crate::windowed::diagnostic::diagnostic_outlier_timing_descriptor::<i16>();
+
+/// Diagnostic descriptors in [`DiagnosticValues`](crate::windowed::diagnostic::DiagnosticValues) field order.
+pub const DIAGNOSTIC_FIELDS: [Descriptor; 8] = [
+    DIAGNOSTIC_LOCAL_FORECAST_ERROR,
+    DIAGNOSTIC_PNN_CHANGE_RATE,
+    DIAGNOSTIC_LONG_STRETCHES,
+    DIAGNOSTIC_TIME_REVERSAL,
+    DIAGNOSTIC_MOTIF_ENTROPY,
+    DIAGNOSTIC_HISTOGRAM_MUTUAL_INFORMATION,
+    DIAGNOSTIC_TRANSITION_STRUCTURE,
+    DIAGNOSTIC_OUTLIER_TIMING,
+];
 
 /// Descriptor for the reusable unnormalized one-sided power spectrum.
 pub const SPECTRAL_POWER: Descriptor = Descriptor {
@@ -1779,5 +1891,20 @@ mod tests {
         let fft_desc = fft.descriptor();
         assert_eq!(fft_desc.transform_complexity, Complexity::SamplesLogSamples);
         assert_eq!(fft_desc.fields[0].complexity, Complexity::SamplesLogSamples);
+
+        let diag_cfg =
+            crate::windowed::diagnostic::DiagnosticConfig::new(50, 2, -100_i16, 100).unwrap();
+        let diag = crate::windowed::diagnostic::DiagnosticProfile::<16, 4, u8, i16>::new(diag_cfg)
+            .unwrap();
+        let diag_desc = diag.descriptor();
+        assert_eq!(diag_desc.maximum_samples, 16);
+        assert_eq!(diag_desc.symbols, 4);
+        assert_eq!(diag_desc.pnn_threshold, 50);
+        assert_eq!(diag_desc.delayed_lag.get(), 2);
+        assert_eq!(diag_desc.negative_outlier_threshold, -100);
+        assert_eq!(diag_desc.positive_outlier_threshold, 100);
+        let mut expected_fields = DIAGNOSTIC_FIELDS;
+        expected_fields[5].minimum_samples = 3;
+        assert_eq!(diag_desc.fields, expected_fields);
     }
 }
