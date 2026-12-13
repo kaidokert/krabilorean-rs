@@ -430,6 +430,8 @@ mod sealed {
                 internal: Internal,
             ) -> Result<Self, crate::Error>;
         }
+
+        pub c0nst trait FractalSlot {}
     }
 
     pub trait TransientRulePolicy {}
@@ -1126,6 +1128,17 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0277
     //! use krabilorean::windowed::diagnostic::DiagnosticWorkspace;
     //! let _ = DiagnosticWorkspace::<8, 4, u8, i32>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use const_fixed::types::I8F8;
+    //! use krabilorean::windowed::fractal::FractalBuilder;
+    //! let _ = FractalBuilder::<16, 2, I8F8>::new([1, 2]);
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::windowed::fractal::FractalBuilder;
+    //! let _ = FractalBuilder::<16, 0, i16>::new([]).unwrap().katz().katz();
     //! ```
 }
 

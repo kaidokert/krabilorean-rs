@@ -470,6 +470,8 @@ c0nst::c0nst! {
         fn operand_to_i32(value: Self::Operand) -> i32;
         /// Exact distance `|self - other|`.
         fn distance(self, other: Self) -> Self::Distance;
+        /// Exact widening of [`Self::Distance`] to `u32`.
+        fn distance_to_u32(value: Self::Distance) -> u32;
     }
 }
 
@@ -500,6 +502,11 @@ macro_rules! personality_word {
                 #[inline(always)]
                 fn distance(self, other: Self) -> $distance {
                     self.abs_diff(other)
+                }
+
+                #[inline(always)]
+                fn distance_to_u32(value: $distance) -> u32 {
+                    value as u32
                 }
             }
         }
@@ -3871,6 +3878,17 @@ mod tests {
                 20_u32.distance(3_u32),
             ),
             (u32::MAX, i32::MAX as u32, u32::MAX, 17_u32)
+        );
+        assert_eq!(
+            (
+                i8::distance_to_u32(17_u8),
+                i16::distance_to_u32(17_u16),
+                i32::distance_to_u32(17_u32),
+                u8::distance_to_u32(17_u8),
+                u16::distance_to_u32(17_u16),
+                u32::distance_to_u32(17_u32),
+            ),
+            (17, 17, 17, 17, 17, 17)
         );
 
         assert_eq!(i8::operand(i32::from(i8::MIN) - 1), None);
