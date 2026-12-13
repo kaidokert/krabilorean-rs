@@ -946,10 +946,18 @@ c0nst::c0nst! {
         let dimension = if path_length == 0 {
             FractalEstimate::undefined(FractalUndefined::ZeroPathLength, support)
         } else {
-            let log_steps = log2_q16_u128((len - 1) as u128) as i64;
-            let denominator = log_steps + (log2_q16_u128(maximum_displacement as u128) as i64)
-                - (log2_q16_u128(path_length as u128) as i64);
-            const_try!(divide_q16_estimate(log_steps, denominator, support))
+            let steps = (len - 1) as u64;
+            let numerator_ratio = steps * (maximum_displacement as u64);
+            if numerator_ratio <= path_length {
+                FractalEstimate::undefined(FractalUndefined::DegenerateRegression, support)
+            } else {
+                let log_steps = log2_q32_ratio(steps, 1) as i64;
+                let denominator = log2_q32_ratio(numerator_ratio, path_length) as i64;
+                if denominator == 0 {
+                    return Err(Error::Overflow);
+                }
+                const_try!(divide_q16_estimate(log_steps, denominator, support))
+            }
         };
         Ok(KatzSnapshot {
             dimension,
@@ -1254,6 +1262,8 @@ const fn finish_sample_entropy_snapshot<S: PersonalityWord>(
         return Err(Error::Overflow);
     } else if extended == 0 {
         FractalEstimate::undefined(FractalUndefined::NoExtendedTemplateMatches, matches as u32)
+    } else if matches == extended {
+        FractalEstimate::defined(0, matches as u32)
     } else {
         // `extended <= matches` and `log2_q16_u128` is monotone, so `delta_log2 >= 0`.
         let delta_log2 = (log2_q16_u128(matches as u128) - log2_q16_u128(extended as u128)) as u64;
@@ -1339,16 +1349,14 @@ const fn higuchi_requirements<const SCALES: usize>(
     while index < SCALES {
         let scale = scales[index];
         if scale != 0 && scale < samples {
+            let scale_differences = samples - scale;
             eligible += 1;
-            let mut offset = 0_usize;
-            while offset < scale {
-                let count = (samples - 1 - offset) / scale;
-                if count != 0 {
-                    offsets += 1;
-                    differences += count;
-                }
-                offset += 1;
-            }
+            offsets += if scale < scale_differences {
+                scale
+            } else {
+                scale_differences
+            };
+            differences += scale_differences;
         }
         index += 1;
     }
@@ -1367,7 +1375,7 @@ const fn katz_requirements(samples: usize) -> SlotRequirements {
     }
     SlotRequirements {
         sample_reads: samples,
-        logarithm_refinement_steps: 48,
+        logarithm_refinement_steps: 64,
         ..SlotRequirements::EMPTY
     }
 }
@@ -1399,9 +1407,40 @@ const fn sample_entropy_requirements(
         sample_reads: samples,
         template_pairs: pairs,
         template_component_comparisons: comps,
-        logarithm_refinement_steps: 32,
+        logarithm_refinement_steps: if pairs == 1 { 0 } else { 32 },
         ..SlotRequirements::EMPTY
     })
+}
+
+/// Truncated `log2(numerator / denominator)` in unsigned Q32; `0` when `denominator == 0` or `numerator <= denominator`.
+const fn log2_q32_ratio(numerator: u64, denominator: u64) -> u64 {
+    if denominator == 0 || numerator <= denominator {
+        return 0;
+    }
+    let mut integer = 0_u64;
+    let mut shifted = denominator;
+    while shifted <= numerator / 2 {
+        shifted <<= 1;
+        integer += 1;
+    }
+    // `shifted <= numerator < 2 * shifted` for any `u64`, so `(numerator as u128) << 63` fits
+    // `u128` and the quotient lies in `[2^63, 2^64)`.
+    let divisor = NonZeroU128::MIN.saturating_add((shifted - 1) as u128);
+    let mut normalized = divide_u128((numerator as u128) << 63, divisor).0 as u64;
+    let mut fraction = 0_u64;
+    let mut bit = 0_u32;
+    while bit < 32 {
+        let wide = normalized as u128;
+        let squared = (wide * wide) >> 63;
+        if squared >= (2_u128 << 63) {
+            normalized = (squared >> 1) as u64;
+            fraction |= 1_u64 << (31 - bit);
+        } else {
+            normalized = squared as u64;
+        }
+        bit += 1;
+    }
+    (integer << 32) | fraction
 }
 
 #[inline(always)]
@@ -2305,7 +2344,7 @@ c0nst::c0nst! {
                 sample_entropy_tolerance: self.sample_entropy.tolerance_u32(token),
                 fixed_fractional_bits: 16,
                 logarithm_base: 2,
-                sample_entropy_natural_log_output: true,
+                sample_entropy_natural_log_output: E::SELECTED,
                 checked_overflow: true,
             }
         }
@@ -2843,10 +2882,12 @@ mod tests {
         assert_eq!(local_desc.sample_entropy, None);
         assert_eq!(local_desc.sample_entropy_embedding, None);
         assert_eq!(local_desc.sample_entropy_tolerance, None);
+        assert!(!local_desc.sample_entropy_natural_log_output);
+        assert!(profile.descriptor().sample_entropy_natural_log_output);
         let local_req = local.requirements(16).unwrap();
         assert_eq!(local_req.workspace_bytes, 0);
         assert_eq!(local_req.sample_reads, 32);
-        assert_eq!(local_req.maximum_logarithm_refinement_steps, 96);
+        assert_eq!(local_req.maximum_logarithm_refinement_steps, 64 + 48);
         assert_eq!(local.requirements(1).unwrap().sample_reads, 0);
         assert_eq!(
             local
@@ -2876,20 +2917,20 @@ mod tests {
         let req4 = profile.requirements(4).unwrap();
         assert_eq!(req4.dfa_blocks, 0);
         assert_eq!(req4.higuchi_offsets, 1);
-        assert_eq!(req4.maximum_logarithm_refinement_steps, 48 + 48 + 32);
+        assert_eq!(req4.maximum_logarithm_refinement_steps, 64 + 48);
         let req8 = profile.requirements(8).unwrap();
         assert_eq!(req8.dfa_blocks, 2);
         assert_eq!(req8.hurst_blocks, 2);
         assert_eq!(
             req8.maximum_logarithm_refinement_steps,
-            2 * 32 + 48 + 48 + 32
+            2 * 32 + 64 + 48 + 32
         );
         let full_req = profile.requirements(32).unwrap();
         assert_eq!(full_req.samples, 32);
         assert_eq!(full_req.dfa_blocks, 8 + 4 + 2);
         assert_eq!(full_req.hurst_blocks, 8 + 4 + 2);
-        assert!(full_req.higuchi_offsets > 0);
-        assert!(full_req.higuchi_differences > 0);
+        assert_eq!(full_req.higuchi_offsets, 29);
+        assert_eq!(full_req.higuchi_differences, 99);
         assert_eq!(full_req.sample_entropy_template_pairs, 30 * 29 / 2);
         assert_eq!(
             full_req.sample_entropy_component_comparisons,
@@ -2898,9 +2939,26 @@ mod tests {
         assert_eq!(full_req.maximum_integer_square_roots, 14);
         assert_eq!(
             full_req.maximum_logarithm_refinement_steps,
-            3 * 48 + 3 * 32 + 4 * 32 + 48 + 48 + 32
+            3 * 48 + 3 * 32 + 4 * 32 + 64 + 48 + 32
         );
-        assert!(full_req.workspace_bytes > 64 * 8);
+        assert_eq!(full_req.profile_bytes, size_of::<Full<2>>());
+        assert_eq!(full_req.workspace_bytes, size_of::<FullWs<2>>());
+        assert_eq!(
+            full_req.result_bytes,
+            size_of::<
+                FractalOutput<
+                    64,
+                    4,
+                    DetrendedFluctuation,
+                    RescaledRange,
+                    Higuchi,
+                    Katz,
+                    Petrosian,
+                    SampleEntropy<2, i16>,
+                    i16,
+                >,
+            >()
+        );
 
         assert_eq!(choose_two(usize::MAX), Err(Error::Overflow));
         assert_eq!(checked_add(usize::MAX, 1), Err(Error::Overflow));
@@ -3080,18 +3138,14 @@ mod tests {
                             );
                         } else {
                             let num = ((len - 1) as f64).log2();
-                            let den = num + (exp_disp as f64 / exp_path as f64).log2();
-                            let (exp, tol) = if den <= 0.0 {
-                                (
-                                    Err(FractalUndefined::DegenerateRegression),
-                                    CORPUS_TOLERANCE_Q16,
-                                )
+                            let den =
+                                (((len - 1) as f64 * exp_disp as f64) / exp_path as f64).log2();
+                            let exp = if den <= 0.0 {
+                                Err(FractalUndefined::DegenerateRegression)
                             } else {
-                                let d = num / den;
-                                // Three truncated Q16 logs perturb `num / den` by up to `(1 + 2*D) / den` ULPs.
-                                (Ok(d), CORPUS_TOLERANCE_Q16.max((1.0 + 2.0 * d) / den + 2.0))
+                                Ok(num / den)
                             };
-                            assert_close_q16_tol(res.katz.dimension, exp, tol);
+                            assert_close_q16(res.katz.dimension, exp);
                         }
                     }
 
@@ -3275,6 +3329,31 @@ mod tests {
         assert_eq!(
             kres.katz.dimension.value(),
             Err(FractalUndefined::DegenerateRegression)
+        );
+        assert_eq!(
+            katz_only
+                .evaluate(&[0_i16, 20_000, 0][..], &mut kws)
+                .unwrap()
+                .katz
+                .dimension
+                .value(),
+            Err(FractalUndefined::DegenerateRegression)
+        );
+        // Near-limit Katz (D ~= 27_725.54) fits `I16F16`.
+        let near_limit = katz_only
+            .evaluate(&[0_i16, 20_000, 1][..], &mut kws)
+            .unwrap();
+        let expected_near = 1.0 / (40_000.0_f64 / 39_999.0).log2();
+        assert_close_q16_tol(near_limit.katz.dimension, Ok(expected_near), 12_000.0);
+        // Ratios with `log2((N-1)*d / L) < 2^-32` overflow `I16F16`.
+        let katz_u32 = FractalBuilder::<8, 0, u32>::new([])
+            .unwrap()
+            .katz()
+            .build()
+            .unwrap();
+        assert_eq!(
+            katz_u32.evaluate(&[0_u32, u32::MAX, 1][..], &mut FractalWorkspace::new()),
+            Err(Error::Overflow)
         );
 
         // Valid oscillating inputs whose Katz dimension exceeds `I16F16::MAX` return `Overflow`
@@ -3614,6 +3693,11 @@ mod tests {
         );
         assert_eq!(curve_length_q16(&[1, 1, 0]), Err(Error::Overflow));
         assert_eq!(curve_length_q16(&[3, 127, 2]), Ok(381 << 15));
+
+        // `log2_q32_ratio` degenerate and exact-power boundaries.
+        assert_eq!(log2_q32_ratio(1, 0), 0);
+        assert_eq!(log2_q32_ratio(5, 5), 0);
+        assert_eq!(log2_q32_ratio(8, 2), 2 << 32);
 
         // `LogLogFit`: <2 points, duplicate x, 2^111-1 / 2^111 / -2^111, i32 overflow.
         assert_eq!(test_log_log_slope(&[(0, 0)]), Ok(None));
