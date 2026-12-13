@@ -39,6 +39,8 @@ pub enum Complexity {
     CapacitySquared,
     /// Work proportional to samples multiplied by evaluated lags.
     SamplesTimesLags,
+    /// Work proportional to samples multiplied by evaluated scales.
+    SamplesTimesScales,
     /// Work proportional to samples times the base-two logarithm of samples.
     SamplesLogSamples,
 }
@@ -218,6 +220,12 @@ pub const KRABILOREAN_SPECTRAL_V1: Provenance = Provenance {
     revision: "bounded-spectrum-v1",
 };
 
+/// Semantic provenance for bounded multiscale and fractal analysis.
+pub const KRABILOREAN_FRACTAL_V1: Provenance = Provenance {
+    source: "krabilorean",
+    revision: "bounded-fractal-v1",
+};
+
 /// Semantic provenance for adaptive online characterization.
 pub const KRABILOREAN_ADAPTIVE_V1: Provenance = Provenance {
     source: "krabilorean",
@@ -270,6 +278,8 @@ pub enum FieldUnit {
     Bin,
     /// Information in bits.
     Bits,
+    /// Information in nats.
+    Nats,
     /// Record whose components carry different units.
     Mixed,
 }
@@ -603,6 +613,43 @@ pub struct SpectralProfileDescriptor {
 
 const _: () = assert!(
     size_of::<Option<SpectralProfileDescriptor>>() == size_of::<SpectralProfileDescriptor>()
+);
+
+/// Static and runtime parameters for a type-selected fractal profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FractalProfileDescriptor<'a> {
+    /// Maximum accepted window length.
+    pub maximum_samples: usize,
+    /// Strictly increasing configured scale or stride schedule.
+    pub scales: &'a [usize],
+    /// Selected detrended-fluctuation contract.
+    pub dfa: Option<Descriptor>,
+    /// Selected rescaled-range Hurst contract.
+    pub rescaled_range_hurst: Option<Descriptor>,
+    /// Selected Higuchi contract.
+    pub higuchi: Option<Descriptor>,
+    /// Selected Katz contract.
+    pub katz: Option<Descriptor>,
+    /// Selected Petrosian contract.
+    pub petrosian: Option<Descriptor>,
+    /// Selected sample-entropy contract.
+    pub sample_entropy: Option<Descriptor>,
+    /// Type-selected sample-entropy embedding dimension.
+    pub sample_entropy_embedding: Option<usize>,
+    /// Inclusive raw-sample Chebyshev tolerance.
+    pub sample_entropy_tolerance: Option<u32>,
+    /// Fractional bits in every published estimate.
+    pub fixed_fractional_bits: u32,
+    /// Base used by internal log-log regression; slopes are base invariant.
+    pub logarithm_base: u8,
+    /// Whether sample entropy is converted from base two to natural-log nats.
+    pub sample_entropy_natural_log_output: bool,
+    /// Whether arithmetic failure is reported instead of wrapped or saturated.
+    pub checked_overflow: bool,
+}
+
+const _: () = assert!(
+    size_of::<Option<FractalProfileDescriptor<'_>>>() == size_of::<FractalProfileDescriptor<'_>>()
 );
 
 /// Static and capacity parameters for bounded interval history.
@@ -1089,6 +1136,90 @@ pub const SPECTRAL_FIELDS: [Descriptor; 8] = [
     SPECTRAL_ROLL_OFF,
     SPECTRAL_ENTROPY,
 ];
+
+/// Descriptor for linear-detrended fluctuation scaling exponent.
+pub const FRACTAL_DFA: Descriptor = Descriptor {
+    id: "org.krabilorean/window/fractal/dfa/nonoverlap-linear-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 10,
+    complexity: Complexity::SamplesTimesScales,
+    provenance: KRABILOREAN_FRACTAL_V1,
+    unit: FieldUnit::Dimensionless,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for population-standard-deviation rescaled-range Hurst exponent.
+pub const FRACTAL_HURST: Descriptor = Descriptor {
+    id: "org.krabilorean/window/fractal/hurst/rescaled-range-population-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 10,
+    complexity: Complexity::SamplesTimesScales,
+    provenance: KRABILOREAN_FRACTAL_V1,
+    unit: FieldUnit::Dimensionless,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for standard normalized-offset Higuchi fractal dimension.
+pub const FRACTAL_HIGUCHI: Descriptor = Descriptor {
+    id: "org.krabilorean/window/fractal/higuchi/normalized-offset-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 3,
+    complexity: Complexity::SamplesTimesScales,
+    provenance: KRABILOREAN_FRACTAL_V1,
+    unit: FieldUnit::Dimensionless,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for amplitude-path Katz fractal dimension.
+pub const FRACTAL_KATZ: Descriptor = Descriptor {
+    id: "org.krabilorean/window/fractal/katz/amplitude-path-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 3,
+    complexity: Complexity::LinearInSamples,
+    provenance: KRABILOREAN_FRACTAL_V1,
+    unit: FieldUnit::Dimensionless,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for three-state first-difference Petrosian fractal dimension.
+pub const FRACTAL_PETROSIAN: Descriptor = Descriptor {
+    id: "org.krabilorean/window/fractal/petrosian/difference-sign-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 2,
+    complexity: Complexity::LinearInSamples,
+    provenance: KRABILOREAN_FRACTAL_V1,
+    unit: FieldUnit::Dimensionless,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for unordered-pair inclusive-Chebyshev sample entropy in nats.
+pub const FRACTAL_SAMPLE_ENTROPY: Descriptor = Descriptor {
+    id: "org.krabilorean/window/fractal/sample-entropy/unordered-inclusive-nats-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 3,
+    complexity: Complexity::CapacitySquared,
+    provenance: KRABILOREAN_FRACTAL_V1,
+    unit: FieldUnit::Nats,
+    shape: &FieldShape::Scalar,
+};
 
 /// Static storage and work dimensions for one concrete distribution policy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1907,5 +2038,32 @@ mod tests {
         expected_fields[5].minimum_samples = 3;
         assert_eq!(diag_desc.fields, expected_fields);
         assert_eq!(diag_desc.fields[6].minimum_samples, 1);
+
+        let frac = crate::windowed::fractal::FractalBuilder::<32, 4, i16>::new([1, 4, 8, 16])
+            .unwrap()
+            .detrended_fluctuation()
+            .rescaled_range()
+            .higuchi()
+            .katz()
+            .petrosian()
+            .sample_entropy::<2>(250)
+            .unwrap()
+            .build()
+            .unwrap();
+        let frac_desc = frac.descriptor();
+        assert_eq!(frac_desc.maximum_samples, 32);
+        assert_eq!(frac_desc.scales, &[1, 4, 8, 16]);
+        assert_eq!(frac_desc.dfa.unwrap().minimum_samples, 16);
+        assert_eq!(frac_desc.rescaled_range_hurst.unwrap().minimum_samples, 16);
+        assert_eq!(frac_desc.higuchi.unwrap().minimum_samples, 5);
+        assert_eq!(frac_desc.katz, Some(FRACTAL_KATZ));
+        assert_eq!(frac_desc.petrosian, Some(FRACTAL_PETROSIAN));
+        assert_eq!(frac_desc.sample_entropy.unwrap().minimum_samples, 4);
+        assert_eq!(frac_desc.sample_entropy_embedding, Some(2));
+        assert_eq!(frac_desc.sample_entropy_tolerance, Some(250));
+        assert_eq!(frac_desc.fixed_fractional_bits, 16);
+        assert_eq!(frac_desc.logarithm_base, 2);
+        assert!(frac_desc.sample_entropy_natural_log_output);
+        assert!(frac_desc.checked_overflow);
     }
 }
