@@ -375,10 +375,7 @@ mod tests {
         assert_eq!(entropy_q16(&over), Err(Error::ViewContractViolation));
 
         let wrap = CustomView {
-            buckets: [
-                single_bucket(0, u64::MAX / 2 + 1),
-                single_bucket(1, u64::MAX / 2 + 1),
-            ],
+            buckets: [single_bucket(0, 1_u64), single_bucket(1, u64::MAX)],
             samples: 1_000,
             quality: Quality::Complete,
         };
@@ -405,8 +402,69 @@ mod tests {
             hist.update(s).unwrap();
         }
         let snap = hist.snapshot();
+        // Bins are `[-32768,-21](1), [-20,-11](2), [-10,-1](1), [0,9](2), [10,19](2), [20,32767](1)`.
         let th = TailOutlierThresholds::new(-20, -10, 10, 20).unwrap();
         let out = tail_outlier_counts(&snap, th).unwrap();
+        assert_eq!(
+            out.lower_outliers,
+            CountBounds {
+                minimum: 1,
+                maximum: 1
+            }
+        );
+        assert_eq!(
+            out.lower_tail,
+            CountBounds {
+                minimum: 3,
+                maximum: 4
+            }
+        );
+        assert_eq!(
+            out.upper_tail,
+            CountBounds {
+                minimum: 3,
+                maximum: 3
+            }
+        );
+        assert_eq!(
+            out.upper_outliers,
+            CountBounds {
+                minimum: 0,
+                maximum: 1
+            }
+        );
+
+        let split_th = TailOutlierThresholds::new(-15, -5, 5, 15).unwrap();
+        let split_out = tail_outlier_counts(&snap, split_th).unwrap();
+        assert_eq!(
+            split_out.lower_outliers,
+            CountBounds {
+                minimum: 1,
+                maximum: 3
+            }
+        );
+        assert_eq!(
+            split_out.lower_tail,
+            CountBounds {
+                minimum: 3,
+                maximum: 4
+            }
+        );
+        assert_eq!(
+            split_out.upper_tail,
+            CountBounds {
+                minimum: 3,
+                maximum: 5
+            }
+        );
+        assert_eq!(
+            split_out.upper_outliers,
+            CountBounds {
+                minimum: 1,
+                maximum: 3
+            }
+        );
+
         let check = |b: CountBounds<u32>, exact: usize| {
             assert!(b.minimum <= exact as u32 && exact as u32 <= b.maximum);
         };
@@ -422,6 +480,22 @@ mod tests {
         check(
             out.upper_outliers,
             samples.iter().filter(|&&v| v > 20).count(),
+        );
+        check(
+            split_out.lower_outliers,
+            samples.iter().filter(|&&v| v < -15).count(),
+        );
+        check(
+            split_out.lower_tail,
+            samples.iter().filter(|&&v| v <= -5).count(),
+        );
+        check(
+            split_out.upper_tail,
+            samples.iter().filter(|&&v| v >= 5).count(),
+        );
+        check(
+            split_out.upper_outliers,
+            samples.iter().filter(|&&v| v > 15).count(),
         );
 
         // Strict thresholds at `MIN` and `MAX` have zero possible outliers across signed/unsigned words.

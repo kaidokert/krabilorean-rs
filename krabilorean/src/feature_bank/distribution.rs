@@ -264,12 +264,14 @@ impl<C> NoDistribution<C> {
 
 /// Empty bucket view returned by [`NoDistribution`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct NoDistributionSnapshot;
+pub struct NoDistributionSnapshot<C, S>(PhantomData<fn() -> (C, S)>);
+
+const _: () = assert!(size_of::<NoDistributionSnapshot<u32, i16>>() == 0);
 
 c0nst::c0nst! {
     c0nst impl<C> crate::sealed::BankDistribution for NoDistribution<C> {}
 
-    c0nst impl<C: CounterWord, S: SampleValue> BucketView<C, S> for NoDistributionSnapshot {
+    c0nst impl<C: CounterWord, S: SampleValue> BucketView<C, S> for NoDistributionSnapshot<C, S> {
         fn bucket_slots(&self) -> usize {
             0
         }
@@ -287,15 +289,18 @@ c0nst::c0nst! {
         }
     }
 
-    c0nst impl crate::sealed::ExactBucketView for NoDistributionSnapshot {}
-    c0nst impl<C: CounterWord, S: SampleValue> ExactBucketView<C, S> for NoDistributionSnapshot {}
+    c0nst impl<C, S> crate::sealed::ExactBucketView for NoDistributionSnapshot<C, S> {}
+    c0nst impl<C: CounterWord, S: SampleValue> ExactBucketView<C, S>
+        for NoDistributionSnapshot<C, S>
+    {
+    }
 
     c0nst impl<C: CounterWord, S: SampleValue> Distribution<S> for NoDistribution<C> {
         type Class = ();
         type State = ();
         type Counter = C;
         type Snapshot<'a>
-            = NoDistributionSnapshot
+            = NoDistributionSnapshot<C, S>
         where
             Self: 'a;
 
@@ -339,7 +344,7 @@ c0nst::c0nst! {
         }
 
         fn snapshot<'a>(&self, _state: &'a Self::State, _: Internal) -> Self::Snapshot<'a> {
-            NoDistributionSnapshot
+            NoDistributionSnapshot(PhantomData)
         }
     }
 }
@@ -1267,22 +1272,10 @@ mod tests {
         let other_none = IncrementalDistribution::new(NoDistribution::<u16>::new());
         none.merge(&other_none).unwrap();
         let snap = none.snapshot();
-        assert_eq!(
-            <NoDistributionSnapshot as BucketView<u16, i16>>::bucket_slots(&snap),
-            0
-        );
-        assert_eq!(
-            <NoDistributionSnapshot as BucketView<u16, i16>>::bucket(&snap, 0),
-            None
-        );
-        assert_eq!(
-            <NoDistributionSnapshot as BucketView<u16, i16>>::samples(&snap),
-            0
-        );
-        assert_eq!(
-            <NoDistributionSnapshot as BucketView<u16, i16>>::quality(&snap),
-            Quality::Complete
-        );
+        assert_eq!(snap.bucket_slots(), 0);
+        assert_eq!(snap.bucket(0), None);
+        assert_eq!(snap.samples(), 0);
+        assert_eq!(snap.quality(), Quality::Complete);
         none.reset();
 
         assert_eq!(size_of::<LinearClass>(), 4);
@@ -1324,6 +1317,8 @@ mod tests {
         dist.evict_and_update(Some(8), -9).unwrap();
         assert_eq!((dist.snapshot().below, dist.snapshot().above), (2, 1));
         assert_eq!(dist.evict_and_update(None, 0), Ok(()));
+        assert_eq!(dist.snapshot().samples, 8);
+        assert_eq!(dist.snapshot().counts, &[1, 1, 2, 1]);
 
         // Mismatched bounds refuse merge transactionally.
         let other = IncrementalDistribution::new(
@@ -1545,10 +1540,14 @@ mod tests {
             sp.merge(&sp2).unwrap();
             assert_eq!(sp.snapshot().samples(), 5);
 
-            // Mid-merge `CapacityExceeded` after an earlier matching key was summed rolls back.
-            sp2.update(S::MIN).unwrap();
+            // Mid-merge `CapacityExceeded` after an earlier matching key was summed rolls back:
+            // `mid` precedes `fifth`, so `mid` increments first before `fifth` overflows `SLOTS`.
+            let fifth = S::try_from_i64(S::MIN.to_i64() + 64).unwrap();
+            let mut sp_cap = IncrementalDistribution::new(policy);
+            sp_cap.update(mid).unwrap();
+            sp_cap.update(fifth).unwrap();
             let before_cap_merge = sp;
-            assert_eq!(sp.merge(&sp2), Err(Error::CapacityExceeded));
+            assert_eq!(sp.merge(&sp_cap), Err(Error::CapacityExceeded));
             assert_eq!(sp, before_cap_merge);
 
             // Merging a disjoint new key into a non-full table inserts it in sorted order.

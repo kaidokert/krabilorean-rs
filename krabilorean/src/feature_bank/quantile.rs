@@ -632,6 +632,7 @@ mod tests {
         NoQuantiles::remove::<u8, i16>(&mut (), 1, token).unwrap();
         let mut q = Quantiles::<4>::empty::<u8, i16>(token);
         Quantiles::<4>::update::<u8, i16>(&mut q, 1, token).unwrap();
+        assert_eq!(q.snapshot().samples(), 1);
         Quantiles::<4>::remove::<u8, i16>(&mut q, 1, token).unwrap();
         assert_eq!(q.snapshot().samples(), 0);
 
@@ -688,7 +689,9 @@ mod tests {
                 .estimate(Quantile::new(1, 2).unwrap())
                 .unwrap()
                 .unwrap();
-            let exact = sorted[est.rank as usize];
+            let expected_rank = (deque.len() as u32 - 1) / 2;
+            assert_eq!(est.rank, expected_rank);
+            let exact = sorted[expected_rank as usize];
             assert!(est.values.lower() <= exact && exact <= est.values.upper());
             assert!(
                 (i32::from(exact) - i32::from(est.midpoint)).unsigned_abs()
