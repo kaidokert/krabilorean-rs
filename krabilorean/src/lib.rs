@@ -38,6 +38,7 @@ pub mod arithmetic;
 pub mod capture;
 pub mod distribution;
 pub mod error;
+pub mod feature_bank;
 pub mod fixed_point;
 pub mod float;
 pub mod histogram;
@@ -431,6 +432,8 @@ mod sealed {
             ) -> Result<Self, crate::Error>;
         }
 
+        pub c0nst trait BankDistribution {}
+        pub c0nst trait BankQuantiles {}
         pub c0nst trait FractalSlot {}
     }
 
@@ -1139,6 +1142,34 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0599
     //! use krabilorean::windowed::fractal::FractalBuilder;
     //! let _ = FractalBuilder::<16, 0, i16>::new([]).unwrap().katz().katz();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::quantile::QuantileSketch;
+    //! let _ = QuantileSketch::<3, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::distribution::SparseHistogram;
+    //! let _ = SparseHistogram::<4, 8, u32, i8>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::distribution::SparseHistogram;
+    //! let _ = SparseHistogram::<0, 0, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::distribution::PowerOfTwoHistogram;
+    //! let _ = PowerOfTwoHistogram::<33, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::distribution::LinearHistogram;
+    //! use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
+    //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
+    //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("valid");
+    //! let _ = LinearHistogram::<32, u32, i16, _>::new(precomputed);
     //! ```
 }
 
