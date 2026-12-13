@@ -431,7 +431,20 @@ pub(crate) const fn log2_q16_u32(value: u32) -> u32 {
         return 0;
     }
     let integer = 31_u32 - value.leading_zeros();
-    let mut normalized = value << (31 - integer);
+    (integer << 16) | fraction_q16_u32(value << (31 - integer))
+}
+
+/// Truncated `log2(value)` in unsigned Q16 (31-bit mantissa); `0` for `value <= 1`.
+pub(crate) const fn log2_q16_u64(value: u64) -> u32 {
+    if value <= u32::MAX as u64 {
+        return log2_q16_u32(value as u32);
+    }
+    let integer = 63_u32 - value.leading_zeros();
+    (integer << 16) | fraction_q16_u32((value >> (integer - 31)) as u32)
+}
+
+#[inline(always)]
+const fn fraction_q16_u32(mut normalized: u32) -> u32 {
     let mut fraction = 0_u32;
     let mut bit = 0_u32;
     while bit < 16 {
@@ -443,7 +456,7 @@ pub(crate) const fn log2_q16_u32(value: u32) -> u32 {
         normalized = (squared >> 31) as u32;
         bit += 1;
     }
-    (integer << 16) | fraction
+    fraction
 }
 
 /// Truncated `log2(value)` in unsigned Q16 (63-bit mantissa); `0` for `value <= 1`.
@@ -1183,6 +1196,49 @@ mod tests {
             assert_eq!(log2_q16_u128(1_u128 << exponent), exponent << 16);
         }
         assert_eq!(log2_q16_u128(u128::MAX), (127 << 16) | 0xFFFF);
+
+        const LOG64_ZERO: u32 = super::log2_q16_u64(0);
+        const LOG64_MAX: u32 = super::log2_q16_u64(u64::MAX);
+        assert_eq!(LOG64_ZERO, 0);
+        assert_eq!(LOG64_MAX, (63 << 16) | 0xFFFF);
+        assert_eq!(
+            super::log2_q16_u64(u64::from(u32::MAX)),
+            log2_q16_u32(u32::MAX)
+        );
+        for exponent in 0..64_u32 {
+            assert_eq!(super::log2_q16_u64(1_u64 << exponent), exponent << 16);
+        }
+        for sample in [3_u32, 5, 7, 10, 100, 65_537, u32::MAX] {
+            assert_eq!(
+                super::log2_q16_u64(u64::from(sample) << 32),
+                log2_q16_u32(sample) + (32 << 16)
+            );
+        }
+        let mut prev64 = 0_u32;
+        for sample in [
+            0_u64,
+            1,
+            u64::from(u32::MAX) - 1,
+            u64::from(u32::MAX),
+            1_u64 << 32,
+            (1_u64 << 32) + 1,
+            (1_u64 << 32) + 0x1234_5678,
+            (3_u64 << 40) | 0xdead_beef,
+            (1_u64 << 53) - 1,
+            (1_u64 << 63) + 0x1234_5678_9abc,
+            u64::MAX,
+        ] {
+            let actual = super::log2_q16_u64(sample);
+            assert!(actual >= prev64, "non-monotonic at {sample}");
+            prev64 = actual;
+            if sample > 1 {
+                let wide = log2_q16_u128(u128::from(sample));
+                assert!(
+                    actual <= wide && wide - actual <= 1,
+                    "sample={sample} actual={actual} wide={wide}"
+                );
+            }
+        }
 
         for (sample, expected) in [
             (3_u128, 103_872_u32),
