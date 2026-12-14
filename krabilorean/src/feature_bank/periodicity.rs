@@ -184,6 +184,33 @@ pub struct CenteredArtifact {
 }
 
 impl CenteredArtifact {
+    pub(crate) const fn from_scalar_sums(
+        samples: NonZeroU32,
+        sum: i64,
+        sum_of_squares: u64,
+    ) -> Result<Self, Error> {
+        let count = samples.get() as u128;
+        let abs_sum = sum.unsigned_abs() as u128;
+        // `count <= u32::MAX` and `abs_sum <= 2^63`, so `count^2 * sum_of_squares < 2^128`
+        // and `abs_sum^2 <= 2^126 < u128::MAX` never overflow.
+        let left = (count * count) * (sum_of_squares as u128);
+        let squared_sum = abs_sum * abs_sum;
+        let Some(right) = count.checked_mul(squared_sum) else {
+            return Err(Error::Overflow);
+        };
+        let Some(energy) = left.checked_sub(right) else {
+            return Err(Error::Overflow);
+        };
+        if energy > u64::MAX as u128 {
+            return Err(Error::Overflow);
+        }
+        Ok(Self {
+            samples: samples.get(),
+            sum,
+            energy: energy as u64,
+        })
+    }
+
     /// Returns the represented sample count.
     pub const fn samples(self) -> u32 {
         self.samples
@@ -1928,6 +1955,32 @@ mod tests {
         );
 
         assert_eq!(require_correlation(None), Err(Error::InvalidConfiguration));
+
+        // `CenteredArtifact::from_scalar_sums` agrees with `centered_artifact` and refuses overflow.
+        let sum_sq: u64 = samples
+            .iter()
+            .map(|&s| (i64::from(s) * i64::from(s)) as u64)
+            .sum();
+        assert_eq!(
+            CenteredArtifact::from_scalar_sums(
+                NonZeroU32::new(art.samples()).unwrap(),
+                art.sum(),
+                sum_sq,
+            ),
+            Ok(art)
+        );
+        assert_eq!(
+            CenteredArtifact::from_scalar_sums(NonZeroU32::MAX, i64::MIN, u64::MAX),
+            Err(Error::Overflow)
+        );
+        assert_eq!(
+            CenteredArtifact::from_scalar_sums(NonZeroU32::new(4).unwrap(), 100, 1),
+            Err(Error::Overflow)
+        );
+        assert_eq!(
+            CenteredArtifact::from_scalar_sums(NonZeroU32::new(1_000_000).unwrap(), 0, u64::MAX),
+            Err(Error::Overflow)
+        );
     }
 
     #[cfg(feature = "nightly")]
