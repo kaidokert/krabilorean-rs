@@ -1991,22 +1991,22 @@ mod tests {
             },
             {
                 let mut c = base_cfg;
-                c.tail_outliers = TailOutlierThresholds::new(-1001, -500, 500, 1000).unwrap();
+                c.tail_outliers = TailOutlierThresholds::new(-2_001, -500, 500, 2_000).unwrap();
                 c
             },
             {
                 let mut c = base_cfg;
-                c.tail_outliers = TailOutlierThresholds::new(-1000, -499, 500, 1000).unwrap();
+                c.tail_outliers = TailOutlierThresholds::new(-2_000, -499, 500, 2_000).unwrap();
                 c
             },
             {
                 let mut c = base_cfg;
-                c.tail_outliers = TailOutlierThresholds::new(-1000, -500, 501, 1000).unwrap();
+                c.tail_outliers = TailOutlierThresholds::new(-2_000, -500, 501, 2_000).unwrap();
                 c
             },
             {
                 let mut c = base_cfg;
-                c.tail_outliers = TailOutlierThresholds::new(-1000, -500, 500, 1001).unwrap();
+                c.tail_outliers = TailOutlierThresholds::new(-2_000, -500, 500, 2_001).unwrap();
                 c
             },
         ];
@@ -2875,10 +2875,13 @@ mod tests {
             );
         }
 
-        // Defensive internal branches (`opt_overflow`, `slice_at`, wrapped `ProspectiveSuffix`,
-        // `centered_artifact_from_scalars` empty and separate sum/sum_of_squares overflow).
+        // Defensive internal branches (`opt_overflow`, `slice_at`, `write_at`, wrapped
+        // `ProspectiveSuffix`, `centered_artifact_from_scalars` empty and separate overflow).
         assert_eq!(opt_overflow::<u64>(None), Err(Error::Overflow));
         assert_eq!(slice_at(&[1_u8], 1), None);
+        let mut buf = [1_u8];
+        write_at(&mut buf, 1, 9);
+        assert_eq!(buf, [1_u8]);
         let ring = ProspectiveRingView {
             storage: &[10_i16, 20, 30, 40],
             target: 3,
