@@ -2,6 +2,7 @@
 
 mod compact;
 pub mod diagnostic;
+pub mod dynamics;
 pub mod fractal;
 pub mod shape;
 pub mod spectral;
