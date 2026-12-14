@@ -3,6 +3,7 @@
 //! Exact `i64` evaluation admits 8- and 16-bit words; personality evaluators admit any
 //! [`PersonalityWord`] within their own magnitude and length envelopes.
 
+use core::marker::PhantomData;
 use core::mem::size_of;
 use core::num::{NonZeroU8, NonZeroU32};
 
@@ -64,6 +65,7 @@ c0nst::c0nst! {
         #[allow(private_interfaces)]
         fn read(
             cache: Self::Cache,
+            current_revision: u64,
             current_samples: u64,
             internal: Internal,
         ) -> Option<Fresh<PeriodicityResult>>;
@@ -107,7 +109,7 @@ c0nst::c0nst! {
         }
 
         #[inline(always)]
-        fn read(_: (), _: u64, _: Internal) -> Option<Fresh<PeriodicityResult>> {
+        fn read(_: (), _: u64, _: u64, _: Internal) -> Option<Fresh<PeriodicityResult>> {
             None
         }
 
@@ -144,6 +146,9 @@ c0nst::c0nst! {
             samples_seen: u64,
             _: Internal,
         ) -> Result<(), Error> {
+            if cache.is_older_revision(revision) {
+                return Err(Error::ViewContractViolation);
+            }
             let value = const_try!(evaluate_admitted_with_artifact::<MIN_PERIOD, MAX_PERIOD, S>(
                 samples, artifact,
             ));
@@ -154,10 +159,11 @@ c0nst::c0nst! {
         #[inline(always)]
         fn read(
             cache: Self::Cache,
+            current_revision: u64,
             current_samples: u64,
             _: Internal,
         ) -> Option<Fresh<PeriodicityResult>> {
-            cache.fresh(current_samples)
+            cache.fresh(current_revision, current_samples)
         }
 
         #[inline(always)]
@@ -191,6 +197,29 @@ impl CenteredArtifact {
     /// Returns the exact sum of squared centered values `N * x[i] - sum`.
     pub const fn energy(self) -> u64 {
         self.energy
+    }
+}
+
+/// Sample view bound to its exact centered artifact for reused periodicity evaluation.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CenteredWindow<'a, V: ?Sized, S> {
+    samples: &'a V,
+    artifact: CenteredArtifact,
+    word: PhantomData<fn() -> S>,
+}
+
+impl<V: ?Sized, S> Copy for CenteredWindow<'_, V, S> {}
+
+impl<V: ?Sized, S> Clone for CenteredWindow<'_, V, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<V: ?Sized, S> CenteredWindow<'_, V, S> {
+    /// Returns the owned centered artifact summary.
+    pub const fn artifact(self) -> CenteredArtifact {
+        self.artifact
     }
 }
 
@@ -752,14 +781,30 @@ c0nst::c0nst! {
         })
     }
 
-    /// Evaluates exact periodicity over `MIN_PERIOD..=MAX_PERIOD` while reusing an existing artifact.
+    /// Binds `samples` to its exact centered artifact in two bounded passes.
+    pub c0nst fn centered_window<
+        'a,
+        S: [c0nst] PersonalityWord,
+        V: [c0nst] SampleView<S> + ?Sized,
+    >(
+        samples: &'a V,
+    ) -> Result<CenteredWindow<'a, V, S>, Error> {
+        let artifact = const_try!(centered_artifact(samples));
+        Ok(CenteredWindow {
+            samples,
+            artifact,
+            word: PhantomData,
+        })
+    }
+
+    /// Evaluates exact periodicity over `MIN_PERIOD..=MAX_PERIOD` while reusing a bound centered window.
     pub c0nst fn evaluate_with_artifact<
         const MIN_PERIOD: usize,
         const MAX_PERIOD: usize,
         S: [c0nst] PersonalityWord,
+        V: [c0nst] SampleView<S> + ?Sized,
     >(
-        samples: &(impl [c0nst] SampleView<S> + ?Sized),
-        artifact: CenteredArtifact,
+        window: CenteredWindow<'_, V, S>,
     ) -> Result<PeriodicityResult, Error> {
         const {
             assert!(
@@ -767,7 +812,10 @@ c0nst::c0nst! {
                 "exact periodicity is proven for 8- and 16-bit words only"
             );
         }
-        evaluate_admitted_with_artifact::<MIN_PERIOD, MAX_PERIOD, S>(samples, artifact)
+        evaluate_admitted_with_artifact::<MIN_PERIOD, MAX_PERIOD, S>(
+            window.samples,
+            window.artifact,
+        )
     }
 
     pub(crate) c0nst fn evaluate_admitted_with_artifact<
@@ -834,8 +882,8 @@ c0nst::c0nst! {
         samples: &(impl [c0nst] SampleView<S> + ?Sized),
     ) -> Result<PeriodicityResult, Error> {
         const_try!(validate_bounds::<MIN_PERIOD, MAX_PERIOD>(samples.len()));
-        let artifact = const_try!(centered_artifact(samples));
-        evaluate_with_artifact::<MIN_PERIOD, MAX_PERIOD, S>(samples, artifact)
+        let window = const_try!(centered_window(samples));
+        evaluate_with_artifact::<MIN_PERIOD, MAX_PERIOD, S, _>(window)
     }
 
     c0nst fn correlation<S: [c0nst] PersonalityWord>(
@@ -876,6 +924,10 @@ mod tests {
         BlockScalePlan, BlockScaled32, BoundedExact64, LimbExact32, NearestTiesAway, TowardZero,
     };
 
+    fn assert_clone_eq<T: Clone + Eq + core::fmt::Debug>(value: T) {
+        assert_eq!(value.clone(), value);
+    }
+
     fn oracle_lag_product<S: PersonalityWord>(samples: &[S], lag: usize) -> (i128, i128) {
         let n = samples.len() as i128;
         let sum: i128 = samples.iter().map(|s| i128::from(s.to_i64())).sum();
@@ -894,6 +946,36 @@ mod tests {
 
     fn oracle_q30<S: PersonalityWord>(samples: &[S], lag: usize) -> i32 {
         let (prod, energy) = oracle_lag_product(samples, lag);
+        ((prod << 30) / energy) as i32
+    }
+
+    fn block_oracle_q30(samples: &[i32], shift: u32, nearest_ties_away: bool, lag: usize) -> i32 {
+        assert!(shift > 0);
+        let n = samples.len() as i128;
+        let sum: i128 = samples.iter().map(|&s| i128::from(s)).sum();
+        let rounded: std::vec::Vec<i128> = samples
+            .iter()
+            .map(|&s| {
+                let value = n * i128::from(s) - sum;
+                let mag = value.unsigned_abs();
+                let shifted = if nearest_ties_away {
+                    (mag + (1_u128 << (shift - 1))) >> shift
+                } else {
+                    mag >> shift
+                };
+                if value < 0 {
+                    -(shifted as i128)
+                } else {
+                    shifted as i128
+                }
+            })
+            .collect();
+        let energy: i128 = rounded.iter().map(|&r| r * r).sum();
+        let prod: i128 = rounded[..rounded.len() - lag]
+            .iter()
+            .zip(&rounded[lag..])
+            .map(|(&l, &r)| l * r)
+            .sum();
         ((prod << 30) / energy) as i32
     }
 
@@ -931,15 +1013,15 @@ mod tests {
                 .collect();
 
             let art = centered_artifact(&samples[..]).unwrap();
+            let win = centered_window(&samples[..]).unwrap();
+            assert_clone_eq(win);
+            assert_eq!(win.artifact(), art);
             assert_eq!(art.samples(), 48);
             assert_eq!(art.sum(), samples.iter().map(|s| s.to_i64()).sum::<i64>());
             assert!(art.energy() > 0);
 
             let res = evaluate::<2, 20, S>(&samples[..]).unwrap();
-            assert_eq!(
-                res,
-                evaluate_with_artifact::<2, 20, S>(&samples[..], art).unwrap()
-            );
+            assert_eq!(res, evaluate_with_artifact::<2, 20, S, _>(win).unwrap());
             let expected_peak = PeriodicityPeak {
                 lag: NonZeroU8::new(8).unwrap(),
                 strength_q30: oracle_q30(&samples, 8),
@@ -1339,7 +1421,7 @@ mod tests {
         assert_eq!(bounded.result, exact);
 
         // Shifted block-scaled evaluation (both `NearestTiesAway` and `TowardZero`) tracks peak,
-        // harmonic, and exact per-lag error envelope verified against individual correlations and `i128`.
+        // harmonic, Q30 values, and max error bound verified against independent `i128` oracles.
         let big: std::vec::Vec<i32> = [
             0_i32, 70_000, 100_000, 70_000, 0, -70_000, -100_000, -70_000,
         ]
@@ -1351,35 +1433,41 @@ mod tests {
             block_scaled_window::<8, NearestTiesAway, i32, _>(&big[..], 100_000).unwrap();
         let shifted =
             evaluate_block_scaled::<2, 12, 8, NearestTiesAway, i32>(&big[..], 100_000).unwrap();
-        let mut expected_max_err = BinaryErrorBound32 {
-            numerator: 0,
-            binary_exponent: shifted.artifact.energy().absolute_error.binary_exponent,
-        };
+        let expected_exp = shifted.artifact.energy().absolute_error.binary_exponent;
+        let mut expected_max_num = 0_u32;
+        let mut lag16_num = 0_u32;
         for lag in (2_u8..=12).chain(core::iter::once(16_u8)) {
             let corr = shifted_win
                 .correlation(NonZeroU32::new(u32::from(lag)).unwrap())
                 .unwrap();
-            expected_max_err = max_error(expected_max_err, corr.centered_product.absolute_error);
+            let bound = corr.centered_product.absolute_error;
+            assert_eq!(bound.binary_exponent, expected_exp);
+            if bound.numerator > expected_max_num {
+                expected_max_num = bound.numerator;
+            }
+            if lag == 16 {
+                lag16_num = bound.numerator;
+            }
             let (exact_prod, _) = oracle_lag_product(&big, usize::from(lag));
             let repr = i128::from(corr.centered_product.significand)
                 << corr.centered_product.binary_exponent;
             let err_abs = (exact_prod - repr).unsigned_abs();
-            let bound = corr.centered_product.absolute_error;
             assert!(bound.binary_exponent >= 0);
             assert!(err_abs <= u128::from(bound.numerator) << bound.binary_exponent);
         }
-        assert!(expected_max_err.numerator > 0);
-        assert_eq!(shifted.maximum_lag_product_error, expected_max_err);
-        let lag8_q30 = shifted_win
-            .correlation(NonZeroU32::new(8).unwrap())
-            .unwrap()
-            .correlation_q30
-            .unwrap();
-        let lag16_q30 = shifted_win
-            .correlation(NonZeroU32::new(16).unwrap())
-            .unwrap()
-            .correlation_q30
-            .unwrap();
+        assert!(expected_max_num > lag16_num);
+        assert_eq!(
+            shifted.maximum_lag_product_error,
+            BinaryErrorBound32 {
+                numerator: expected_max_num,
+                binary_exponent: expected_exp,
+            }
+        );
+        let shift_bits = shifted.artifact.plan().binary_shift().get();
+        let lag8_q30 = block_oracle_q30(&big, shift_bits, true, 8);
+        let lag16_q30 = block_oracle_q30(&big, shift_bits, true, 16);
+        assert!((i64::from(lag8_q30) - i64::from(oracle_q30(&big, 8))).abs() < (1 << 24));
+        assert!((i64::from(lag16_q30) - i64::from(oracle_q30(&big, 16))).abs() < (1 << 24));
         assert_eq!(
             shifted.result,
             PeriodicityResult::Defined(PeriodicityFeatures {
@@ -1400,36 +1488,26 @@ mod tests {
             })
         );
 
-        let tz_win = block_scaled_window::<8, TowardZero, i32, _>(&big[..], 100_000).unwrap();
         let tz_eval =
             evaluate_block_scaled::<2, 12, 8, TowardZero, i32>(&big[..], 100_000).unwrap();
+        let tz_shift = tz_eval.artifact.plan().binary_shift().get();
+        let tz_lag8_q30 = block_oracle_q30(&big, tz_shift, false, 8);
+        let tz_lag16_q30 = block_oracle_q30(&big, tz_shift, false, 16);
         assert!(tz_eval.maximum_lag_product_error.numerator > 0);
         assert_eq!(
             tz_eval.result,
             PeriodicityResult::Defined(PeriodicityFeatures {
                 strongest_positive: Some(PeriodicityPeak {
                     lag: NonZeroU8::new(8).unwrap(),
-                    strength_q30: tz_win
-                        .correlation(NonZeroU32::new(8).unwrap())
-                        .unwrap()
-                        .correlation_q30
-                        .unwrap(),
+                    strength_q30: tz_lag8_q30,
                 }),
                 first_local_maximum: Some(PeriodicityPeak {
                     lag: NonZeroU8::new(8).unwrap(),
-                    strength_q30: tz_win
-                        .correlation(NonZeroU32::new(8).unwrap())
-                        .unwrap()
-                        .correlation_q30
-                        .unwrap(),
+                    strength_q30: tz_lag8_q30,
                 }),
                 first_harmonic: Some(HarmonicCorrelation {
                     lag: NonZeroU8::new(16).unwrap(),
-                    correlation_q30: tz_win
-                        .correlation(NonZeroU32::new(16).unwrap())
-                        .unwrap()
-                        .correlation_q30
-                        .unwrap(),
+                    correlation_q30: tz_lag16_q30,
                 }),
                 evaluated_lags: NonZeroU8::new(11).unwrap(),
                 quality: Quality::Approximate,
@@ -1704,21 +1782,22 @@ mod tests {
         let art = centered_artifact(&samples[..]).unwrap();
         NoPeriodicity::refresh(&mut (), &samples[..], art, 1, 8, token).unwrap();
         NoPeriodicity::refresh(&mut (), &[0_i32; 257][..], art, 2, 257, token).unwrap();
-        assert_eq!(NoPeriodicity::read((), 8, token), None);
+        assert_eq!(NoPeriodicity::read((), 1, 8, token), None);
         assert_eq!(NoPeriodicity::work(8, token), Ok(None));
         assert_eq!(NoPeriodicity::work(257, token), Ok(None));
 
         let mut cache = Periodicity::<2, 6>::empty(token);
-        assert_eq!(Periodicity::<2, 6>::read(cache, 8, token), None);
+        assert_eq!(Periodicity::<2, 6>::read(cache, 3, 8, token), None);
         Periodicity::<2, 6>::refresh(&mut cache, &samples[..], art, 3, 8, token).unwrap();
-        assert_eq!(Periodicity::<2, 6>::read(cache, 7, token), None);
+        assert_eq!(Periodicity::<2, 6>::read(cache, 2, 8, token), None);
+        assert_eq!(Periodicity::<2, 6>::read(cache, 3, 7, token), None);
         assert_eq!(
-            Periodicity::<2, 6>::read(cache, 8, token)
+            Periodicity::<2, 6>::read(cache, 3, 8, token)
                 .unwrap()
                 .age_samples,
             0
         );
-        let fresh = Periodicity::<2, 6>::read(cache, 10, token).unwrap();
+        let fresh = Periodicity::<2, 6>::read(cache, 5, 10, token).unwrap();
         assert_eq!(
             fresh,
             Fresh {
@@ -1729,8 +1808,13 @@ mod tests {
             }
         );
 
-        // Failing `Periodicity::refresh` preserves populated cache bit-identically.
+        // Failing or stale-revision `Periodicity::refresh` preserves populated cache bit-identically.
         let before_err = cache;
+        assert_eq!(
+            Periodicity::<2, 6>::refresh(&mut cache, &samples[..], art, 2, 8, token),
+            Err(Error::ViewContractViolation)
+        );
+        assert_eq!(cache, before_err);
         assert_eq!(
             Periodicity::<2, 6>::refresh(&mut cache, &samples[..4], art, 4, 9, token),
             Err(Error::ViewContractViolation)
@@ -1766,21 +1850,22 @@ mod tests {
             Err(Error::CapacityExceeded)
         );
 
-        // Mismatched artifact length, forged mismatched energy/sum, and cross-word worst case.
+        // Internal `evaluate_admitted_with_artifact` rejects length mismatch, forged energy/sum,
+        // and cross-word worst case without overflow.
         assert_eq!(
-            evaluate_with_artifact::<1, 4, i16>(&samples[..4], art),
+            evaluate_admitted_with_artifact::<1, 4, i16>(&samples[..4], art),
             Err(Error::ViewContractViolation)
         );
         let tiny_art = centered_artifact(&[0_i16, 0, 0, 0, 0, 0, 0, 1][..]).unwrap();
         assert_eq!(
-            evaluate_with_artifact::<1, 4, i16>(&[10_000_i16; 8][..], tiny_art),
+            evaluate_admitted_with_artifact::<1, 4, i16>(&[10_000_i16; 8][..], tiny_art),
             Err(Error::InvalidConfiguration)
         );
         let mut u16_extreme = [u16::MAX; 256];
         u16_extreme[255] = u16::MAX - 1;
         let u16_art = centered_artifact(&u16_extreme[..]).unwrap();
         assert_eq!(
-            evaluate_with_artifact::<1, 1, i16>(&[i16::MIN; 256][..], u16_art),
+            evaluate_admitted_with_artifact::<1, 1, i16>(&[i16::MIN; 256][..], u16_art),
             Err(Error::InvalidConfiguration)
         );
 
@@ -1810,33 +1895,35 @@ mod tests {
         );
         let fail_left = PassFailingView {
             data: &samples,
-            fail_at_call: 0,
+            fail_at_call: samples.len() * 2,
             calls: Cell::new(0),
         };
+        let left_win = centered_window(&fail_left).unwrap();
         assert_eq!(
-            evaluate_with_artifact::<1, 4, i16>(&fail_left, art),
+            evaluate_with_artifact::<1, 4, i16, _>(left_win),
             Err(Error::ViewContractViolation)
         );
         let fail_right = PassFailingView {
             data: &samples,
-            fail_at_call: 1,
+            fail_at_call: samples.len() * 2 + 1,
             calls: Cell::new(0),
         };
+        let right_win = centered_window(&fail_right).unwrap();
         assert_eq!(
-            evaluate_with_artifact::<1, 4, i16>(&fail_right, art),
+            evaluate_with_artifact::<1, 4, i16, _>(right_win),
             Err(Error::ViewContractViolation)
         );
-        // For `evaluate_with_artifact::<2, 2, i16>` on a 12-sample period-2 wave, lag 2 reads
-        // 10 pairs (20 calls), then harmonic lag 4 fails on call 20.
+        // For `evaluate_with_artifact::<2, 2, i16, _>` on a 12-sample period-2 wave, `centered_window`
+        // uses 24 calls, lag 2 reads 10 pairs (20 calls), then harmonic lag 4 fails on call 44.
         let harm_wave = [10_i16, -10, 10, -10, 10, -10, 10, -10, 10, -10, 10, -10];
-        let harm_art = centered_artifact(&harm_wave[..]).unwrap();
         let fail_harm = PassFailingView {
             data: &harm_wave,
-            fail_at_call: 20,
+            fail_at_call: 44,
             calls: Cell::new(0),
         };
+        let harm_win = centered_window(&fail_harm).unwrap();
         assert_eq!(
-            evaluate_with_artifact::<2, 2, i16>(&fail_harm, harm_art),
+            evaluate_with_artifact::<2, 2, i16, _>(harm_win),
             Err(Error::ViewContractViolation)
         );
 
@@ -1855,11 +1942,15 @@ mod tests {
                 Ok(a) => a,
                 Err(_) => panic!(),
             };
+            let win = match centered_window(&samples) {
+                Ok(w) => w,
+                Err(_) => panic!(),
+            };
             let exact = match evaluate::<2, 10, i16>(&samples) {
                 Ok(res) => res,
                 Err(_) => panic!(),
             };
-            let reused = match evaluate_with_artifact::<2, 10, i16>(&samples, art) {
+            let reused = match evaluate_with_artifact::<2, 10, i16, _>(win) {
                 Ok(res) => res,
                 Err(_) => panic!(),
             };
@@ -1892,7 +1983,7 @@ mod tests {
             let token = Internal::new();
             NoPeriodicity::empty(token);
             if NoPeriodicity::refresh(&mut (), &samples, art, 1, 24, token).is_err()
-                || NoPeriodicity::read((), 24, token).is_some()
+                || NoPeriodicity::read((), 1, 24, token).is_some()
                 || !matches!(NoPeriodicity::work(24, token), Ok(None))
             {
                 panic!();
@@ -1903,7 +1994,7 @@ mod tests {
             {
                 panic!();
             }
-            let fresh = match Periodicity::<2, 10>::read(cache, 30, token) {
+            let fresh = match Periodicity::<2, 10>::read(cache, 7, 30, token) {
                 Some(f) => f,
                 None => panic!(),
             };
@@ -1941,6 +2032,7 @@ mod tests {
                         e.evaluated_lags.get(),
                         fresh.age_samples,
                         block_art.samples().get() == 24
+                            && win.artifact().samples() == 24
                             && ep.lag.get() == el.lag.get()
                             && ep.strength_q30 == rp.strength_q30
                             && ep.strength_q30 == bp.strength_q30

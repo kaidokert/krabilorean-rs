@@ -1179,9 +1179,8 @@ pub mod __compile_fail_doctests {
     //! ```
     //!
     //! ```compile_fail,E0080
-    //! use krabilorean::feature_bank::periodicity::{centered_artifact, evaluate_with_artifact};
-    //! let artifact = centered_artifact(&[0_u16; 8][..]).unwrap();
-    //! let _ = evaluate_with_artifact::<1, 4, u32>(&[0_u32; 8][..], artifact);
+    //! use krabilorean::feature_bank::periodicity::centered_window;
+    //! let _ = centered_window(&[0_u32; 8][..]);
     //! ```
     //!
     //! ```compile_fail,E0080

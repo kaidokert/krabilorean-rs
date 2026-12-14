@@ -48,10 +48,21 @@ impl<T: Copy> Cached<T> {
         }
     }
 
-    pub(crate) const fn fresh(self, current_samples: u64) -> Option<Fresh<T>> {
+    pub(crate) const fn is_older_revision(&self, revision: u64) -> bool {
+        self.value.is_some() && revision < self.evaluated_at_revision
+    }
+
+    pub(crate) const fn fresh(
+        self,
+        current_revision: u64,
+        current_samples: u64,
+    ) -> Option<Fresh<T>> {
         let Some(value) = self.value else {
             return None;
         };
+        if current_revision < self.evaluated_at_revision {
+            return None;
+        }
         let Some(age_samples) = current_samples.checked_sub(self.evaluated_at_samples) else {
             return None;
         };
