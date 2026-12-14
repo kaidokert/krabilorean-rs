@@ -526,6 +526,14 @@ c0nst::c0nst! {
         }
 
         #[allow(private_interfaces)]
+        fn same_slot(&self, _other: &Self, _internal: Internal) -> bool
+        where
+            S: [c0nst] PersonalityWord,
+        {
+            true
+        }
+
+        #[allow(private_interfaces)]
         fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             samples: &V,
@@ -1061,6 +1069,13 @@ c0nst::c0nst! {
             S: [c0nst] PersonalityWord,
         {
             Some(S::distance_to_u32(self.tolerance))
+        }
+
+        fn same_slot(&self, other: &Self, _: Internal) -> bool
+        where
+            S: [c0nst] PersonalityWord,
+        {
+            S::distance_to_u32(self.tolerance) == S::distance_to_u32(other.tolerance)
         }
 
         #[inline]
@@ -2292,6 +2307,24 @@ c0nst::c0nst! {
         E: Slot<MAX_LEN, SCALES, S>,
     > FractalProfile<MAX_LEN, SCALES, D, R, H, K, P, E, S>
     {
+        pub(crate) c0nst fn same_config(&self, other: &Self) -> bool
+        where
+            S: [c0nst] PersonalityWord,
+            E: [c0nst] Slot<MAX_LEN, SCALES, S>,
+        {
+            if !self.sample_entropy.same_slot(&other.sample_entropy, Internal::new()) {
+                return false;
+            }
+            let mut i = 0_usize;
+            while i < SCALES {
+                if self.scales[i] != other.scales[i] {
+                    return false;
+                }
+                i += 1;
+            }
+            true
+        }
+
         /// Returns machine-readable static and runtime semantics for selected algorithms.
         pub c0nst fn descriptor(&self) -> FractalProfileDescriptor<'_>
         where
