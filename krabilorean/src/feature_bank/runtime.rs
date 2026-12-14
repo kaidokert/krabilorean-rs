@@ -1160,6 +1160,24 @@ impl<
             .suffix(*configured),
         )
     }
+
+    pub(crate) const fn raw_horizon_at(
+        &self,
+        horizon: IndexBelow<HORIZONS>,
+    ) -> BankHorizonView<'frame, CAPACITY, S> {
+        let channel = self.channel;
+        let configured = *horizon.slot(&channel.config.horizons);
+        RingView {
+            storage: self.storage,
+            retained: channel.retained,
+            next_write: channel.next_write,
+        }
+        .suffix(configured)
+    }
+
+    pub(crate) const fn configured_horizon_at(&self, horizon: IndexBelow<HORIZONS>) -> usize {
+        *horizon.slot(&self.channel.config.horizons)
+    }
 }
 
 c0nst::c0nst! {

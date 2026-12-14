@@ -4,12 +4,15 @@
 pub mod adaptive;
 /// Features derived conservatively from ordered distribution buckets.
 pub mod derived;
+pub mod diagnostic;
 /// Incremental distributions shared across cumulative, interval, and rolling histories.
 pub mod distribution;
+pub mod fractal;
 pub mod periodicity;
 /// Complete-domain bounded rank sketch with exact eviction support.
 pub mod quantile;
 pub mod runtime;
+pub mod spectral;
 
 /// Cached feature value with source revision and accepted-sample age.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,5 +92,56 @@ impl<T: Copy> Cached<T> {
             }),
             None => None,
         }
+    }
+
+    pub(crate) const fn fresh_continuous(
+        self,
+        current_revision: u64,
+        current_samples: u64,
+    ) -> Option<Fresh<T>> {
+        let Some(value) = self.value else {
+            return None;
+        };
+        let Some(revision_delta) = current_revision.checked_sub(self.evaluated_at_revision) else {
+            return None;
+        };
+        let Some(age_samples) = current_samples.checked_sub(self.evaluated_at_samples) else {
+            return None;
+        };
+        if revision_delta != age_samples {
+            return None;
+        }
+        Some(Fresh {
+            value,
+            evaluated_at_revision: self.evaluated_at_revision,
+            evaluated_at_samples: self.evaluated_at_samples,
+            age_samples,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FrameSource {
+    channel_index: usize,
+    channel_id: u32,
+    channel_configuration_epoch: u32,
+    revision_offset: u64,
+}
+
+impl FrameSource {
+    pub(crate) const fn from_header(header: &runtime::FeatureFrameHeader) -> Self {
+        Self {
+            channel_index: header.channel_index,
+            channel_id: header.channel_id,
+            channel_configuration_epoch: header.channel_configuration_epoch,
+            revision_offset: header.channel_revision.wrapping_sub(header.samples_seen),
+        }
+    }
+
+    pub(crate) const fn matches(self, header: &runtime::FeatureFrameHeader) -> bool {
+        self.channel_index == header.channel_index
+            && self.channel_id == header.channel_id
+            && self.channel_configuration_epoch == header.channel_configuration_epoch
+            && self.revision_offset == header.channel_revision.wrapping_sub(header.samples_seen)
     }
 }

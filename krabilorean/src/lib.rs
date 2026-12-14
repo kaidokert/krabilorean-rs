@@ -1255,6 +1255,57 @@ pub mod __compile_fail_doctests {
     //!     [config],
     //! );
     //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::feature_bank::diagnostic::DiagnosticCache;
+    //! let _ = core::mem::size_of::<DiagnosticCache<16, 8, 1, u8, i32>>();
+    //! ```
+    //!
+    //! ```compile_fail,E0277
+    //! use krabilorean::feature_bank::spectral::SpectralCache;
+    //! use krabilorean::windowed::spectral::{PeriodicHann, Radix2Fft, RemoveMean};
+    //! let _ = core::mem::size_of::<SpectralCache<Radix2Fft, PeriodicHann, RemoveMean, 16, 1, i32>>();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::feature_bank::diagnostic::DiagnosticCache;
+    //! use krabilorean::windowed::diagnostic::{DiagnosticConfig, DiagnosticProfile};
+    //! let profile = DiagnosticProfile::<16, 4, u8, i16>::new(
+    //!     DiagnosticConfig::new(10, 1, -100, 100).unwrap(),
+    //! )
+    //! .unwrap();
+    //! let _ = DiagnosticCache::<16, 4, 0, u8, i16>::new(profile, NonZeroU32::MIN);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::feature_bank::fractal::FractalCache;
+    //! use krabilorean::windowed::fractal::FractalBuilder;
+    //! let profile = FractalBuilder::<16, 2, i16>::new([4, 8])
+    //!     .unwrap()
+    //!     .katz()
+    //!     .build()
+    //!     .unwrap();
+    //! let _ = FractalCache::<16, 2, 0, _, _, _, _, _, _, i16>::new(profile, 0, NonZeroU32::MIN);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::feature_bank::spectral::SpectralCache;
+    //! use krabilorean::windowed::spectral::{
+    //!     PeriodicHann, Radix2Fft, RemoveMean, SpectralConfig, SpectralProfile,
+    //! };
+    //! let profile = SpectralProfile::<Radix2Fft, PeriodicHann, RemoveMean, 16, i16>::new(
+    //!     SpectralConfig::new(8_000, 1, 2, 10).unwrap(),
+    //! )
+    //! .unwrap();
+    //! let _ = SpectralCache::<Radix2Fft, PeriodicHann, RemoveMean, 16, 0, i16>::new(
+    //!     profile,
+    //!     0,
+    //!     NonZeroU32::MIN,
+    //! );
+    //! ```
 }
 
 #[cfg(test)]
