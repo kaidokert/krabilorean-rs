@@ -11,7 +11,7 @@ use const_fixed::types::{I16F16, U16F16};
 use const_num_traits::Positive;
 
 use crate::arithmetic::{
-    UnsignedRatio, divide_nearest_i128_to_i32, divide_u128, isqrt, log2_q16_u128, shl_exact_i128,
+    UnsignedRatio, divide_nearest_i128_to_i64, divide_u128, isqrt, log2_q16_u128, shl_exact_i128,
     shl_exact_u128,
 };
 use crate::feature_bank::periodicity::{
@@ -66,7 +66,7 @@ pub enum DynamicsUndefined {
     InsufficientScales,
     /// Global fit or every candidate split has a segment with no abscissa variation.
     DegenerateRegression,
-    /// Usable points have zero global Q16 linear-fit residual.
+    /// Global Q16 linear fit has zero residual or no split improves on it.
     NoCrossoverEvidence,
 }
 
@@ -444,7 +444,9 @@ c0nst::c0nst! {
             self.evaluate_with_artifact(window, workspace, requirements.evaluated_lags)
         }
 
-        /// Evaluates Gaussian MI reusing a `window` built with this profile's scale plan and capacity.
+        /// Evaluates Gaussian MI reusing a `window` matching this profile's `scale_plan()`.
+        ///
+        /// Raw sample admission is enforced when `window` is constructed.
         pub c0nst fn evaluate_with_artifact<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             window: BlockCenteredWindow32<'_, SIGNIFICAND_BITS, R, V, S>,
@@ -1455,7 +1457,7 @@ const _: () = assert!(size_of::<DelayEmbeddingProfile<128, i16>>() == 1);
 const _: () = assert!(size_of::<Option<DelayEmbeddingProfile<128, i16>>>() == 1);
 
 impl<const MAX_LEN: usize, S: PersonalityWord> DelayEmbeddingProfile<MAX_LEN, S> {
-    /// Constructs a profile with `0 < delay < MAX_LEN <= MAX_VALIDATED_DYNAMICS_SAMPLES`.
+    /// Constructs a profile with `delay >= 1` and `delay + 2 <= MAX_LEN <= MAX_VALIDATED_DYNAMICS_SAMPLES`.
     pub const fn new(delay: usize) -> Result<Self, Error> {
         const {
             assert!(
@@ -1463,10 +1465,10 @@ impl<const MAX_LEN: usize, S: PersonalityWord> DelayEmbeddingProfile<MAX_LEN, S>
                 "the delay-embedding distances of S do not fit their u64 and u128 sums"
             );
         }
-        if MAX_LEN == 0
+        if MAX_LEN < 3
             || MAX_LEN > MAX_VALIDATED_DYNAMICS_SAMPLES
             || delay == 0
-            || delay >= MAX_LEN
+            || delay > MAX_LEN - 2
         {
             return Err(Error::InvalidConfiguration);
         }
@@ -1724,8 +1726,8 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
 
     /// Fits a two-segment log-log crossover to usable DFA squared-fluctuation points.
     ///
-    /// Returns [`Error::InvalidConfiguration`] if any usable point has zero scale, zero rational
-    /// numerator/denominator, or a scale smaller than an earlier usable point.
+    /// Returns [`Error::InvalidConfiguration`] if any usable point has non-increasing scale or
+    /// zero rational numerator/denominator.
     #[inline(never)]
     pub const fn evaluate_dfa(
         &self,
@@ -1738,10 +1740,9 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
         let mut src: &[DfaScalePoint] = points;
         while let [point, tail @ ..] = src {
             if point.usable {
-                if point.scale == 0
+                if point.scale <= prev_scale
                     || point.squared_fluctuation_numerator == 0
                     || point.squared_fluctuation_denominator == 0
-                    || point.scale < prev_scale
                 {
                     return Err(Error::InvalidConfiguration);
                 }
@@ -1764,8 +1765,8 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
 
     /// Fits a two-segment log-log crossover to usable rescaled-range points.
     ///
-    /// Returns [`Error::InvalidConfiguration`] if any usable point has zero scale, zero rescaled
-    /// range, or a scale smaller than an earlier usable point.
+    /// Returns [`Error::InvalidConfiguration`] if any usable point has non-increasing scale, zero
+    /// rescaled range, or zero `valid_blocks`.
     #[inline(never)]
     pub const fn evaluate_rescaled_range(
         &self,
@@ -1778,9 +1779,9 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
         let mut src: &[HurstScalePoint] = points;
         while let [point, tail @ ..] = src {
             if point.usable {
-                if point.scale == 0
+                if point.scale <= prev_scale
                     || point.mean_rescaled_range_q16 == 0
-                    || point.scale < prev_scale
+                    || point.valid_blocks == 0
                 {
                     return Err(Error::InvalidConfiguration);
                 }
@@ -1798,6 +1799,14 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
         }
         let (used, _) = coordinates.split_at(count);
         evaluate_crossover(used)
+    }
+}
+
+const fn narrow_i32(value: i64) -> Result<i32, Error> {
+    if value < i32::MIN as i64 || value > i32::MAX as i64 {
+        Err(Error::Overflow)
+    } else {
+        Ok(value as i32)
     }
 }
 
@@ -1849,7 +1858,14 @@ const fn evaluate_crossover(
             DynamicsUndefined::DegenerateRegression,
         ));
     };
-    let improvement = global.residual.saturating_sub(residual);
+    if residual >= global.residual {
+        return Ok(FluctuationCrossoverEvaluation::Undefined(
+            DynamicsUndefined::NoCrossoverEvidence,
+        ));
+    }
+    let low_slope = const_try!(narrow_i32(low.slope_q16));
+    let high_slope = const_try!(narrow_i32(high.slope_q16));
+    let improvement = global.residual - residual;
     let Some(scaled) = shl_exact_u128(improvement, 16) else {
         return Err(Error::Overflow);
     };
@@ -1859,8 +1875,8 @@ const fn evaluate_crossover(
         FluctuationCrossover {
             low_scale_end: low.last_scale,
             high_scale_start: high.first_scale,
-            low_slope: I16F16::from_bits(low.slope_q16),
-            high_slope: I16F16::from_bits(high.slope_q16),
+            low_slope: I16F16::from_bits(low_slope),
+            high_slope: I16F16::from_bits(high_slope),
             combined_residual_q32: residual,
             residual_reduction: U16F16::from_bits(reduction),
             usable_points: count as u32,
@@ -1873,7 +1889,7 @@ const fn evaluate_crossover(
 struct LineFit {
     first_scale: usize,
     last_scale: usize,
-    slope_q16: i32,
+    slope_q16: i64,
     residual: u128,
 }
 
@@ -1943,9 +1959,10 @@ const fn fit_line(segment: &[(i64, i64, usize)]) -> Result<Option<LineFit>, Erro
     let Some(shifted_num) = shl_exact_i128(numerator, 16) else {
         return Err(Error::Overflow);
     };
-    let Some(slope_q16) = divide_nearest_i128_to_i32(shifted_num, denominator) else {
+    let Some(slope_q16) = divide_nearest_i128_to_i64(shifted_num, denominator) else {
         return Err(Error::Overflow);
     };
+    // Cauchy-Schwarz (`sum_x^2 <= n_xx < 2^127`) keeps `|sum_x| < 2^63.5`, so `|slope_q16 * sum_x| < 2^126.5`.
     let projected_sum = (slope_q16 as i128) * sum_x;
     let intercept_numerator = const_try!(intercept_numerator_q16(sum_y, projected_sum));
     // `count >= 2` fits in `usize`, so `count << 16` is positive and fits `u128`.
@@ -2766,17 +2783,33 @@ mod tests {
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
+            DelayEmbeddingProfile::<2, i16>::new(1),
+            Err(Error::InvalidConfiguration)
+        );
+        assert_eq!(
             DelayEmbeddingProfile::<129, i16>::new(1),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            DelayEmbeddingProfile::<16, i16>::new(0),
+            DelayEmbeddingProfile::<8, i16>::new(0),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(
-            DelayEmbeddingProfile::<16, i16>::new(16),
+            DelayEmbeddingProfile::<8, i16>::new(7),
             Err(Error::InvalidConfiguration)
         );
+        assert_eq!(
+            DelayEmbeddingProfile::<8, i16>::new(8),
+            Err(Error::InvalidConfiguration)
+        );
+        let emb_edge = DelayEmbeddingProfile::<8, i16>::new(6).unwrap();
+        let mut edge_ws = DelayEmbeddingWorkspace::<8>::new();
+        assert!(matches!(
+            emb_edge
+                .evaluate(&[0_i16, 1, 2, 3, 4, 5, 6, 7][..], &mut edge_ws)
+                .unwrap(),
+            DelayEmbeddingEvaluation::Defined(s) if s.distances_q16.len() == 1
+        ));
 
         // Requirements empty and over-capacity errors.
         let gmi = GaussianMiProfile::<16, 4, i16>::new();
@@ -3067,9 +3100,15 @@ mod tests {
             ))
         );
 
-        // Malformed usable points (zero scale, zero value, or decreasing scale) are rejected.
+        // Malformed usable points (zero/duplicate/decreasing scale, zero value, or zero blocks) are rejected.
         let mut bad_dfa = dfa_points;
         bad_dfa[0].scale = 0;
+        assert_eq!(
+            profile.evaluate_dfa(&bad_dfa),
+            Err(Error::InvalidConfiguration)
+        );
+        bad_dfa = dfa_points;
+        bad_dfa[1].scale = bad_dfa[0].scale;
         assert_eq!(
             profile.evaluate_dfa(&bad_dfa),
             Err(Error::InvalidConfiguration)
@@ -3100,7 +3139,19 @@ mod tests {
             Err(Error::InvalidConfiguration)
         );
         bad_hurst = hurst_points;
+        bad_hurst[1].scale = bad_hurst[0].scale;
+        assert_eq!(
+            profile.evaluate_rescaled_range(&bad_hurst),
+            Err(Error::InvalidConfiguration)
+        );
+        bad_hurst = hurst_points;
         bad_hurst[1].mean_rescaled_range_q16 = 0;
+        assert_eq!(
+            profile.evaluate_rescaled_range(&bad_hurst),
+            Err(Error::InvalidConfiguration)
+        );
+        bad_hurst = hurst_points;
+        bad_hurst[1].valid_blocks = 0;
         assert_eq!(
             profile.evaluate_rescaled_range(&bad_hurst),
             Err(Error::InvalidConfiguration)
@@ -3110,6 +3161,69 @@ mod tests {
         assert_eq!(
             profile.evaluate_rescaled_range(&bad_hurst),
             Err(Error::InvalidConfiguration)
+        );
+
+        // Losing split with a slope outside `I16F16` does not abort a better representable split.
+        let p5 = FluctuationCrossoverProfile::<5>::new();
+        let steep_loser = [
+            HurstScalePoint {
+                scale: 65_536,
+                mean_rescaled_range_q16: 1,
+                valid_blocks: 1,
+                usable: true,
+            },
+            HurstScalePoint {
+                scale: 65_537,
+                mean_rescaled_range_q16: 2,
+                valid_blocks: 1,
+                usable: true,
+            },
+            HurstScalePoint {
+                scale: 131_072,
+                mean_rescaled_range_q16: 1,
+                valid_blocks: 1,
+                usable: true,
+            },
+            HurstScalePoint {
+                scale: 262_144,
+                mean_rescaled_range_q16: 16,
+                valid_blocks: 1,
+                usable: true,
+            },
+            HurstScalePoint {
+                scale: 524_288,
+                mean_rescaled_range_q16: 16,
+                valid_blocks: 1,
+                usable: true,
+            },
+        ];
+        assert!(matches!(
+            p5.evaluate_rescaled_range(&steep_loser).unwrap(),
+            FluctuationCrossoverEvaluation::Defined(c)
+                if c.low_scale_end == 131_072 && c.high_scale_start == 262_144
+        ));
+
+        // Winning split whose slope exceeds `I16F16` (positive or negative) still overflows.
+        assert_eq!(
+            evaluate_crossover(&[(0, 0, 1), (1, 1 << 20, 2), (10, 0, 3), (20, 0, 4)]),
+            Err(Error::Overflow)
+        );
+        assert_eq!(
+            evaluate_crossover(&[(0, 0, 1), (10, 0, 2), (20, 0, 3), (21, -(1 << 20), 4)]),
+            Err(Error::Overflow)
+        );
+
+        // Non-zero global residual where no split improves returns `NoCrossoverEvidence`.
+        assert_eq!(
+            evaluate_crossover(&[
+                (32_768, 1, 1),
+                (98_304, 2, 2),
+                (131_072, 1, 3),
+                (163_840, 0, 4),
+            ]),
+            Ok(FluctuationCrossoverEvaluation::Undefined(
+                DynamicsUndefined::NoCrossoverEvidence
+            ))
         );
 
         // Linear artifact has zero global residual -> `NoCrossoverEvidence`.
@@ -3211,7 +3325,7 @@ mod tests {
             shifted / i128::from(dx) + i128::from(2 * (shifted % i128::from(dx)) >= i128::from(dx));
         assert_eq!(
             fit_line(&[(0, 0, 1), (dx, dy, 2)]).map(|f| f.map(|v| v.slope_q16)),
-            Ok(Some(i32::try_from(nearest).unwrap()))
+            Ok(Some(i64::try_from(nearest).unwrap()))
         );
         assert_eq!(
             fit_line(&[(0, 0, 1), (1 << 55, 1 << 56, 2)]),
@@ -3274,9 +3388,9 @@ mod tests {
             fit_line(&[(1 << 62, 0, 1), (1 << 62, 0, 2), (1 << 62, 0, 3)]),
             Err(Error::Overflow)
         );
-        // 7. `slope_q16` overflow (`i32` narrowed quotient).
+        // 7. `slope_q16` overflow (`i64` narrowed quotient).
         assert_eq!(
-            fit_line(&[(0, 0, 1), (1, 1 << 20, 2)]),
+            fit_line(&[(0, 0, 1), (1, 1 << 50, 2)]),
             Err(Error::Overflow)
         );
         // 8. `intercept_q16` overflow (`|intercept| > i64::MAX`, negative and positive).
