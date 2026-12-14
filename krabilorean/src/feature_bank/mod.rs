@@ -9,6 +9,7 @@ pub mod distribution;
 pub mod periodicity;
 /// Complete-domain bounded rank sketch with exact eviction support.
 pub mod quantile;
+pub mod runtime;
 
 /// Cached feature value with source revision and accepted-sample age.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -52,12 +53,12 @@ impl<T: Copy> Cached<T> {
         self.value.is_some() && revision < self.evaluated_at_revision
     }
 
-    pub(crate) const fn fresh(
-        self,
+    pub(crate) const fn fresh_ref(
+        &self,
         current_revision: u64,
         current_samples: u64,
-    ) -> Option<Fresh<T>> {
-        let Some(value) = self.value else {
+    ) -> Option<Fresh<&T>> {
+        let Some(value) = self.value.as_ref() else {
             return None;
         };
         if current_revision < self.evaluated_at_revision {
@@ -72,5 +73,21 @@ impl<T: Copy> Cached<T> {
             evaluated_at_samples: self.evaluated_at_samples,
             age_samples,
         })
+    }
+
+    pub(crate) const fn fresh(
+        self,
+        current_revision: u64,
+        current_samples: u64,
+    ) -> Option<Fresh<T>> {
+        match self.fresh_ref(current_revision, current_samples) {
+            Some(entry) => Some(Fresh {
+                value: *entry.value,
+                evaluated_at_revision: entry.evaluated_at_revision,
+                evaluated_at_samples: entry.evaluated_at_samples,
+                age_samples: entry.age_samples,
+            }),
+            None => None,
+        }
     }
 }

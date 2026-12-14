@@ -190,6 +190,11 @@ impl<P: MergeableOnline, const INTERVALS: usize, C: CounterWord> IntervalHistory
         &self.active
     }
 
+    /// Returns `(oldest, completed_len)` for companion interval rings synchronized with `self`.
+    pub(crate) const fn ring_cursor(&self) -> (usize, usize) {
+        (self.oldest, self.completed_len)
+    }
+
     /// Borrows a retained completed profile by age (`0` is most recent).
     pub const fn completed_newest(&self, age: usize) -> Option<&P> {
         if age >= self.completed_len {
