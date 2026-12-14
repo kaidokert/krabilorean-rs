@@ -164,7 +164,9 @@ where
         self.cached = Cached::empty();
     }
 
-    /// Returns the last committed spectrum with source revision and age, or `None` if unavailable or stale.
+    /// Returns the last committed spectrum for the bound channel's `(channel_revision, samples_seen)` from
+    /// [`FeatureFrame::header`] or [`FeatureBank::channel_status`](super::runtime::FeatureBank::channel_status),
+    /// or `None` if unavailable or stale.
     pub const fn value(
         &self,
         current_revision: u64,

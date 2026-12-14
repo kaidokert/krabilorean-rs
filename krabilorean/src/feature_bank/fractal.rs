@@ -187,7 +187,9 @@ impl<
         self.cached = Cached::empty();
     }
 
-    /// Returns the last committed values with source revision and age, or `None` if unavailable or stale.
+    /// Returns the last committed values for the bound channel's `(channel_revision, samples_seen)` from
+    /// [`FeatureFrame::header`] or [`FeatureBank::channel_status`](super::runtime::FeatureBank::channel_status),
+    /// or `None` if unavailable or stale.
     #[allow(clippy::type_complexity)]
     pub const fn value(
         &self,

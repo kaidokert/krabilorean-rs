@@ -1,4 +1,58 @@
 //! Multi-channel feature-bank building blocks and reusable distribution policies.
+//!
+//! External caller-workspace caches ([`diagnostic::DiagnosticCache`], [`fractal::FractalCache`],
+//! and [`spectral::SpectralCache`]) bind to one channel stream and require [`reset`](diagnostic::DiagnosticCache::reset)
+//! or `reconfigure` before refreshing again after a channel reset or reconfiguration:
+//!
+//! ```
+//! use core::num::NonZeroU32;
+//! use krabilorean::feature_bank::derived::TailOutlierThresholds;
+//! use krabilorean::feature_bank::diagnostic::{DiagnosticCache, DiagnosticRefresh};
+//! use krabilorean::feature_bank::distribution::NoDistribution;
+//! use krabilorean::feature_bank::periodicity::NoPeriodicity;
+//! use krabilorean::feature_bank::quantile::NoQuantiles;
+//! use krabilorean::feature_bank::runtime::{ActiveIntervalPolicy, ChannelConfig, FeatureBank};
+//! use krabilorean::policy::Checked;
+//! use krabilorean::profiles::core_merge_profile;
+//! use krabilorean::windowed::diagnostic::{DiagnosticConfig, DiagnosticProfile, DiagnosticWorkspace};
+//!
+//! let mut cfg = ChannelConfig {
+//!     channel_id: 1,
+//!     horizons: [4],
+//!     frame_every: NonZeroU32::MIN,
+//!     interval_every: NonZeroU32::new(4).unwrap(),
+//!     rolling_every: NonZeroU32::MIN,
+//!     periodicity_every: NonZeroU32::MIN,
+//!     rolling_threshold: 0_i16,
+//!     selected_lags: [],
+//!     tail_outliers: TailOutlierThresholds::new(-100, -10, 10, 100)?,
+//! };
+//! let mut storage = [[0_i16; 4]; 1];
+//! let mut bank = FeatureBank::<_, _, 1, 4, 1, 1, 0, NoQuantiles, NoPeriodicity, i16>::new(
+//!     &mut storage,
+//!     [core_merge_profile::<Checked, i16>()],
+//!     NoDistribution::<u32>::new(),
+//!     [cfg],
+//! )?;
+//! let profile = DiagnosticProfile::<4, 4, u8, i16>::new(DiagnosticConfig::new(5, 1, -50, 50)?)?;
+//! let mut cache = DiagnosticCache::<4, 4, 1, u8, i16>::new(profile, NonZeroU32::new(4).unwrap());
+//! let mut workspace = DiagnosticWorkspace::new();
+//!
+//! for s in [-10_i16, 20, -15, 60] {
+//!     let frame = bank.update(0, s)?.unwrap();
+//!     let _ = cache.refresh_from_frame(&frame, &mut workspace)?;
+//! }
+//! let status = bank.channel_status(0).unwrap();
+//! assert!(cache.horizon(0, status.revision, status.samples_seen).is_some());
+//!
+//! // Reconfiguring or resetting the channel invalidates cached values until `cache.reset()`.
+//! cfg.rolling_threshold = 5;
+//! bank.reconfigure(0, cfg, ActiveIntervalPolicy::Preserve)?;
+//! cache.reset();
+//! let frame = bank.update(0, 10)?.unwrap();
+//! assert_eq!(cache.refresh_from_frame(&frame, &mut workspace)?, DiagnosticRefresh::NotDue);
+//! # Ok::<(), krabilorean::Error>(())
+//! ```
 
 /// Typed multi-channel coordinator for path-dependent adaptive online profiles.
 pub mod adaptive;

@@ -229,7 +229,9 @@ impl<
         self.cached = [Cached::empty(); HORIZONS];
     }
 
-    /// Returns one cached horizon with source revision and age, or `None` if unavailable or stale.
+    /// Returns one cached horizon for the bound channel's `(channel_revision, samples_seen)` from
+    /// [`FeatureFrame::header`] or [`FeatureBank::channel_status`](super::runtime::FeatureBank::channel_status),
+    /// or `None` if unavailable or stale.
     pub const fn horizon(
         &self,
         horizon: usize,
