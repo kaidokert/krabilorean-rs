@@ -43,11 +43,12 @@
 //!     let _ = cache.refresh_from_frame(&frame, &mut workspace)?;
 //! }
 //! let status = bank.channel_status(0).unwrap();
-//! assert!(cache.horizon(0, status.revision, status.samples_seen).is_some());
+//! assert!(cache.horizon(0, status).is_some());
 //!
 //! // Reconfiguring or resetting the channel invalidates cached values until `cache.reset()`.
 //! cfg.rolling_threshold = 5;
 //! bank.reconfigure(0, cfg, ActiveIntervalPolicy::Preserve)?;
+//! assert!(cache.horizon(0, bank.channel_status(0).unwrap()).is_none());
 //! cache.reset();
 //! let frame = bank.update(0, 10)?.unwrap();
 //! assert_eq!(cache.refresh_from_frame(&frame, &mut workspace)?, DiagnosticRefresh::NotDue);
@@ -147,31 +148,6 @@ impl<T: Copy> Cached<T> {
             None => None,
         }
     }
-
-    pub(crate) const fn fresh_continuous(
-        self,
-        current_revision: u64,
-        current_samples: u64,
-    ) -> Option<Fresh<T>> {
-        let Some(value) = self.value else {
-            return None;
-        };
-        let Some(revision_delta) = current_revision.checked_sub(self.evaluated_at_revision) else {
-            return None;
-        };
-        let Some(age_samples) = current_samples.checked_sub(self.evaluated_at_samples) else {
-            return None;
-        };
-        if revision_delta != age_samples {
-            return None;
-        }
-        Some(Fresh {
-            value,
-            evaluated_at_revision: self.evaluated_at_revision,
-            evaluated_at_samples: self.evaluated_at_samples,
-            age_samples,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -197,5 +173,12 @@ impl FrameSource {
             && self.channel_id == header.channel_id
             && self.channel_configuration_epoch == header.channel_configuration_epoch
             && self.revision_offset == header.channel_revision.wrapping_sub(header.samples_seen)
+    }
+
+    pub(crate) const fn matches_status(self, status: &runtime::ChannelStatus) -> bool {
+        self.channel_index == status.channel_index
+            && self.channel_id == status.channel_id
+            && self.channel_configuration_epoch == status.configuration_epoch
+            && self.revision_offset == status.revision.wrapping_sub(status.samples_seen)
     }
 }

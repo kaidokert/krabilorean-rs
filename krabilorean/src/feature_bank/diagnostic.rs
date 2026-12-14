@@ -7,7 +7,7 @@ pub use super::Fresh;
 use super::distribution::Distribution;
 use super::periodicity::BankPeriodicity;
 use super::quantile::BankQuantiles;
-use super::runtime::{BankWord, FeatureFrame};
+use super::runtime::{BankWord, ChannelStatus, FeatureFrame};
 use super::{Cached, FrameSource};
 use crate::Error;
 use crate::index::IndexBelow;
@@ -229,19 +229,23 @@ impl<
         self.cached = [Cached::empty(); HORIZONS];
     }
 
-    /// Returns one cached horizon for the bound channel's `(channel_revision, samples_seen)` from
-    /// [`FeatureFrame::header`] or [`FeatureBank::channel_status`](super::runtime::FeatureBank::channel_status),
-    /// or `None` if unavailable or stale.
+    /// Returns one cached horizon with source revision and age for `status`, or `None` if empty,
+    /// bound to another channel or epoch, or stale.
     pub const fn horizon(
         &self,
         horizon: usize,
-        current_revision: u64,
-        current_samples: u64,
+        status: ChannelStatus,
     ) -> Option<Fresh<DiagnosticValues<C, S>>> {
         let Some((_, [entry, ..])) = self.cached.split_at_checked(horizon) else {
             return None;
         };
-        entry.fresh_continuous(current_revision, current_samples)
+        let Some(bound) = self.source else {
+            return None;
+        };
+        if !bound.matches_status(&status) {
+            return None;
+        }
+        entry.fresh(status.revision, status.samples_seen)
     }
 }
 
@@ -480,9 +484,6 @@ mod tests {
             req.workspace_bytes,
             size_of::<DiagnosticWorkspace<16, 8, u8, i16>>()
         );
-        assert_eq!(cache.horizon(0, 0, 0), None);
-        assert_eq!(cache.horizon(2, 0, 0), None);
-
         let mut workspace = DiagnosticWorkspace::new();
         let mut storage = [[0_i16; 16]; 1];
         let mut bank = Bank::new(
@@ -492,6 +493,9 @@ mod tests {
             [bank_config(7, 1, -20_000, 20_000)],
         )
         .unwrap();
+        let empty_status = bank.channel_status(0).unwrap();
+        assert_eq!(cache.horizon(0, empty_status), None);
+        assert_eq!(cache.horizon(2, empty_status), None);
         let mut ring = VecDeque::new();
 
         for step in 1_i32..=24 {
@@ -502,6 +506,7 @@ mod tests {
             ring.push_back(sample);
             let frame = bank.update(0, sample).unwrap().unwrap();
             let hdr = frame.header();
+            let st = frame.channel_status();
             let refresh = cache.refresh_from_frame(&frame, &mut workspace).unwrap();
             if step % 3 == 0 {
                 let mut exp_horizons = [EMPTY_REQUIREMENTS; 2];
@@ -526,9 +531,7 @@ mod tests {
                         .evaluate(expected_slice.as_slice(), &mut oracle_ws)
                         .unwrap()
                         .values();
-                    let cached = cache
-                        .horizon(h, hdr.channel_revision, hdr.samples_seen)
-                        .unwrap();
+                    let cached = cache.horizon(h, st).unwrap();
                     assert_eq!(cached.value, expected);
                     assert_eq!(cached.age_samples, 0);
                     assert_eq!(cached.evaluated_at_revision, hdr.channel_revision);
@@ -553,26 +556,27 @@ mod tests {
             } else {
                 assert_eq!(refresh, DiagnosticRefresh::NotDue);
                 if step > 3 {
-                    let c = cache
-                        .horizon(0, hdr.channel_revision, hdr.samples_seen)
-                        .unwrap();
+                    let c = cache.horizon(0, st).unwrap();
                     assert_eq!(c.age_samples, (step % 3) as u64);
-                    // Stale revision, stale sample count, or mismatched delta is refused.
-                    assert_eq!(
-                        cache.horizon(0, c.evaluated_at_revision - 1, hdr.samples_seen),
-                        None
-                    );
-                    assert_eq!(
-                        cache.horizon(0, hdr.channel_revision, c.evaluated_at_samples - 1),
-                        None
-                    );
-                    assert_eq!(
-                        cache.horizon(0, hdr.channel_revision + 1, hdr.samples_seen),
-                        None
-                    );
+                    // Stale revision, wrong channel, wrong id, or mismatched delta is refused.
+                    let mut older = st;
+                    older.revision = c.evaluated_at_revision - 1;
+                    older.samples_seen = c.evaluated_at_samples - 1;
+                    assert_eq!(cache.horizon(0, older), None);
+                    let mut shifted = st;
+                    shifted.revision += 1;
+                    assert_eq!(cache.horizon(0, shifted), None);
+                    let mut other_ch = st;
+                    other_ch.channel_index = 1;
+                    assert_eq!(cache.horizon(0, other_ch), None);
+                    let mut other_id = st;
+                    other_id.channel_id = 999;
+                    assert_eq!(cache.horizon(0, other_id), None);
                 }
             }
         }
+        let final_status = bank.channel_status(0).unwrap();
+        assert_eq!(cache.horizon(2, final_status), None);
 
         // Single-field `reconfigure` sensitivity, no-op preservation, `reset`, and populated epoch overflow.
         let populated = cache;
@@ -608,8 +612,8 @@ mod tests {
             assert_eq!(probe.profile(), p);
             assert_eq!(probe.every(), e);
             assert_eq!(probe.configuration_epoch(), 1);
-            assert_eq!(probe.horizon(0, 24, 24), None);
-            assert_eq!(probe.horizon(1, 24, 24), None);
+            assert_eq!(probe.horizon(0, final_status), None);
+            assert_eq!(probe.horizon(1, final_status), None);
         }
 
         let mut ovf = populated;
@@ -623,8 +627,8 @@ mod tests {
 
         cache.reset();
         assert_eq!(cache.configuration_epoch(), 0);
-        assert_eq!(cache.horizon(0, 24, 24), None);
-        assert_eq!(cache.horizon(1, 24, 24), None);
+        assert_eq!(cache.horizon(0, final_status), None);
+        assert_eq!(cache.horizon(1, final_status), None);
     }
 
     #[test]
@@ -736,9 +740,13 @@ mod tests {
         let bound_before = bound;
         let ws_bound = ws16.clone();
 
-        // Cross-channel frame (`channel_index = 1`) rejected.
-        let _ = b_two.update(1, 1).unwrap();
-        let ch1_frame = b_two.update(1, 2).unwrap().unwrap();
+        // Cross-channel frame (`channel_index = 1`) rejected on both refresh and read.
+        for s in 1_i16..=4 {
+            let _ = b_two.update(1, s).unwrap();
+        }
+        assert_eq!(bound.horizon(0, b_two.channel_status(1).unwrap()), None);
+        let _ = b_two.update(1, 5).unwrap();
+        let ch1_frame = b_two.update(1, 6).unwrap().unwrap();
         assert_eq!(
             bound.refresh_from_frame(&ch1_frame, &mut ws16),
             Err(Error::ViewContractViolation)
@@ -785,10 +793,7 @@ mod tests {
             .reconfigure(0, reconf_cfg, ActiveIntervalPolicy::Preserve)
             .unwrap();
         let st_reconf = b_two.channel_status(0).unwrap();
-        assert_eq!(
-            bound.horizon(0, st_reconf.revision, st_reconf.samples_seen),
-            None
-        );
+        assert_eq!(bound.horizon(0, st_reconf), None);
         let _ = b_two.update(0, 35).unwrap();
         let f_post_reconf = b_two.update(0, 42).unwrap().unwrap();
         assert_eq!(
@@ -813,9 +818,8 @@ mod tests {
             let frame = b_two.update(0, step * 3).unwrap();
             if step == 8 {
                 let f = frame.unwrap();
-                let h = f.header();
                 // Pre-reset cached values at `samples_seen == 8` are not served after reset.
-                assert_eq!(bound.horizon(0, h.channel_revision, h.samples_seen), None);
+                assert_eq!(bound.horizon(0, f.channel_status()), None);
                 assert_eq!(
                     bound.refresh_from_frame(&f, &mut ws16),
                     Err(Error::ViewContractViolation)
@@ -852,8 +856,9 @@ mod tests {
             }
             let mut oracle_ws = DiagnosticWorkspace::new();
             let exp = p.evaluate(&seq[..], &mut oracle_ws).unwrap().values();
-            assert_eq!(c.horizon(0, 4, 4).unwrap().value, exp);
-            assert_eq!(c.horizon(1, 4, 4).unwrap().value, exp);
+            let st4 = b.channel_status(0).unwrap();
+            assert_eq!(c.horizon(0, st4).unwrap().value, exp);
+            assert_eq!(c.horizon(1, st4).unwrap().value, exp);
         }
         check_word::<i8>(-50, 50, [-60, 0, 60, 10]);
         check_word::<u8>(20, 200, [10, 100, 220, 50]);
@@ -916,7 +921,11 @@ mod tests {
                 }
                 i += 1;
             }
-            let (pos_outliers, age) = match cache.horizon(0, 4, 4) {
+            let st4 = match bank.channel_status(0) {
+                Some(s) => s,
+                None => panic!(),
+            };
+            let (pos_outliers, age) = match cache.horizon(0, st4) {
                 Some(f) => (f.value.outlier_timings.positive.events, f.age_samples),
                 None => panic!(),
             };

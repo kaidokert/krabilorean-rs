@@ -7,7 +7,7 @@ pub use super::Fresh;
 use super::distribution::Distribution;
 use super::periodicity::BankPeriodicity;
 use super::quantile::BankQuantiles;
-use super::runtime::{BankWord, FeatureFrame};
+use super::runtime::{BankWord, ChannelStatus, FeatureFrame};
 use super::{Cached, FrameSource};
 use crate::Error;
 use crate::index::IndexBelow;
@@ -164,16 +164,16 @@ where
         self.cached = Cached::empty();
     }
 
-    /// Returns the last committed spectrum for the bound channel's `(channel_revision, samples_seen)` from
-    /// [`FeatureFrame::header`] or [`FeatureBank::channel_status`](super::runtime::FeatureBank::channel_status),
-    /// or `None` if unavailable or stale.
-    pub const fn value(
-        &self,
-        current_revision: u64,
-        current_samples: u64,
-    ) -> Option<Fresh<SpectralValues>> {
-        self.cached
-            .fresh_continuous(current_revision, current_samples)
+    /// Returns the last committed spectrum with source revision and age for `status`, or `None` if empty,
+    /// bound to another channel or epoch, or stale.
+    pub const fn value(&self, status: ChannelStatus) -> Option<Fresh<SpectralValues>> {
+        let Some(bound) = self.source else {
+            return None;
+        };
+        if !bound.matches_status(&status) {
+            return None;
+        }
+        self.cached.fresh(status.revision, status.samples_seen)
     }
 
     /// Updates profile, horizon, or cadence transactionally, returning `Ok(false)` on a no-op or `Ok(true)`
@@ -367,7 +367,6 @@ mod tests {
         assert_eq!(req.transform_samples, 16);
         assert_eq!(req.cache_bytes, size_of_val(&cache));
         assert_eq!(req.workspace_bytes, size_of::<Radix2FftWorkspace<16>>());
-        assert_eq!(cache.value(0, 0), None);
 
         let mut workspace = Radix2FftWorkspace::new();
         let mut storage = [[0_i16; 32]; 1];
@@ -378,6 +377,7 @@ mod tests {
             [bank_config(909, 1, -20_000, 20_000)],
         )
         .unwrap();
+        assert_eq!(cache.value(bank.channel_status(0).unwrap()), None);
         let mut raw = VecDeque::new();
 
         for step in 1_i32..=48 {
@@ -388,6 +388,7 @@ mod tests {
             raw.push_back(sample);
             let frame = bank.update(0, sample).unwrap().unwrap();
             let hdr = frame.header();
+            let st = frame.channel_status();
             let refresh = cache.refresh_from_frame(&frame, &mut workspace).unwrap();
             if step >= 16 && step % 8 == 0 {
                 assert_eq!(refresh, SpectralRefresh::Refreshed(profile.requirements()));
@@ -397,7 +398,7 @@ mod tests {
                     .evaluate(suffix.as_slice(), &mut oracle_ws)
                     .unwrap()
                     .values;
-                let cached = cache.value(hdr.channel_revision, hdr.samples_seen).unwrap();
+                let cached = cache.value(st).unwrap();
                 assert_eq!(cached.value, expected);
                 assert_eq!(cached.age_samples, 0);
                 assert_eq!(cached.evaluated_at_revision, hdr.channel_revision);
@@ -421,23 +422,25 @@ mod tests {
             } else {
                 assert_eq!(refresh, SpectralRefresh::NotDue);
                 if step > 16 {
-                    let cached = cache.value(hdr.channel_revision, hdr.samples_seen).unwrap();
+                    let cached = cache.value(st).unwrap();
                     assert_eq!(cached.age_samples, (step % 8) as u64);
-                    assert_eq!(
-                        cache.value(cached.evaluated_at_revision - 1, hdr.samples_seen),
-                        None
-                    );
-                    assert_eq!(
-                        cache.value(hdr.channel_revision, cached.evaluated_at_samples - 1),
-                        None
-                    );
-                    assert_eq!(
-                        cache.value(hdr.channel_revision + 1, hdr.samples_seen),
-                        None
-                    );
+                    let mut older = st;
+                    older.revision = cached.evaluated_at_revision - 1;
+                    older.samples_seen = cached.evaluated_at_samples - 1;
+                    assert_eq!(cache.value(older), None);
+                    let mut shifted = st;
+                    shifted.revision += 1;
+                    assert_eq!(cache.value(shifted), None);
+                    let mut other_ch = st;
+                    other_ch.channel_index = 1;
+                    assert_eq!(cache.value(other_ch), None);
+                    let mut other_id = st;
+                    other_id.channel_id = 999;
+                    assert_eq!(cache.value(other_id), None);
                 }
             }
         }
+        let final_status = bank.channel_status(0).unwrap();
 
         // No-op, invalid horizon, single-field `reconfigure` checks, populated epoch overflow, `reset`.
         let populated = cache;
@@ -480,7 +483,7 @@ mod tests {
             assert_eq!(probe.horizon_index(), h);
             assert_eq!(probe.every(), e);
             assert_eq!(probe.configuration_epoch(), 1);
-            assert_eq!(probe.value(48, 48), None);
+            assert_eq!(probe.value(final_status), None);
         }
 
         let mut ovf = populated;
@@ -491,7 +494,7 @@ mod tests {
 
         cache.reset();
         assert_eq!(cache.configuration_epoch(), 0);
-        assert_eq!(cache.value(48, 48), None);
+        assert_eq!(cache.value(final_status), None);
     }
 
     #[test]
@@ -570,9 +573,13 @@ mod tests {
         assert_eq!(cache, cache_before);
         assert_eq!(workspace, ws_before);
 
-        // Cross-channel frame (`channel_index = 1`) rejected.
-        let _ = bank.update(1, 1).unwrap();
-        let ch1_frame = bank.update(1, 2).unwrap().unwrap();
+        // Cross-channel frame (`channel_index = 1`) rejected on both refresh and read.
+        for s in 1_i16..=32 {
+            let _ = bank.update(1, s).unwrap();
+        }
+        assert_eq!(cache.value(bank.channel_status(1).unwrap()), None);
+        let _ = bank.update(1, 33).unwrap();
+        let ch1_frame = bank.update(1, 34).unwrap().unwrap();
         assert_eq!(
             cache.refresh_from_frame(&ch1_frame, &mut workspace),
             Err(Error::ViewContractViolation)
@@ -619,10 +626,7 @@ mod tests {
             .reconfigure(0, reconf_cfg, ActiveIntervalPolicy::Preserve)
             .unwrap();
         let st_reconf = bank.channel_status(0).unwrap();
-        assert_eq!(
-            cache.value(st_reconf.revision, st_reconf.samples_seen),
-            None
-        );
+        assert_eq!(cache.value(st_reconf), None);
         let _ = bank.update(0, 100).unwrap();
         let f_reconf = bank.update(0, 200).unwrap().unwrap();
         assert_eq!(
@@ -641,14 +645,13 @@ mod tests {
                 let _ = cache.refresh_from_frame(&f, &mut workspace).unwrap();
             }
         }
-        assert!(cache.value(49, 48).is_some());
+        assert!(cache.value(bank.channel_status(0).unwrap()).is_some());
         let _ = bank.reset_channel(0).unwrap();
         for step in 1_i16..=32 {
             let frame = bank.update(0, step * 15).unwrap();
             if step == 32 {
                 let f = frame.unwrap();
-                let h = f.header();
-                assert_eq!(cache.value(h.channel_revision, h.samples_seen), None);
+                assert_eq!(cache.value(f.channel_status()), None);
                 assert_eq!(
                     cache.refresh_from_frame(&f, &mut workspace),
                     Err(Error::ViewContractViolation)
@@ -692,7 +695,10 @@ mod tests {
             }
             let mut oracle_ws = DirectDftWorkspace::new();
             let exp = dft.evaluate(&seq[..], &mut oracle_ws).unwrap().values;
-            assert_eq!(dc.value(16, 16).unwrap().value, exp);
+            assert_eq!(
+                dc.value(bank.channel_status(0).unwrap()).unwrap().value,
+                exp
+            );
         }
         check_word::<i8>(-100, 100, -40, 80);
         check_word::<u8>(10, 240, 40, 200);
@@ -771,7 +777,11 @@ mod tests {
                 }
                 i += 1;
             }
-            let (dom_bin, age) = match cache.value(8, 8) {
+            let st8 = match bank.channel_status(0) {
+                Some(s) => s,
+                None => panic!(),
+            };
+            let (dom_bin, age) = match cache.value(st8) {
                 Some(f) => match f.value.distribution {
                     Some(d) => (d.dominant_bin.get(), f.age_samples),
                     None => panic!(),

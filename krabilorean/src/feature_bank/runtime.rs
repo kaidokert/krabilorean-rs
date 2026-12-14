@@ -115,6 +115,10 @@ const _: () = assert!(size_of::<Option<BankReset>>() == size_of::<BankReset>());
 /// Observable coordinator state for one channel.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ChannelStatus {
+    /// Zero-based physical channel index.
+    pub channel_index: usize,
+    /// Caller-defined semantic channel identity.
+    pub channel_id: u32,
     /// Accepted samples since the last channel reset.
     pub samples_seen: u64,
     /// Samples currently retained by the physical ring.
@@ -308,8 +312,10 @@ impl<
     S: BankWord,
 > ChannelState<P, D, CAPACITY, HORIZONS, INTERVALS, LAGS, Q, T, S>
 {
-    const fn status(&self) -> ChannelStatus {
+    const fn status(&self, channel_index: usize) -> ChannelStatus {
         ChannelStatus {
+            channel_index,
+            channel_id: self.config.channel_id,
             samples_seen: self.samples_seen,
             retained_samples: self.retained,
             revision: self.revision,
@@ -413,7 +419,7 @@ impl<
     /// Returns current channel coordinator state.
     pub const fn channel_status(&self, channel_index: usize) -> Option<ChannelStatus> {
         match self.channels.split_at_checked(channel_index) {
-            Some((_, [channel, ..])) => Some(channel.status()),
+            Some((_, [channel, ..])) => Some(channel.status(channel_index)),
             _ => None,
         }
     }
@@ -1102,6 +1108,11 @@ impl<
             bank_revision: self.bank.revision,
             frame_every: channel.config.frame_every,
         }
+    }
+
+    /// Returns the copied channel status represented by this frame.
+    pub const fn channel_status(&self) -> ChannelStatus {
+        self.channel.status(self.channel_index)
     }
 
     /// Borrows the cumulative type-selected online profile.
@@ -1797,15 +1808,22 @@ mod tests {
             let count = cumulative[ch].len();
             let frame_every = if ch == 0 { 1 } else { 5 };
             assert_eq!(frame.is_some(), count % frame_every == 0);
+            let mut captured_status = None;
             if let Some(frame) = frame {
                 let cloned = clone_value(frame);
                 let header = cloned.header();
+                let frame_status = cloned.channel_status();
                 assert_eq!(header.schema_id, FEATURE_BANK_SCHEMA_ID);
                 assert_eq!(header.schema_version, FEATURE_BANK_SCHEMA_VERSION);
                 assert_eq!(header.channel_index, ch);
                 assert_eq!(header.channel_id, if ch == 0 { 101 } else { 202 });
                 assert_eq!(header.samples_seen, count as u64);
                 assert_eq!(header.bank_revision, expected_bank_rev);
+                assert_eq!(frame_status.channel_index, ch);
+                assert_eq!(frame_status.channel_id, header.channel_id);
+                assert_eq!(frame_status.samples_seen, header.samples_seen);
+                assert_eq!(frame_status.revision, header.channel_revision);
+                captured_status = Some(frame_status);
 
                 assert_bucket_oracle(&frame.cumulative_distribution(), &cumulative[ch]);
                 assert_bucket_oracle(&frame.active_interval_distribution(), &active[ch]);
@@ -1928,6 +1946,9 @@ mod tests {
                         assert_eq!(block, expected_block);
                     }
                 }
+            }
+            if let Some(frame_status) = captured_status {
+                assert_eq!(bank.channel_status(ch), Some(frame_status));
             }
         }
         assert_eq!(bank.revision(), expected_bank_rev);

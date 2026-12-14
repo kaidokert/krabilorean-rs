@@ -7,7 +7,7 @@ pub use super::Fresh;
 use super::distribution::Distribution;
 use super::periodicity::BankPeriodicity;
 use super::quantile::BankQuantiles;
-use super::runtime::{BankWord, FeatureFrame};
+use super::runtime::{BankWord, ChannelStatus, FeatureFrame};
 use super::{Cached, FrameSource};
 use crate::Error;
 use crate::index::IndexBelow;
@@ -187,17 +187,20 @@ impl<
         self.cached = Cached::empty();
     }
 
-    /// Returns the last committed values for the bound channel's `(channel_revision, samples_seen)` from
-    /// [`FeatureFrame::header`] or [`FeatureBank::channel_status`](super::runtime::FeatureBank::channel_status),
-    /// or `None` if unavailable or stale.
+    /// Returns the last committed values with source revision and age for `status`, or `None` if empty,
+    /// bound to another channel or epoch, or stale.
     #[allow(clippy::type_complexity)]
     pub const fn value(
         &self,
-        current_revision: u64,
-        current_samples: u64,
+        status: ChannelStatus,
     ) -> Option<Fresh<FractalOutput<MAX_LEN, SCALES, D, R, H, K, P, E, S>>> {
-        self.cached
-            .fresh_continuous(current_revision, current_samples)
+        let Some(bound) = self.source else {
+            return None;
+        };
+        if !bound.matches_status(&status) {
+            return None;
+        }
+        self.cached.fresh(status.revision, status.samples_seen)
     }
 }
 
@@ -394,7 +397,6 @@ mod tests {
         assert_eq!(req.scales, 4);
         assert_eq!(req.cache_bytes, size_of_val(&cache));
         assert_eq!(req.workspace_bytes, size_of_val(&workspace));
-        assert_eq!(cache.value(0, 0), None);
 
         // Workspace-free Katz+Petrosian selection reports exact zero workspace bytes.
         let zero_ws_profile = FractalBuilder::<64, 4, i16>::new(SCALES)
@@ -416,6 +418,7 @@ mod tests {
             [bank_config(404, 1, -20_000, 20_000)],
         )
         .unwrap();
+        assert_eq!(cache.value(bank.channel_status(0).unwrap()), None);
         let mut raw = VecDeque::new();
         for step in 1_i32..=96 {
             let sample = (((step * 7_919 + step * step * 17) & 0xffff) - 32_768) as i16;
@@ -425,6 +428,7 @@ mod tests {
             raw.push_back(sample);
             let frame = bank.update(0, sample).unwrap().unwrap();
             let hdr = frame.header();
+            let st = frame.channel_status();
             let refresh = cache.refresh_from_frame(&frame, &mut workspace).unwrap();
             if step % 32 == 0 {
                 let samples: std::vec::Vec<i16> = raw.iter().copied().collect();
@@ -434,7 +438,7 @@ mod tests {
                 let expected = profile
                     .evaluate(samples.as_slice(), &mut oracle_ws)
                     .unwrap();
-                let cached = cache.value(hdr.channel_revision, hdr.samples_seen).unwrap();
+                let cached = cache.value(st).unwrap();
                 assert_eq!(cached.value, expected);
                 assert_eq!(cached.age_samples, 0);
                 assert_eq!(cached.evaluated_at_revision, hdr.channel_revision);
@@ -449,23 +453,25 @@ mod tests {
             } else {
                 assert_eq!(refresh, FractalRefresh::NotDue);
                 if step > 32 {
-                    let cached = cache.value(hdr.channel_revision, hdr.samples_seen).unwrap();
+                    let cached = cache.value(st).unwrap();
                     assert_eq!(cached.age_samples, (step % 32) as u64);
-                    assert_eq!(
-                        cache.value(cached.evaluated_at_revision - 1, hdr.samples_seen),
-                        None
-                    );
-                    assert_eq!(
-                        cache.value(hdr.channel_revision, cached.evaluated_at_samples - 1),
-                        None
-                    );
-                    assert_eq!(
-                        cache.value(hdr.channel_revision + 1, hdr.samples_seen),
-                        None
-                    );
+                    let mut older = st;
+                    older.revision = cached.evaluated_at_revision - 1;
+                    older.samples_seen = cached.evaluated_at_samples - 1;
+                    assert_eq!(cache.value(older), None);
+                    let mut shifted = st;
+                    shifted.revision += 1;
+                    assert_eq!(cache.value(shifted), None);
+                    let mut other_ch = st;
+                    other_ch.channel_index = 1;
+                    assert_eq!(cache.value(other_ch), None);
+                    let mut other_id = st;
+                    other_id.channel_id = 999;
+                    assert_eq!(cache.value(other_id), None);
                 }
             }
         }
+        let final_status = bank.channel_status(0).unwrap();
 
         // Wrapped short horizon (`horizon_index = 0`, 32 samples while ring holds 64) matches oracle.
         let mut short_cache =
@@ -496,7 +502,10 @@ mod tests {
                     short_raw.iter().rev().take(32).copied().rev().collect();
                 let mut oracle_ws = FractalWorkspace::new();
                 let expected = profile.evaluate(suffix.as_slice(), &mut oracle_ws).unwrap();
-                assert_eq!(short_cache.value(96, 96).unwrap().value, expected);
+                assert_eq!(
+                    short_cache.value(frame.channel_status()).unwrap().value,
+                    expected
+                );
             }
         }
 
@@ -544,7 +553,7 @@ mod tests {
             assert_eq!(probe.horizon_index(), h);
             assert_eq!(probe.every(), e);
             assert_eq!(probe.configuration_epoch(), 1);
-            assert_eq!(probe.value(96, 96), None);
+            assert_eq!(probe.value(final_status), None);
         }
 
         let mut ovf = populated;
@@ -555,7 +564,7 @@ mod tests {
 
         cache.reset();
         assert_eq!(cache.configuration_epoch(), 0);
-        assert_eq!(cache.value(96, 96), None);
+        assert_eq!(cache.value(final_status), None);
     }
 
     #[test]
@@ -670,7 +679,11 @@ mod tests {
             let f = k_bank.update(0, s).unwrap().unwrap();
             let _ = katz_cache.refresh_from_frame(&f, &mut katz_ws).unwrap();
         }
-        assert!(katz_cache.value(5, 5).is_some());
+        assert!(
+            katz_cache
+                .value(k_bank.channel_status(0).unwrap())
+                .is_some()
+        );
         let katz_before = katz_cache;
         let katz_ws_before = katz_ws.clone();
         // Path length overflows Katz's log2 ratio on 5 full-scale `i32` extrema.
@@ -720,8 +733,12 @@ mod tests {
         let bound_before = bound;
         let full_ws_before = full_ws.clone();
 
-        let _ = b_two.update(1, 1).unwrap();
-        let ch1_frame = b_two.update(1, 2).unwrap().unwrap();
+        for s in 1_i16..=4 {
+            let _ = b_two.update(1, s).unwrap();
+        }
+        assert_eq!(bound.value(b_two.channel_status(1).unwrap()), None);
+        let _ = b_two.update(1, 5).unwrap();
+        let ch1_frame = b_two.update(1, 6).unwrap().unwrap();
         assert_eq!(
             bound.refresh_from_frame(&ch1_frame, &mut full_ws),
             Err(Error::ViewContractViolation)
@@ -765,10 +782,7 @@ mod tests {
             .reconfigure(0, reconf_cfg, ActiveIntervalPolicy::Preserve)
             .unwrap();
         let st_reconf = b_two.channel_status(0).unwrap();
-        assert_eq!(
-            bound.value(st_reconf.revision, st_reconf.samples_seen),
-            None
-        );
+        assert_eq!(bound.value(st_reconf), None);
         let _ = b_two.update(0, 45).unwrap();
         let f_reconf = b_two.update(0, 54).unwrap().unwrap();
         assert_eq!(
@@ -788,8 +802,7 @@ mod tests {
             let frame = b_two.update(0, step * 5).unwrap();
             if step == 8 {
                 let f = frame.unwrap();
-                let h = f.header();
-                assert_eq!(bound.value(h.channel_revision, h.samples_seen), None);
+                assert_eq!(bound.value(f.channel_status()), None);
                 assert_eq!(
                     bound.refresh_from_frame(&f, &mut full_ws),
                     Err(Error::ViewContractViolation)
@@ -836,7 +849,7 @@ mod tests {
             }
             let mut oracle_ws = FractalWorkspace::new();
             let exp = p.evaluate(&seq[..], &mut oracle_ws).unwrap();
-            assert_eq!(c.value(8, 8).unwrap().value, exp);
+            assert_eq!(c.value(b.channel_status(0).unwrap()).unwrap().value, exp);
         }
         check_word::<i8>(-50, 50, [-40, 20, -10, 30, -25, 15, -35, 45]);
         check_word::<u8>(10, 240, [20, 180, 40, 220, 60, 200, 80, 240]);
@@ -945,7 +958,11 @@ mod tests {
                 }
                 i += 1;
             }
-            let (sign_changes, template_matches, age) = match cache.value(8, 8) {
+            let st8 = match bank.channel_status(0) {
+                Some(s) => s,
+                None => panic!(),
+            };
+            let (sign_changes, template_matches, age) = match cache.value(st8) {
                 Some(f) => (
                     f.value.petrosian.difference_sign_changes,
                     f.value.sample_entropy.template_matches,
