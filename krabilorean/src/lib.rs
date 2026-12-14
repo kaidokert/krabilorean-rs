@@ -433,6 +433,7 @@ mod sealed {
         }
 
         pub c0nst trait BankDistribution {}
+        pub c0nst trait BankPeriodicity {}
         pub c0nst trait BankQuantiles {}
         pub c0nst trait FractalSlot {}
     }
@@ -1170,6 +1171,22 @@ pub mod __compile_fail_doctests {
     //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
     //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("valid");
     //! let _ = LinearHistogram::<32, u32, i16, _>::new(precomputed);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::periodicity::centered_artifact;
+    //! let _ = centered_artifact(&[0_i32; 8][..]);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::periodicity::{centered_artifact, evaluate_with_artifact};
+    //! let artifact = centered_artifact(&[0_u16; 8][..]).unwrap();
+    //! let _ = evaluate_with_artifact::<1, 4, u32>(&[0_u32; 8][..], artifact);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::periodicity::evaluate;
+    //! let _ = evaluate::<1, 4, i32>(&[0_i32; 8][..]);
     //! ```
 }
 
