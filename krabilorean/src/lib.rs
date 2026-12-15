@@ -51,6 +51,7 @@ pub mod planning;
 pub mod policy;
 pub mod profiles;
 pub mod quality;
+mod result_layout;
 pub mod rolling;
 pub mod sample;
 pub mod stratified;
