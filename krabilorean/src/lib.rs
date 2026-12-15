@@ -1306,6 +1306,32 @@ pub mod __compile_fail_doctests {
     //!     NonZeroU32::MIN,
     //! );
     //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use const_fixed::{FixedI16, types::extra::U8};
+    //! use krabilorean::windowed::dynamics::GaussianMiProfile;
+    //! let _ = GaussianMiProfile::<8, 2, FixedI16<U8>>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::dynamics::GaussianMiProfile;
+    //! let _ = GaussianMiProfile::<8, 8, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::dynamics::GaussianMiProfile;
+    //! let _ = GaussianMiProfile::<129, 1, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::dynamics::FluctuationCrossoverProfile;
+    //! let _ = FluctuationCrossoverProfile::<3>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0423
+    //! use krabilorean::windowed::dynamics::FluctuationCrossoverProfile;
+    //! let _ = FluctuationCrossoverProfile::<3>;
+    //! ```
 }
 
 #[cfg(test)]

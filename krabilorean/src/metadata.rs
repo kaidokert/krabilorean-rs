@@ -214,6 +214,12 @@ pub const KRABILOREAN_DIAGNOSTIC_V1: Provenance = Provenance {
     revision: "fixed-diagnostic-profile-v1",
 };
 
+/// Semantic provenance for retained-window dynamical structure.
+pub const KRABILOREAN_DYNAMICS_V1: Provenance = Provenance {
+    source: "krabilorean",
+    revision: "retained-dynamics-v1",
+};
+
 /// Semantic provenance for bounded fixed-point spectral analysis.
 pub const KRABILOREAN_SPECTRAL_V1: Provenance = Provenance {
     source: "krabilorean",
@@ -572,6 +578,70 @@ pub struct DiagnosticProfileDescriptor<S> {
 const _: () = assert!(
     size_of::<Option<DiagnosticProfileDescriptor<i16>>>()
         == size_of::<DiagnosticProfileDescriptor<i16>>()
+);
+
+/// Normative parameters for a Gaussian automutual-information profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct GaussianMiProfileDescriptor {
+    /// Maximum accepted rectangular-window length.
+    pub maximum_samples: usize,
+    /// Maximum consecutive positive lag.
+    pub positive_lags: usize,
+    /// Selected arithmetic execution and accuracy personality.
+    pub arithmetic: crate::personality::ArithmeticPersonalityDescriptor,
+    /// Fixed caller-approved block scale, or `None` when exact or observed per window.
+    pub block_scale: Option<crate::personality::BlockScaleDescriptor>,
+    /// Gaussian-MI curve contract.
+    pub curve: Descriptor,
+    /// First-strict-minimum timescale contract.
+    pub timescale: Descriptor,
+}
+
+const _: () = assert!(
+    size_of::<Option<GaussianMiProfileDescriptor>>() == size_of::<GaussianMiProfileDescriptor>()
+);
+
+/// Normative parameters for a delay-embedding distance profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DelayEmbeddingProfileDescriptor {
+    /// Maximum accepted rectangular-window length.
+    pub maximum_samples: usize,
+    /// Positive two-dimensional embedding delay.
+    pub delay: NonZeroU8,
+    /// Successive Euclidean-distance artifact contract.
+    pub distances: Descriptor,
+    /// Exponential-shape moment-discrepancy contract.
+    pub exponential_shape_discrepancy: Descriptor,
+}
+
+const _: () = assert!(
+    size_of::<Option<DelayEmbeddingProfileDescriptor>>()
+        == size_of::<DelayEmbeddingProfileDescriptor>()
+);
+
+/// Source artifact reduced by a fluctuation-crossover profile.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FluctuationArtifactKind {
+    /// Linear-detrended squared-fluctuation points.
+    Dfa,
+    /// Population-standard-deviation rescaled-range points.
+    RescaledRange,
+}
+
+/// Normative parameters for a fluctuation-crossover reduction.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FluctuationCrossoverProfileDescriptor {
+    /// Compile-time artifact slot count.
+    pub scale_slots: usize,
+    /// Selected source artifact.
+    pub source: FluctuationArtifactKind,
+    /// Segmented-regression crossover contract.
+    pub crossover: Descriptor,
+}
+
+const _: () = assert!(
+    size_of::<Option<FluctuationCrossoverProfileDescriptor>>()
+        == size_of::<FluctuationCrossoverProfileDescriptor>()
 );
 
 /// Normative static and runtime parameters for a spectral profile.
@@ -1018,6 +1088,88 @@ pub const DIAGNOSTIC_FIELDS: [Descriptor; 8] = [
     DIAGNOSTIC_TRANSITION_STRUCTURE,
     DIAGNOSTIC_OUTLIER_TIMING,
 ];
+
+/// Descriptor for the positive-lag Gaussian mutual-information curve.
+pub const DYNAMICS_GAUSSIAN_MI_CURVE: Descriptor = Descriptor {
+    id: "org.krabilorean/window/dynamics/gaussian-mi/full-energy-q30-to-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::UnsignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 2,
+    complexity: Complexity::SamplesTimesLags,
+    provenance: KRABILOREAN_DYNAMICS_V1,
+    unit: FieldUnit::Bits,
+    shape: &FieldShape::Series {
+        axis: "positive-lag",
+    },
+};
+
+/// Descriptor for the first strict interior local minimum of Gaussian mutual information.
+pub const DYNAMICS_GAUSSIAN_MI_TIMESCALE: Descriptor = Descriptor {
+    id: "org.krabilorean/window/dynamics/gaussian-mi/first-strict-minimum/v1",
+    history: History::RectangularWindow,
+    representation: Representation::Count,
+    minimum_samples: 4,
+    complexity: Complexity::LinearInCapacity,
+    provenance: KRABILOREAN_DYNAMICS_V1,
+    unit: FieldUnit::Index,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for successive two-dimensional delay-embedding Euclidean distances.
+pub const DYNAMICS_EMBEDDING_DISTANCES: Descriptor = Descriptor {
+    id: "org.krabilorean/window/dynamics/embed2/successive-euclidean-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::UnsignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 3,
+    complexity: Complexity::LinearInSamples,
+    provenance: KRABILOREAN_DYNAMICS_V1,
+    unit: FieldUnit::Sample,
+    shape: &FieldShape::Series {
+        axis: "embedding-step",
+    },
+};
+
+/// Descriptor for the exponential-shape variance/mean-squared discrepancy.
+pub const DYNAMICS_EMBEDDING_EXPONENTIAL_SHAPE: Descriptor = Descriptor {
+    id: "org.krabilorean/window/dynamics/embed2/exponential-shape-moment-ratio-q16/v1",
+    history: History::RectangularWindow,
+    representation: Representation::UnsignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 3,
+    complexity: Complexity::LinearInSamples,
+    provenance: KRABILOREAN_DYNAMICS_V1,
+    unit: FieldUnit::Dimensionless,
+    shape: &FieldShape::Scalar,
+};
+
+/// Descriptor for minimum-residual two-segment fluctuation scaling.
+pub const DYNAMICS_FLUCTUATION_CROSSOVER: Descriptor = Descriptor {
+    id: "org.krabilorean/window/dynamics/fluctuation-crossover/segmented-q16-ols/v1",
+    history: History::RectangularWindow,
+    representation: Representation::SignedQ {
+        fractional_bits: 16,
+    },
+    minimum_samples: 4,
+    complexity: Complexity::CapacitySquared,
+    provenance: KRABILOREAN_DYNAMICS_V1,
+    unit: FieldUnit::Mixed,
+    shape: &FieldShape::Record {
+        components: &[
+            "low_scale_end",
+            "high_scale_start",
+            "low_slope",
+            "high_slope",
+            "combined_residual_q32",
+            "residual_reduction",
+            "usable_points",
+        ],
+    },
+};
 
 /// Descriptor for the reusable unnormalized one-sided power spectrum.
 pub const SPECTRAL_POWER: Descriptor = Descriptor {
@@ -2065,5 +2217,43 @@ mod tests {
         assert_eq!(frac_desc.logarithm_base, 2);
         assert!(frac_desc.sample_entropy_natural_log_output);
         assert!(frac_desc.checked_overflow);
+
+        let gmi = crate::windowed::dynamics::GaussianMiProfile::<64, 12, i16>::new();
+        let gmi_desc = gmi.descriptor();
+        assert_eq!(gmi_desc.maximum_samples, 64);
+        assert_eq!(gmi_desc.positive_lags, 12);
+        assert!(gmi_desc.arithmetic.exact);
+        assert_eq!(gmi_desc.block_scale, None);
+        assert_eq!(gmi_desc.curve, DYNAMICS_GAUSSIAN_MI_CURVE);
+        assert_eq!(gmi_desc.curve.unit, FieldUnit::Bits);
+        assert_eq!(gmi_desc.timescale, DYNAMICS_GAUSSIAN_MI_TIMESCALE);
+
+        let bgmi = crate::windowed::dynamics::BlockGaussianMiProfile::<
+            64,
+            12,
+            9,
+            crate::personality::NearestTiesAway,
+            i16,
+        >::new(2_000)
+        .unwrap();
+        let bgmi_desc = bgmi.descriptor();
+        assert!(!bgmi_desc.arithmetic.exact);
+        assert_eq!(bgmi_desc.arithmetic.significand_bits, Some(9));
+        assert!(bgmi_desc.block_scale.is_some());
+
+        let emb = crate::windowed::dynamics::DelayEmbeddingProfile::<64, i16>::new(7).unwrap();
+        let emb_desc = emb.descriptor();
+        assert_eq!(emb_desc.maximum_samples, 64);
+        assert_eq!(emb_desc.delay.get(), 7);
+        assert_eq!(emb_desc.distances.minimum_samples, 9);
+        assert_eq!(emb_desc.exponential_shape_discrepancy.minimum_samples, 9);
+
+        let xover = crate::windowed::dynamics::FluctuationCrossoverProfile::<6>::new();
+        let dfa_x = xover.dfa_descriptor();
+        let rs_x = xover.rescaled_range_descriptor();
+        assert_eq!(dfa_x.scale_slots, 6);
+        assert_eq!(dfa_x.source, FluctuationArtifactKind::Dfa);
+        assert_eq!(rs_x.source, FluctuationArtifactKind::RescaledRange);
+        assert_eq!(dfa_x.crossover, DYNAMICS_FLUCTUATION_CROSSOVER);
     }
 }
