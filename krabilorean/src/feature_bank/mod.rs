@@ -107,6 +107,14 @@ impl<T: Copy> Cached<T> {
         }
     }
 
+    // Always `Some` (`Option::insert` is non-`const`); lets callers evaluate in place.
+    pub(crate) const fn store(&mut self, value: T, revision: u64, samples: u64) -> Option<&mut T> {
+        self.value = Some(value);
+        self.evaluated_at_revision = revision;
+        self.evaluated_at_samples = samples;
+        self.value.as_mut()
+    }
+
     pub(crate) const fn is_older_revision(&self, revision: u64) -> bool {
         self.value.is_some() && revision < self.evaluated_at_revision
     }

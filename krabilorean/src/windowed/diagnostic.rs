@@ -1343,19 +1343,20 @@ c0nst::c0nst! {
             rows_rest = rtail;
         }
 
-        let distribution = match occupied.into_nonzero() {
-            None => None,
-            Some(occupied_motifs) => {
+        let total_nz = NonZeroU64::new(transitions_u32 as u64);
+        let distribution = match (occupied.into_nonzero(), total_nz) {
+            (Some(occupied_motifs), Some(denominator)) => {
                 // `log2_q16_u32` is monotone, so `transitions * log2(transitions) >= weighted_logs`.
-                let total = transitions_u32 as u64;
+                let total = denominator.get();
                 let scaled = total * (log2_q16_u32(transitions_u32) as u64) - weighted_logs;
                 Some(MotifDistribution {
                     occupied_motifs,
-                    entropy_bits: U16F16::from_bits((scaled / total) as u32),
+                    entropy_bits: U16F16::from_bits((scaled / denominator.get()) as u32),
                 })
             }
+            _ => None,
         };
-        let self_transition_rate = match NonZeroU64::new(transitions_u32 as u64) {
+        let self_transition_rate = match total_nz {
             Some(denominator) => Some(UnsignedRatio {
                 numerator: self_transitions.to_u64(),
                 denominator,
@@ -1388,14 +1389,17 @@ c0nst::c0nst! {
         lag: NonZeroU8,
         pairs_c: C,
     ) -> LaggedHistogramMutualInformation<C> {
-        let Some(nonzero_pairs_c) = pairs_c.into_nonzero() else {
+        let (Some(nonzero_pairs_c), Some(pairs_nz)) = (
+            pairs_c.into_nonzero(),
+            NonZeroU64::new(pairs_c.to_u64()),
+        ) else {
             return LaggedHistogramMutualInformation {
                 lag,
                 estimate: None,
                 quality: Quality::Approximate,
             };
         };
-        let pairs = pairs_c.to_u64() as u32;
+        let pairs = pairs_nz.get() as u32;
         let mut rows = [0_u32; SYMBOLS];
         let mut columns = [0_u32; SYMBOLS];
 
@@ -1448,7 +1452,8 @@ c0nst::c0nst! {
             r_scan = rtail;
         }
 
-        let bits = (weighted / (pairs as i64)) as i32;
+        let quotient = (weighted.unsigned_abs() / pairs_nz.get()) as i32;
+        let bits = if weighted < 0 { -quotient } else { quotient };
         LaggedHistogramMutualInformation {
             lag,
             estimate: Some(MutualInformationEstimate {

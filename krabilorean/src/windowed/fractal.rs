@@ -653,11 +653,12 @@ c0nst::c0nst! {
                         let mut sxy = 0_i128;
                         let mut syy = 0_i128;
                         let mut elem_rest = block_slice;
-                        let mut local = 0_i128;
+                        // Counted in `u64` to avoid an `i128` constant `+ 1` (AVR llvm#240185).
+                        let mut local = 0_u64;
                         while let Some((&y_val, next_elem)) = elem_rest.split_first() {
                             let y = y_val as i128;
                             sy += y;
-                            sxy += local * y;
+                            sxy += (local as i128) * y;
                             syy += y * y;
                             elem_rest = next_elem;
                             local += 1;
@@ -868,15 +869,16 @@ c0nst::c0nst! {
                         }
                         offset += 1;
                     }
-                    // `scale < len` ensures `offset = 0` always has `(len - 1) / scale >= 1`, so `valid_offsets >= 1`.
-                    let offsets_nz = NonZeroU128::MIN.saturating_add((valid_offsets - 1) as u128);
-                    let rounded = offset_lengths + ((valid_offsets / 2) as u128);
-                    let mean_q16 = divide_u128(rounded, offsets_nz).0 as u64;
-                    workspace.points[scale_index].mean_length_q16 = mean_q16;
-                    workspace.points[scale_index].valid_offsets = valid_offsets;
-                    workspace.points[scale_index].usable = mean_q16 != 0;
-                    if workspace.points[scale_index].usable {
-                        usable += 1;
+                    // `scale < len` ensures `valid_offsets >= 1`; `NonZeroU128::new` avoids `u128` constant add (AVR llvm#240185).
+                    if let Some(offsets_nz) = NonZeroU128::new(valid_offsets as u128) {
+                        let rounded = offset_lengths + ((valid_offsets / 2) as u128);
+                        let mean_q16 = divide_u128(rounded, offsets_nz).0 as u64;
+                        workspace.points[scale_index].mean_length_q16 = mean_q16;
+                        workspace.points[scale_index].valid_offsets = valid_offsets;
+                        workspace.points[scale_index].usable = mean_q16 != 0;
+                        if workspace.points[scale_index].usable {
+                            usable += 1;
+                        }
                     }
                 }
                 scale_index += 1;
@@ -1429,18 +1431,22 @@ const fn sample_entropy_requirements(
 
 /// Truncated `log2(numerator / denominator)` in unsigned Q32; `0` when `denominator == 0` or `numerator <= denominator`.
 const fn log2_q32_ratio(numerator: u64, denominator: u64) -> u64 {
-    if denominator == 0 || numerator <= denominator {
-        return 0;
-    }
     let mut integer = 0_u64;
     let mut shifted = denominator;
-    while shifted <= numerator / 2 {
-        shifted <<= 1;
-        integer += 1;
+    if denominator != 0 && numerator > denominator {
+        while shifted <= numerator / 2 {
+            shifted <<= 1;
+            integer += 1;
+        }
     }
-    // `shifted <= numerator < 2 * shifted` for any `u64`, so `(numerator as u128) << 63` fits
-    // `u128` and the quotient lies in `[2^63, 2^64)`.
-    let divisor = NonZeroU128::MIN.saturating_add((shifted - 1) as u128);
+    // `NonZeroU128::new` avoids a `u128` constant add (AVR llvm#240185).
+    let Some(divisor) = NonZeroU128::new(if numerator > denominator {
+        shifted as u128
+    } else {
+        0
+    }) else {
+        return 0;
+    };
     let mut normalized = divide_u128((numerator as u128) << 63, divisor).0 as u64;
     let mut fraction = 0_u64;
     let mut bit = 0_u32;
