@@ -675,31 +675,34 @@ c0nst::c0nst! {
                 while h < HORIZONS {
                     let configured = prospective.config.horizons[h];
                     let horizon = view.suffix(configured);
-                    let mut state = crate::rolling::evaluate::empty_state::<
-                        S,
-                        NoRollingDistribution,
-                        LAGS,
-                    >(&lags);
-                    const_try!(crate::rolling::evaluate::evaluate_into(
-                        threshold,
-                        &NoRollingDistribution,
-                        &lags,
-                        horizon.run(),
-                        &mut state,
-                    ));
-                    let scalars = state.scalars;
-                    prospective.rolling_cache[h] = Cached::new(state, revision, samples_seen);
-                    if periodicity_due {
-                        let artifact =
-                            const_try!(centered_artifact_from_scalars(scalars.as_ref()));
-                        const_try!(T::refresh(
-                            &mut prospective.periodicity_cache[h],
-                            &horizon,
-                            artifact,
-                            revision,
-                            samples_seen,
-                            token,
+                    // Evaluated in place: `prospective` is discarded on error.
+                    if let Some(state) = prospective.rolling_cache[h].store(
+                        crate::rolling::evaluate::empty_state::<S, NoRollingDistribution, LAGS>(
+                            &lags,
+                        ),
+                        revision,
+                        samples_seen,
+                    ) {
+                        const_try!(crate::rolling::evaluate::evaluate_into(
+                            threshold,
+                            &NoRollingDistribution,
+                            &lags,
+                            horizon.run(),
+                            state,
                         ));
+                        let scalars = state.scalars;
+                        if periodicity_due {
+                            let artifact =
+                                const_try!(centered_artifact_from_scalars(scalars.as_ref()));
+                            const_try!(T::refresh(
+                                &mut prospective.periodicity_cache[h],
+                                &horizon,
+                                artifact,
+                                revision,
+                                samples_seen,
+                                token,
+                            ));
+                        }
                     }
                     h += 1;
                 }
@@ -965,30 +968,32 @@ c0nst::c0nst! {
                     }
                     logical += 1;
                 }
-                let mut state = crate::rolling::evaluate::empty_state::<
-                    S,
-                    NoRollingDistribution,
-                    LAGS,
-                >(&lags);
-                const_try!(crate::rolling::evaluate::evaluate_into(
-                    threshold,
-                    &NoRollingDistribution,
-                    &lags,
-                    suffix.run(),
-                    &mut state,
-                ));
-                let scalars = state.scalars;
-                channel.rolling_cache[h] = Cached::new(state, revision, samples_seen);
-                if T::ENABLED {
-                    let artifact = const_try!(centered_artifact_from_scalars(scalars.as_ref()));
-                    const_try!(T::refresh(
-                        &mut channel.periodicity_cache[h],
-                        &suffix,
-                        artifact,
-                        revision,
-                        samples_seen,
-                        token,
+                // Evaluated in place: caller discards `channel` on error.
+                if let Some(state) = channel.rolling_cache[h].store(
+                    crate::rolling::evaluate::empty_state::<S, NoRollingDistribution, LAGS>(&lags),
+                    revision,
+                    samples_seen,
+                ) {
+                    const_try!(crate::rolling::evaluate::evaluate_into(
+                        threshold,
+                        &NoRollingDistribution,
+                        &lags,
+                        suffix.run(),
+                        state,
                     ));
+                    let scalars = state.scalars;
+                    if T::ENABLED {
+                        let artifact =
+                            const_try!(centered_artifact_from_scalars(scalars.as_ref()));
+                        const_try!(T::refresh(
+                            &mut channel.periodicity_cache[h],
+                            &suffix,
+                            artifact,
+                            revision,
+                            samples_seen,
+                            token,
+                        ));
+                    }
                 }
                 h += 1;
             }

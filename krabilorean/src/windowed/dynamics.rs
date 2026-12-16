@@ -1759,8 +1759,7 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
             }
             src = tail;
         }
-        let (used, _) = coordinates.split_at(count);
-        evaluate_crossover(used)
+        evaluate_crossover(slice_prefix(&coordinates, count))
     }
 
     /// Fits a two-segment log-log crossover to usable rescaled-range points.
@@ -1797,8 +1796,15 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
             }
             src = tail;
         }
-        let (used, _) = coordinates.split_at(count);
-        evaluate_crossover(used)
+        evaluate_crossover(slice_prefix(&coordinates, count))
+    }
+}
+
+const fn slice_prefix<T>(slice: &[T], len: usize) -> &[T] {
+    // Avoids `split_at`'s panic path when `len <= slice.len()` is not proven by the optimizer.
+    match slice.split_at_checked(len) {
+        Some((head, _)) => head,
+        None => slice,
     }
 }
 
@@ -1915,7 +1921,10 @@ const fn round_shr_q16_i128(value: i128) -> i128 {
 }
 
 const fn fit_line(segment: &[(i64, i64, usize)]) -> Result<Option<LineFit>, Error> {
-    let [(_, _, first_scale), .., (_, _, last_scale)] = *segment else {
+    // `NonZeroU128::new` avoids a `u128` constant add (AVR llvm#240185).
+    let (&[(_, _, first_scale), .., (_, _, last_scale)], Some(count_q16)) =
+        (segment, NonZeroU128::new((segment.len() as u128) << 16))
+    else {
         return Ok(None);
     };
     let count = segment.len() as i128;
@@ -1965,8 +1974,6 @@ const fn fit_line(segment: &[(i64, i64, usize)]) -> Result<Option<LineFit>, Erro
     // Cauchy-Schwarz (`sum_x^2 <= n_xx < 2^127`) keeps `|sum_x| < 2^63.5`, so `|slope_q16 * sum_x| < 2^126.5`.
     let projected_sum = (slope_q16 as i128) * sum_x;
     let intercept_numerator = const_try!(intercept_numerator_q16(sum_y, projected_sum));
-    // `count >= 2` fits in `usize`, so `count << 16` is positive and fits `u128`.
-    let count_q16 = NonZeroU128::MIN.saturating_add(((count as u128) << 16) - 1);
     let intercept_mag = rounded_divide_u128(intercept_numerator.unsigned_abs(), count_q16);
     let intercept_neg = intercept_numerator.is_negative();
     // Avoid `i64::try_from(i128)`: AVR miscompiles `i128` constant-add carry (llvm#240185).
@@ -3600,5 +3607,12 @@ mod tests {
         assert_eq!(OUT.0, 4);
         assert!(OUT.1 > 0);
         assert_eq!((OUT.2, OUT.3, OUT.4, OUT.5, OUT.6), (8, 8, 8, 8, 5));
+    }
+
+    #[test]
+    fn slice_prefix_clamps_to_slice_len() {
+        let data = [1_u8, 2, 3];
+        assert_eq!(slice_prefix(&data, 2), &[1, 2]);
+        assert_eq!(slice_prefix(&data, 5), &[1, 2, 3]);
     }
 }
