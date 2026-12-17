@@ -106,6 +106,8 @@ pub enum FractalUndefined {
     NoExtendedTemplateMatches,
     /// Regression denominator or log-ratio divisor is non-positive.
     DegenerateRegression,
+    /// Katz dimension is defined but exceeds the signed Q16.16 range.
+    DimensionOutOfRange,
 }
 
 /// Signed Q16.16 estimate with explicit support count and undefined reason.
@@ -964,9 +966,11 @@ c0nst::c0nst! {
                 let log_steps = log2_q32_ratio(steps, 1) as i64;
                 let denominator = log2_q32_ratio(numerator_ratio, path_length) as i64;
                 if denominator == 0 {
-                    return Err(Error::Overflow);
+                    // The ratio exceeds one by less than its Q32 logarithm resolves.
+                    FractalEstimate::undefined(FractalUndefined::DimensionOutOfRange, support)
+                } else {
+                    divide_q16_estimate(log_steps, denominator, support)
                 }
-                const_try!(divide_q16_estimate(log_steps, denominator, support))
             }
         };
         Ok(KatzSnapshot {
@@ -1043,7 +1047,7 @@ c0nst::c0nst! {
         let log_n = log2_q16_u128(n as u128) as i64;
         let denominator = log_n + (log2_q16_u128(five_n as u128) as i64)
             - (log2_q16_u128(adjusted as u128) as i64);
-        let dimension = const_try!(divide_q16_estimate(log_n, denominator, (len - 1) as u32));
+        let dimension = divide_q16_estimate(log_n, denominator, (len - 1) as u32);
         Ok(PetrosianSnapshot {
             dimension,
             difference_sign_changes: changes,
@@ -1670,19 +1674,13 @@ const fn divide_q16_estimate(
     numerator_q16: i64,
     denominator_q16: i64,
     support: u32,
-) -> Result<FractalEstimate, Error> {
-    match Positive::<i128>::new(denominator_q16 as i128) {
-        Some(denominator) => Ok(FractalEstimate::defined(
-            const_try!(opt_overflow(divide_nearest_i128_to_i32(
-                (numerator_q16 as i128) << 16,
-                denominator,
-            ))),
-            support,
-        )),
-        None => Ok(FractalEstimate::undefined(
-            FractalUndefined::DegenerateRegression,
-            support,
-        )),
+) -> FractalEstimate {
+    let Some(denominator) = Positive::<i128>::new(denominator_q16 as i128) else {
+        return FractalEstimate::undefined(FractalUndefined::DegenerateRegression, support);
+    };
+    match divide_nearest_i128_to_i32((numerator_q16 as i128) << 16, denominator) {
+        Some(bits) => FractalEstimate::defined(bits, support),
+        None => FractalEstimate::undefined(FractalUndefined::DimensionOutOfRange, support),
     }
 }
 
@@ -2390,9 +2388,8 @@ c0nst::c0nst! {
 
         /// Evaluates all selected algorithms over one stable view using caller-owned `workspace`.
         ///
-        /// Returns [`Error::EmptyInput`], [`Error::CapacityExceeded`], or [`Error::Overflow`]
-        /// without modifying `workspace`; on [`Error::ViewContractViolation`], `workspace`
-        /// contents are unspecified.
+        /// Returns [`Error::EmptyInput`] or [`Error::CapacityExceeded`] without modifying
+        /// `workspace`; on [`Error::ViewContractViolation`], `workspace` contents are unspecified.
         #[inline(never)]
         #[allow(clippy::type_complexity)]
         pub c0nst fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(
@@ -2412,7 +2409,6 @@ c0nst::c0nst! {
             let len = samples.len();
             const_try!(self.validate_len(len));
             let token = Internal::new();
-            // Evaluate workspace-free slots first so a Katz `Overflow` leaves `workspace` untouched.
             let katz = const_try!(self.katz.evaluate(
                 samples,
                 len,
@@ -3384,19 +3380,26 @@ mod tests {
             .unwrap();
         let expected_near = 1.0 / (40_000.0_f64 / 39_999.0).log2();
         assert_close_q16_tol(near_limit.katz.dimension, Ok(expected_near), 12_000.0);
-        // Ratios with `log2((N-1)*d / L) < 2^-32` overflow `I16F16`.
+        // `log2((N-1)*d / L) < 2^-32` truncates to a zero Q32 denominator.
         let katz_u32 = FractalBuilder::<8, 0, u32>::new([])
             .unwrap()
             .katz()
             .build()
             .unwrap();
+        let unresolved = katz_u32
+            .evaluate(&[0_u32, u32::MAX, 1][..], &mut FractalWorkspace::new())
+            .unwrap()
+            .katz;
         assert_eq!(
-            katz_u32.evaluate(&[0_u32, u32::MAX, 1][..], &mut FractalWorkspace::new()),
-            Err(Error::Overflow)
+            unresolved.dimension.value(),
+            Err(FractalUndefined::DimensionOutOfRange)
         );
+        assert_eq!(unresolved.dimension.support, 2);
+        assert_eq!(unresolved.path_length, 2 * u64::from(u32::MAX) - 1);
+        assert_eq!(unresolved.maximum_displacement, u32::MAX);
 
-        // Valid oscillating inputs whose Katz dimension exceeds `I16F16::MAX` return `Overflow`
-        // without mutating `workspace`.
+        // A Katz dimension above `I16F16::MAX` leaves the other selected estimates as they are
+        // without Katz.
         let full_16 = FractalBuilder::<16, 3, i16>::new([1, 4, 8])
             .unwrap()
             .detrended_fluctuation()
@@ -3408,19 +3411,43 @@ mod tests {
             .unwrap()
             .build()
             .unwrap();
-        let mut ws16 = FractalWorkspace::new();
-        let _ = full_16
-            .evaluate(
-                &[1_i16, 3, 2, 7, 4, 9, 5, 11, 6, 13, 7, 15, 8, 17, 9, 19][..],
-                &mut ws16,
-            )
+        let without_katz_16 = FractalBuilder::<16, 3, i16>::new([1, 4, 8])
+            .unwrap()
+            .detrended_fluctuation()
+            .rescaled_range()
+            .higuchi()
+            .petrosian()
+            .sample_entropy::<2>(5)
+            .unwrap()
+            .build()
             .unwrap();
-        let ws16_before = ws16.clone();
-        assert_eq!(
-            full_16.evaluate(&[0_i16, 10_000, 0, 10_000, 1][..], &mut ws16),
-            Err(Error::Overflow)
-        );
-        assert_eq!(ws16, ws16_before);
+        // Five samples reach the division; sixteen also leave DFA, R/S, Higuchi, and Petrosian defined.
+        let short = &[0_i16, 10_000, 0, 10_000, 1][..];
+        let full_len = &[
+            0_i16, 20_000, 0, 20_000, 0, 20_000, 0, 20_000, 0, 20_000, 0, 20_000, 0, 20_000, 0,
+            19_999,
+        ][..];
+        for (window, expect_multiscale) in [(short, false), (full_len, true)] {
+            let mut full_ws = FractalWorkspace::new();
+            let mut rest_ws = FractalWorkspace::new();
+            let full = full_16.evaluate(window, &mut full_ws).unwrap();
+            let rest = without_katz_16.evaluate(window, &mut rest_ws).unwrap();
+            assert_eq!(
+                full.katz.dimension.value(),
+                Err(FractalUndefined::DimensionOutOfRange)
+            );
+            if expect_multiscale {
+                assert!(full.dfa.exponent.value().is_ok());
+                assert!(full.rescaled_range.exponent.value().is_ok());
+                assert!(full.higuchi.dimension.value().is_ok());
+                assert!(full.petrosian.dimension.value().is_ok());
+            }
+            assert_eq!(full.dfa, rest.dfa);
+            assert_eq!(full.rescaled_range, rest.rescaled_range);
+            assert_eq!(full.higuchi, rest.higuchi);
+            assert_eq!(full.petrosian, rest.petrosian);
+            assert_eq!(full.sample_entropy, rest.sample_entropy);
+        }
         let katz_u8 = FractalBuilder::<128, 0, u8>::new([])
             .unwrap()
             .katz()
@@ -3432,8 +3459,13 @@ mod tests {
         }
         u8_osc[127] = 254;
         assert_eq!(
-            katz_u8.evaluate(&u8_osc[..], &mut FractalWorkspace::new()),
-            Err(Error::Overflow)
+            katz_u8
+                .evaluate(&u8_osc[..], &mut FractalWorkspace::new())
+                .unwrap()
+                .katz
+                .dimension
+                .value(),
+            Err(FractalUndefined::DimensionOutOfRange)
         );
 
         // Higuchi InsufficientScales when only 1 scale is `< len`.
@@ -3767,9 +3799,12 @@ mod tests {
         );
 
         // `divide_q16_estimate` and `finish_multiscale_estimate` degenerate/overflow branches.
-        assert_eq!(divide_q16_estimate(i64::MAX, 1, 1), Err(Error::Overflow));
         assert_eq!(
-            divide_q16_estimate(1, 0, 2).unwrap().value(),
+            divide_q16_estimate(i64::MAX, 1, 1).value(),
+            Err(FractalUndefined::DimensionOutOfRange)
+        );
+        assert_eq!(
+            divide_q16_estimate(1, 0, 2).value(),
             Err(FractalUndefined::DegenerateRegression)
         );
         assert_eq!(

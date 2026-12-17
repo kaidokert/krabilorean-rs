@@ -14,6 +14,7 @@ use super::periodicity::{
     PeriodicityWork, evaluate_block_scaled, periodicity_word_admits,
 };
 use super::quantile::{BankQuantiles, QuantileSketchSnapshot, Quantiles};
+use super::ring::RingCursor;
 use crate::Error;
 use crate::index::IndexBelow;
 use crate::interval::{IntervalHistory, IntervalSnapshot};
@@ -292,8 +293,7 @@ struct ChannelState<
     rolling_quantiles: [Q::Sketch<D::Counter, S>; HORIZONS],
     rolling_cache: [Cached<HorizonState<(), LAGS, S>>; HORIZONS],
     periodicity_cache: [T::Cache; HORIZONS],
-    retained: usize,
-    next_write: usize,
+    ring: RingCursor<CAPACITY>,
     samples_seen: u64,
     revision: u64,
     configuration_epoch: u32,
@@ -317,7 +317,7 @@ impl<
             channel_index,
             channel_id: self.config.channel_id,
             samples_seen: self.samples_seen,
-            retained_samples: self.retained,
+            retained_samples: self.ring.retained(),
             revision: self.revision,
             configuration_epoch: self.configuration_epoch,
             frame_sequence: self.frame_sequence,
@@ -370,8 +370,7 @@ c0nst::c0nst! {
                 rolling_quantiles: [quantile; HORIZONS],
                 rolling_cache: [Cached::empty(); HORIZONS],
                 periodicity_cache: [T::empty(token); HORIZONS],
-                retained: 0,
-                next_write: 0,
+                ring: RingCursor::EMPTY,
                 samples_seen: 0,
                 revision: 0,
                 configuration_epoch: 0,
@@ -568,26 +567,18 @@ c0nst::c0nst! {
             let storage = &self.storage[channel_index];
             let revision = const_try!(opt_overflow(prospective.revision.checked_add(1)));
             let samples_seen = const_try!(opt_overflow(prospective.samples_seen.checked_add(1)));
-            let target = prospective.next_write;
+            let target = prospective.ring.next_write();
             let incoming_class = const_try!(self.distribution.classify(sample, token));
 
             let mut outgoing = [None; HORIZONS];
             let mut h = 0_usize;
             while h < HORIZONS {
                 let horizon = prospective.config.horizons[h];
-                if prospective.retained >= horizon {
-                    let logical = prospective.retained - horizon;
-                    let physical = physical_index::<CAPACITY>(
-                        prospective.retained,
-                        prospective.next_write,
-                        logical,
-                    );
-                    if let (Some(old_sample), Some(old_class)) = (
-                        slice_at(storage, physical),
-                        slice_at(&prospective.classifications, physical),
-                    ) {
-                        outgoing[h] = Some((old_sample, old_class));
-                    }
+                if let Some(leaving) = prospective.ring.written_ago(horizon) {
+                    outgoing[h] = Some((
+                        *leaving.slot(storage),
+                        *leaving.slot(&prospective.classifications),
+                    ));
                 }
                 h += 1;
             }
@@ -645,22 +636,15 @@ c0nst::c0nst! {
                 const_try!(prospective.intervals.rotate());
             }
 
-            write_at(&mut prospective.classifications, target, incoming_class);
-            prospective.retained = if prospective.retained < CAPACITY {
-                prospective.retained + 1
-            } else {
-                CAPACITY
-            };
-            prospective.next_write = if target + 1 == CAPACITY { 0 } else { target + 1 };
+            *target.slot_mut(&mut prospective.classifications) = incoming_class;
+            prospective.ring.advance();
             prospective.samples_seen = samples_seen;
             prospective.revision = revision;
 
             let view = ProspectiveRingView {
                 storage,
-                target,
                 incoming: sample,
-                retained: prospective.retained,
-                next_write: prospective.next_write,
+                ring: prospective.ring,
             };
             if samples_seen % (prospective.config.rolling_every.get() as u64) == 0 {
                 // `validate_config` enforces `periodicity_every % rolling_every == 0`, so every
@@ -713,7 +697,7 @@ c0nst::c0nst! {
                 prospective.frame_sequence =
                     const_try!(opt_overflow(prospective.frame_sequence.checked_add(1)));
             }
-            write_at(&mut self.storage[channel_index], target, sample);
+            *target.slot_mut(&mut self.storage[channel_index]) = sample;
             self.channels[channel_index] = prospective;
             self.revision = bank_revision;
             if emits {
@@ -872,7 +856,7 @@ c0nst::c0nst! {
             }
             let channel = &self.channels[channel_index];
             let (samples_seen, current_revision, retained) =
-                (channel.samples_seen, channel.revision, channel.retained);
+                (channel.samples_seen, channel.revision, channel.ring.retained());
             if samples_seen == 0 {
                 return Ok(BankReset {
                     cleared_rolling_samples: 0,
@@ -898,8 +882,7 @@ c0nst::c0nst! {
             channel.rolling_quantiles = [empty_sketch; HORIZONS];
             channel.rolling_cache = [Cached::empty(); HORIZONS];
             channel.periodicity_cache = [T::empty(token); HORIZONS];
-            channel.retained = 0;
-            channel.next_write = 0;
+            channel.ring = RingCursor::EMPTY;
             channel.samples_seen = 0;
             channel.frame_sequence = 0;
             channel.revision = revision;
@@ -930,17 +913,12 @@ c0nst::c0nst! {
             let token = Internal::new();
             channel.rolling_distributions = [self.distribution.empty_state(token); HORIZONS];
             channel.rolling_quantiles = [Q::empty(token); HORIZONS];
-            if channel.retained == 0 {
+            if channel.ring.retained() == 0 {
                 channel.rolling_cache = [Cached::empty(); HORIZONS];
                 channel.periodicity_cache = [T::empty(token); HORIZONS];
                 return Ok(());
             }
             let storage = &self.storage[channel_index];
-            let view = RingView {
-                storage,
-                retained: channel.retained,
-                next_write: channel.next_write,
-            };
             let (threshold, lags) = (
                 channel.config.rolling_threshold,
                 channel.config.selected_lags,
@@ -949,24 +927,22 @@ c0nst::c0nst! {
             let mut h = 0_usize;
             while h < HORIZONS {
                 let configured = channel.config.horizons[h];
-                let suffix = view.suffix(configured);
-                let start = channel.retained - suffix.len;
-                let mut logical = start;
-                while logical < channel.retained {
-                    let physical =
-                        physical_index::<CAPACITY>(channel.retained, channel.next_write, logical);
-                    if let (Some(sample), Some(class)) = (
-                        slice_at(storage, physical),
-                        slice_at(&channel.classifications, physical),
-                    ) {
-                        const_try!(self.distribution.add(
-                            &mut channel.rolling_distributions[h],
-                            class,
-                            token,
-                        ));
-                        const_try!(Q::update(&mut channel.rolling_quantiles[h], sample, token));
-                    }
-                    logical += 1;
+                let suffix = BankHorizonView::new(storage, channel.ring, configured);
+                let mut slot = suffix.start;
+                let mut remaining = suffix.len;
+                while remaining > 0 {
+                    const_try!(self.distribution.add(
+                        &mut channel.rolling_distributions[h],
+                        *slot.slot(&channel.classifications),
+                        token,
+                    ));
+                    const_try!(Q::update(
+                        &mut channel.rolling_quantiles[h],
+                        *slot.slot(storage),
+                        token,
+                    ));
+                    slot = slot.wrapping_next();
+                    remaining -= 1;
                 }
                 // Evaluated in place: caller discards `channel` on error.
                 if let Some(state) = channel.rolling_cache[h].store(
@@ -1167,14 +1143,11 @@ impl<
         let Some((_, [configured, ..])) = channel.config.horizons.split_at_checked(horizon) else {
             return None;
         };
-        Some(
-            RingView {
-                storage: self.storage,
-                retained: channel.retained,
-                next_write: channel.next_write,
-            }
-            .suffix(*configured),
-        )
+        Some(BankHorizonView::new(
+            self.storage,
+            channel.ring,
+            *configured,
+        ))
     }
 
     pub(crate) const fn raw_horizon_at(
@@ -1183,12 +1156,7 @@ impl<
     ) -> BankHorizonView<'frame, CAPACITY, S> {
         let channel = self.channel;
         let configured = *horizon.slot(&channel.config.horizons);
-        RingView {
-            storage: self.storage,
-            retained: channel.retained,
-            next_write: channel.next_write,
-        }
-        .suffix(configured)
+        BankHorizonView::new(self.storage, channel.ring, configured)
     }
 
     pub(crate) const fn configured_horizon_at(&self, horizon: IndexBelow<HORIZONS>) -> usize {
@@ -1402,64 +1370,44 @@ impl<
 #[derive(Clone, Copy, Debug)]
 pub struct BankHorizonView<'a, const CAPACITY: usize, S> {
     storage: &'a [S; CAPACITY],
-    retained: usize,
-    next_write: usize,
-    start: usize,
+    start: IndexBelow<CAPACITY>,
     len: usize,
 }
 
-impl<'a, const CAPACITY: usize, S: Copy> BankHorizonView<'a, CAPACITY, S> {
-    const fn run(&self) -> SampleRun<'a, S> {
-        let oldest = if self.retained == CAPACITY {
-            self.next_write
-        } else {
-            0
-        };
-        SampleRun::from_proven_ring(self.storage, oldest, self.start, self.len, None)
-    }
-}
-
-struct RingView<'a, const CAPACITY: usize, S> {
-    storage: &'a [S; CAPACITY],
-    retained: usize,
-    next_write: usize,
-}
-
-impl<'a, const CAPACITY: usize, S> RingView<'a, CAPACITY, S> {
-    const fn suffix(&self, configured: usize) -> BankHorizonView<'a, CAPACITY, S> {
-        let len = if self.retained < configured {
-            self.retained
-        } else {
-            configured
-        };
-        BankHorizonView {
-            storage: self.storage,
-            retained: self.retained,
-            next_write: self.next_write,
-            start: self.retained - len,
+impl<'a, const CAPACITY: usize, S> BankHorizonView<'a, CAPACITY, S> {
+    const fn new(
+        storage: &'a [S; CAPACITY],
+        ring: RingCursor<CAPACITY>,
+        configured: usize,
+    ) -> Self {
+        let (start, len) = ring.suffix(configured);
+        Self {
+            storage,
+            start,
             len,
         }
     }
 }
 
+impl<'a, const CAPACITY: usize, S: Copy> BankHorizonView<'a, CAPACITY, S> {
+    const fn run(&self) -> SampleRun<'a, S> {
+        SampleRun::from_proven_ring(self.storage, self.start.get(), 0, self.len, None)
+    }
+}
+
+/// Ring as it will read once `incoming`, already counted by `ring`, is stored.
 struct ProspectiveRingView<'a, const CAPACITY: usize, S> {
     storage: &'a [S; CAPACITY],
-    target: usize,
     incoming: S,
-    retained: usize,
-    next_write: usize,
+    ring: RingCursor<CAPACITY>,
 }
 
 impl<'a, const CAPACITY: usize, S> ProspectiveRingView<'a, CAPACITY, S> {
     const fn suffix(&self, configured: usize) -> ProspectiveSuffix<'_, 'a, CAPACITY, S> {
-        let len = if self.retained < configured {
-            self.retained
-        } else {
-            configured
-        };
+        let (start, len) = self.ring.suffix(configured);
         ProspectiveSuffix {
             source: self,
-            start: self.retained - len,
+            start,
             len,
         }
     }
@@ -1467,7 +1415,7 @@ impl<'a, const CAPACITY: usize, S> ProspectiveRingView<'a, CAPACITY, S> {
 
 struct ProspectiveSuffix<'view, 'storage, const CAPACITY: usize, S> {
     source: &'view ProspectiveRingView<'storage, CAPACITY, S>,
-    start: usize,
+    start: IndexBelow<CAPACITY>,
     len: usize,
 }
 
@@ -1476,15 +1424,10 @@ impl<'storage, const CAPACITY: usize, S: Copy> ProspectiveSuffix<'_, 'storage, C
         let source = self.source;
         // Every update retains at least the incoming sample and every horizon >= 1, so `len >= 1`.
         let older = self.len - 1;
-        let oldest = if source.retained == CAPACITY {
-            source.next_write
-        } else {
-            0
-        };
         SampleRun::from_proven_ring(
             source.storage,
-            oldest,
-            self.start,
+            self.start.get(),
+            0,
             older,
             Some(source.incoming),
         )
@@ -1501,9 +1444,7 @@ c0nst::c0nst! {
             if index >= self.len {
                 return None;
             }
-            let physical =
-                physical_index::<CAPACITY>(self.retained, self.next_write, self.start + index);
-            slice_at(self.storage, physical)
+            self.start.read_after(index, self.storage)
         }
     }
 
@@ -1518,15 +1459,11 @@ c0nst::c0nst! {
             if index >= self.len {
                 return None;
             }
-            let physical = physical_index::<CAPACITY>(
-                self.source.retained,
-                self.source.next_write,
-                self.start + index,
-            );
-            if physical == self.source.target {
+            // The incoming sample is the newest and is not in `storage` yet.
+            if index == self.len - 1 {
                 Some(self.source.incoming)
             } else {
-                slice_at(self.source.storage, physical)
+                self.start.read_after(index, self.source.storage)
             }
         }
     }
@@ -1628,38 +1565,6 @@ const fn opt_overflow<T: Copy>(value: Option<T>) -> Result<T, Error> {
     match value {
         Some(value) => Ok(value),
         None => Err(Error::Overflow),
-    }
-}
-
-#[inline(always)]
-const fn slice_at<T: Copy>(slice: &[T], index: usize) -> Option<T> {
-    match slice.split_at_checked(index) {
-        Some((_, [value, ..])) => Some(*value),
-        _ => None,
-    }
-}
-
-#[inline(always)]
-const fn write_at<T: Copy>(slice: &mut [T], index: usize, value: T) {
-    if let Some((_, [slot, ..])) = slice.split_at_mut_checked(index) {
-        *slot = value;
-    }
-}
-
-// Preconditions maintained by `FeatureBank`: `retained <= CAPACITY`, `next_write < CAPACITY`,
-// and `logical < retained`.
-#[inline(always)]
-const fn physical_index<const CAPACITY: usize>(
-    retained: usize,
-    next_write: usize,
-    logical: usize,
-) -> usize {
-    let oldest = if retained == CAPACITY { next_write } else { 0 };
-    let until_wrap = CAPACITY - oldest;
-    if logical >= until_wrap {
-        logical - until_wrap
-    } else {
-        oldest + logical
     }
 }
 
@@ -2156,7 +2061,7 @@ mod tests {
             );
         }
 
-        // Reconfigure on a wrapped ring (`retained == CAPACITY`, `next_write != 0`) while keeping
+        // Reconfigure on a wrapped ring (full, with the write position past slot 0) while keeping
         // `interval_every` fixed: `Preserve` succeeds and immediately rebuilds rolling + periodicity
         // caches (observed at sample 21 with `age_samples == 1` before the next cadence tick).
         let mut wrapped_oracle = VecDeque::new();
@@ -2919,32 +2824,30 @@ mod tests {
             );
         }
 
-        // Defensive internal branches (`opt_overflow`, `slice_at`, `write_at`, wrapped
-        // `ProspectiveSuffix`, `centered_artifact_from_scalars` empty and separate overflow).
+        // Defensive internal branches (`opt_overflow`, wrapped `ProspectiveSuffix`,
+        // `centered_artifact_from_scalars` empty and separate overflow).
         assert_eq!(opt_overflow::<u64>(None), Err(Error::Overflow));
-        assert_eq!(slice_at(&[1_u8], 1), None);
-        let mut buf = [1_u8];
-        write_at(&mut buf, 1, 9);
-        assert_eq!(buf, [1_u8]);
+        let mut cursor = RingCursor::EMPTY;
+        for _ in 0..4 {
+            cursor.advance();
+        }
         let ring = ProspectiveRingView {
             storage: &[10_i16, 20, 30, 40],
-            target: 3,
             incoming: 99,
-            retained: 4,
-            next_write: 0,
+            ring: cursor,
         };
         let suf = ring.suffix(2);
         assert_eq!(suf.len(), 2);
         assert_eq!(suf.sample(0), Some(30));
         assert_eq!(suf.sample(1), Some(99));
         assert_eq!(suf.sample(2), None);
-        // Wrapped prospective ring: logical `[30, 40, 10, 99]` (`next_write == 2`, `target == 1`).
+        // Wrapped prospective ring: `incoming` goes into slot 1, so it reads `[30, 40, 10, 99]`.
+        cursor.advance();
+        cursor.advance();
         let wrapped = ProspectiveRingView {
             storage: &[10_i16, 20, 30, 40],
-            target: 1,
             incoming: 99,
-            retained: 4,
-            next_write: 2,
+            ring: cursor,
         };
         let wsuf = wrapped.suffix(3);
         assert_eq!(wsuf.len(), 3);

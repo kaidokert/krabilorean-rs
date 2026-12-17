@@ -106,8 +106,6 @@ pub const fn window_compact_descriptor<S: WindowWord>() -> Descriptor {
                 "variance_denominator",
                 "differences",
                 "absolute_difference_sum",
-                "mean_absolute_difference_numerator",
-                "mean_absolute_difference_denominator",
             ],
         },
     }

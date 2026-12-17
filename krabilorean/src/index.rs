@@ -6,7 +6,8 @@ pub(crate) struct IndexBelow<const N: usize>(usize);
 
 impl<const N: usize> IndexBelow<N> {
     /// First slot (`0`).
-    pub(crate) const ZERO: Self = Self::clamped(0);
+    // Unchecked so generic constructors can reject `N == 0` at runtime; every method const-asserts `N > 0`.
+    pub(crate) const ZERO: Self = Self(0);
 
     /// Clamps `index` into `0..N` (identity when `index < N`).
     #[inline(always)]
@@ -53,6 +54,35 @@ impl<const N: usize> IndexBelow<N> {
         })
     }
 
+    /// The entry `offset` slots after this index in `slots`, wrapping once at `N`, or `None` if that
+    /// is still past the end.
+    // Checked single-wrap read that avoids clamping and indexing in sample-view loops.
+    #[inline(always)]
+    pub(crate) const fn read_after<T: Copy>(self, offset: usize, slots: &[T; N]) -> Option<T> {
+        let index = self.get();
+        let until_wrap = N - index;
+        let physical = if offset >= until_wrap {
+            offset - until_wrap
+        } else {
+            index + offset
+        };
+        match slots.split_at_checked(physical) {
+            Some((_, [value, ..])) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// `distance` slots before this index, wrapping at `N` (caller: `distance <= N`).
+    #[inline(always)]
+    pub(crate) const fn wrapping_sub(self, distance: usize) -> Self {
+        let index = self.get();
+        Self::clamped(if distance <= index {
+            index - distance
+        } else {
+            N - (distance - index)
+        })
+    }
+
     /// The index's slot in `slots`.
     #[inline(always)]
     pub(crate) const fn slot<T>(self, slots: &[T; N]) -> &T {
@@ -64,5 +94,27 @@ impl<const N: usize> IndexBelow<N> {
     #[inline(always)]
     pub(crate) const fn slot_mut<T>(self, slots: &mut [T; N]) -> &mut T {
         &mut slots[Self::in_range(self.0)]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_and_distances_wrap_like_modular_arithmetic() {
+        let slots = [0_usize, 1, 2, 3, 4];
+        for index in 0..5 {
+            let at = IndexBelow::<5>::clamped(index);
+            for step in 0..=5 {
+                let after = (index + step) % 5;
+                assert_eq!(at.read_after(step, &slots), Some(after));
+                assert_eq!(*at.wrapping_sub(step).slot(&slots), (index + 5 - step) % 5);
+                if step < 5 {
+                    assert_eq!(*at.wrapping_add(step).slot(&slots), after);
+                }
+            }
+            assert_eq!(at.read_after(10, &slots), None);
+        }
     }
 }
