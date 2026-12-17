@@ -157,7 +157,7 @@ pub const fn window_shape_descriptor<S: ShapeWord>() -> Descriptor {
     Descriptor {
         id: <S as crate::sealed::ShapeWord>::SHAPE_IDS.shape,
         history: History::RectangularWindow,
-        representation: Representation::UnsignedInteger,
+        representation: Representation::SignedRatio,
         minimum_samples: 1,
         complexity: Complexity::LinearInSamples,
         provenance: KRABILOREAN_SHAPE_V1,

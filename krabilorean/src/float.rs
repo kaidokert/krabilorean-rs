@@ -145,10 +145,6 @@ macro_rules! finite {
             }
         }
 
-        impl crate::sealed::IntegerName for Finite<$float> {
-            const NAME: &'static str = $name;
-        }
-
         c0nst::c0nst! {
             c0nst impl crate::sealed::SampleValue for Finite<$float> {
                 const REPRESENTATION: Representation = Representation::$representation;
@@ -165,6 +161,7 @@ macro_rules! finite {
             }
 
             c0nst impl SampleValue for Finite<$float> {
+                const NAME: &'static str = $name;
                 const MIN: Self = Self::MIN;
                 const MAX: Self = Self::MAX;
                 const ZERO: Self = Self::ZERO;
@@ -184,7 +181,7 @@ mod tests {
     use crate::online::{Extrema, Maximum, Minimum, ThresholdCrossings, ThresholdRuns};
     use crate::policy::Checked;
     use crate::sample::SampleValue;
-    use crate::sealed::{IntegerName, SampleValue as SealedSampleValue};
+    use crate::sealed::SampleValue as SealedSampleValue;
 
     #[derive(Default)]
     struct WordHasher(u64);
@@ -266,8 +263,8 @@ mod tests {
             Some(<Finite<f64> as SampleValue>::MAX)
         );
         assert_eq!(<Finite<f64> as SampleValue>::ZERO.get(), 0.0);
-        assert_eq!(<Finite<f32> as IntegerName>::NAME, "f32");
-        assert_eq!(<Finite<f64> as IntegerName>::NAME, "f64");
+        assert_eq!(<Finite<f32> as SampleValue>::NAME, "f32");
+        assert_eq!(<Finite<f64> as SampleValue>::NAME, "f64");
 
         assert!(Finite::<f32>::MAX.above(Finite::<f32>::MIN));
         assert!(!Finite::<f32>::MIN.above(Finite::<f32>::MIN));

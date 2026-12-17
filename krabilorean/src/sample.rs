@@ -16,6 +16,8 @@ c0nst::c0nst! {
     pub c0nst trait SampleValue:
         [c0nst] crate::sealed::SampleValue + Copy + Ord + core::fmt::Debug + 'static
     {
+        /// The value's identifier in semantic metadata (for example `"i16"`, `"i16q8"`, or `"f32"`).
+        const NAME: &'static str;
         /// Smallest value.
         const MIN: Self;
         /// Largest value.
@@ -473,7 +475,7 @@ macro_rules! integer_name {
     )*};
 }
 
-integer_name!(i8, i16, i32, i64, i128, u8, u16, u32, u64, u128);
+integer_name!(i64, i128, u64, u128);
 
 macro_rules! sum_ops {
     ($($sum:ty => $mean:ident: $($square:ty),*);* $(;)?) => {$($(
@@ -647,6 +649,7 @@ macro_rules! sample_word {
             c0nst impl crate::sealed::MomentWord for $word {}
 
             c0nst impl SampleValue for $word {
+                const NAME: &'static str = stringify!($word);
                 const MIN: Self = <$word>::MIN;
                 const MAX: Self = <$word>::MAX;
                 const ZERO: Self = 0;
@@ -1029,17 +1032,6 @@ fixed_reciprocal_word!(
 
 macro_rules! fixed_sample_word {
     ($fixed:ident, $bits:ty, $leq:ident, $rep:ident, $prefix:literal, [$($frac:literal)*]) => {
-        impl<Frac: const_fixed::types::extra::$leq> crate::sealed::IntegerName
-            for const_fixed::$fixed<Frac>
-        {
-            const NAME: &'static str = {
-                const NAMES: &[&str] = &[$(concat!($prefix, $frac)),*];
-                // Compile-time indexing: `Frac <= BITS` by its bound, and `NAMES` has `BITS + 1`
-                // entries.
-                NAMES[<Frac as const_fixed::types::extra::Unsigned>::USIZE]
-            };
-        }
-
         c0nst::c0nst! {
             c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::SampleValue
                 for const_fixed::$fixed<Frac>
@@ -1091,6 +1083,12 @@ macro_rules! fixed_sample_word {
             c0nst impl<Frac: const_fixed::types::extra::$leq> SampleValue
                 for const_fixed::$fixed<Frac>
             {
+                const NAME: &'static str = {
+                    const NAMES: &[&str] = &[$(concat!($prefix, $frac)),*];
+                    // Compile-time indexing: `Frac <= BITS` by its bound, and `NAMES` has `BITS + 1`
+                    // entries.
+                    NAMES[<Frac as const_fixed::types::extra::Unsigned>::USIZE]
+                };
                 const MIN: Self = Self::from_bits(<$bits>::MIN);
                 const MAX: Self = Self::from_bits(<$bits>::MAX);
                 const ZERO: Self = Self::from_bits(0);
@@ -1278,7 +1276,7 @@ fixed_signed_word!(
 
 #[cfg(test)]
 mod tests {
-    use super::{HistogramWord, MomentWord, SampleValue, SampleWord};
+    use super::{HistogramWord, MomentWord, SampleValue, SampleWord, SignedWord};
 
     trait Range {
         const LO: i128;
@@ -1293,7 +1291,7 @@ mod tests {
             }
         )*};
     }
-    range!(i8, i16, i32, i64, u8, u16, u32);
+    range!(i8, i16, i32, i64, i128, u8, u16, u32);
 
     trait UnsignedMax {
         const HI: u128;
@@ -1737,5 +1735,332 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn check_product_bounds<S>()
+    where
+        S: SignedWord + Range,
+        S::ProductSum: Range,
+    {
+        let (min, max) = (S::LO, S::HI);
+        let products_hold = |bits: u32| {
+            let n = i128::try_from((1_u128 << bits) - 1).ok();
+            n.and_then(|n| (min * max).checked_mul(n))
+                .is_some_and(|sum| S::ProductSum::LO <= sum)
+                && n.and_then(|n| (min * min).checked_mul(n))
+                    .is_some_and(|sum| sum <= S::ProductSum::HI)
+        };
+        assert!(S::MAX_PRODUCT_COUNTER_BITS >= 32);
+        assert!(products_hold(S::MAX_PRODUCT_COUNTER_BITS));
+        assert!(!products_hold(S::MAX_PRODUCT_COUNTER_BITS + 1));
+    }
+
+    #[test]
+    fn product_counter_bits_are_tight() {
+        check_product_bounds::<i8>();
+        check_product_bounds::<i16>();
+        check_product_bounds::<i32>();
+    }
+
+    #[test]
+    fn every_u8_value_has_its_doubling_search_cell() {
+        for value in u8::MIN..=u8::MAX {
+            let mut exponent = 0;
+            while (1u32 << (exponent + 1)) <= u32::from(value) {
+                exponent += 1;
+            }
+            assert_eq!(value.power_of_two_cell(), exponent, "{value}");
+        }
+    }
+
+    fn abs_diff_matches<S: SignedWord + Into<i64>>(a: S, b: S) {
+        let want = (i128::from(a.into()) - i128::from(b.into())).unsigned_abs();
+        let got: u64 = crate::sealed::SampleWord::absolute_difference(a, b);
+        assert_eq!(u128::from(got), want, "|{a:?} - {b:?}|");
+    }
+
+    #[test]
+    fn abs_diff_is_exact_at_every_width() {
+        for a in i8::MIN..=i8::MAX {
+            for b in i8::MIN..=i8::MAX {
+                abs_diff_matches(a, b);
+            }
+        }
+        let edges16 = [i16::MIN, i16::MIN + 1, -1, 0, 1, i16::MAX - 1, i16::MAX];
+        let edges32 = [i32::MIN, i32::MIN + 1, -1, 0, 1, i32::MAX - 1, i32::MAX];
+        for a in edges16 {
+            for b in edges16 {
+                abs_diff_matches(a, b);
+            }
+        }
+        for a in edges32 {
+            for b in edges32 {
+                abs_diff_matches(a, b);
+            }
+        }
+        assert_eq!(
+            crate::sealed::SampleWord::absolute_difference(i32::MIN, i32::MAX),
+            u64::from(u32::MAX)
+        );
+        assert_eq!(
+            crate::sealed::SampleWord::absolute_difference(i16::MAX, i16::MIN),
+            u64::from(u16::MAX)
+        );
+    }
+
+    fn cells_by_enumeration(min: i64, max: i64) -> usize {
+        let mut negative = [false; 64];
+        let mut positive = [false; 64];
+        let mut zero = false;
+        for value in min..=max {
+            match value {
+                0 => zero = true,
+                v if v > 0 => positive[v.ilog2() as usize] = true,
+                v => negative[v.unsigned_abs().ilog2() as usize] = true,
+            }
+        }
+        usize::from(zero)
+            + negative.iter().filter(|seen| **seen).count()
+            + positive.iter().filter(|seen| **seen).count()
+    }
+
+    fn cells_by_octaves(min: i128, max: i128) -> usize {
+        (min.unsigned_abs().ilog2() + 1 + max.unsigned_abs().ilog2() + 1 + 1) as usize
+    }
+
+    #[test]
+    fn power_of_two_cells_match_the_partition() {
+        assert_eq!(
+            cells_by_enumeration(i8::MIN.into(), i8::MAX.into()),
+            <i8 as HistogramWord>::POWER_OF_TWO_CELLS
+        );
+        assert_eq!(
+            cells_by_enumeration(i16::MIN.into(), i16::MAX.into()),
+            <i16 as HistogramWord>::POWER_OF_TWO_CELLS
+        );
+        assert_eq!(
+            cells_by_octaves(i8::MIN.into(), i8::MAX.into()),
+            cells_by_enumeration(i8::MIN.into(), i8::MAX.into())
+        );
+        assert_eq!(
+            cells_by_octaves(i16::MIN.into(), i16::MAX.into()),
+            cells_by_enumeration(i16::MIN.into(), i16::MAX.into())
+        );
+        assert_eq!(
+            cells_by_octaves(i32::MIN.into(), i32::MAX.into()),
+            <i32 as HistogramWord>::POWER_OF_TWO_CELLS
+        );
+        assert_eq!(<i16 as HistogramWord>::POWER_OF_TWO_CELLS, 32);
+        assert_eq!(<i32 as HistogramWord>::POWER_OF_TWO_CELLS, 64);
+    }
+
+    #[test]
+    fn word_owned_descriptor_fields_at_every_word() {
+        use crate::metadata::{
+            KRABILOREAN_LOG_HISTOGRAM_V2, KRABILOREAN_UNSIGNED_LOG_HISTOGRAM_V1, Provenance,
+            Representation,
+        };
+        use crate::online;
+
+        fn fields<S: HistogramWord + MomentWord>() -> (Representation, Representation, Provenance) {
+            let minimum = online::minimum_descriptor::<S, u32>();
+            assert_eq!(
+                online::maximum_descriptor::<S, u32>().representation,
+                minimum.representation
+            );
+            assert_eq!(
+                online::extrema_descriptor::<S, u32>().representation,
+                minimum.representation
+            );
+            (
+                minimum.representation,
+                online::raw_moments_descriptor::<S, u32>().representation,
+                online::power_of_two_histogram_profile::<S, u32>().provenance,
+            )
+        }
+
+        let signed = (Representation::SignedRatio, KRABILOREAN_LOG_HISTOGRAM_V2);
+        let unsigned = (
+            Representation::UnsignedRatio,
+            KRABILOREAN_UNSIGNED_LOG_HISTOGRAM_V1,
+        );
+        for (word, representation, (mean, provenance)) in [
+            (fields::<i8>(), Representation::I8, signed),
+            (fields::<i16>(), Representation::I16, signed),
+            (fields::<i32>(), Representation::I32, signed),
+            (fields::<u8>(), Representation::U8, unsigned),
+            (fields::<u16>(), Representation::U16, unsigned),
+            (fields::<u32>(), Representation::U32, unsigned),
+        ] {
+            assert_eq!(word, (representation, mean, provenance));
+        }
+    }
+
+    #[test]
+    fn unit_and_shape_are_the_same_at_every_word() {
+        use crate::arithmetic::NearestTiesAway;
+        use crate::metadata::{FieldShape, FieldUnit};
+        use crate::online::{self, EwMean, EwVariance};
+        use crate::policy::Checked;
+
+        fn units<S: HistogramWord + MomentWord>() -> [(FieldUnit, FieldShape); 12] {
+            let mean = EwMean::<4, 8, NearestTiesAway, Checked, u32, S>::new();
+            let variance = EwVariance::<4, 8, NearestTiesAway, Checked, u32, S>::new();
+            [
+                online::minimum_descriptor::<S, u32>(),
+                online::maximum_descriptor::<S, u32>(),
+                online::extrema_descriptor::<S, u32>(),
+                online::raw_moments_descriptor::<S, u32>(),
+                online::population_variance_descriptor::<S, u32>(),
+                online::threshold_crossings_descriptor::<S, u32>(),
+                online::threshold_runs_descriptor::<S, u32>(),
+                online::successive_difference_descriptor::<S, u32>(),
+                online::linear_histogram_profile::<S, u32>(),
+                online::power_of_two_histogram_profile::<S, u32>(),
+                mean.descriptor(),
+                variance.descriptor(),
+            ]
+            .map(|descriptor| (descriptor.unit, *descriptor.shape))
+        }
+
+        let signed = units::<i16>();
+        assert_eq!(units::<i8>(), signed);
+        assert_eq!(units::<i32>(), signed);
+        let mut unsigned = signed;
+        unsigned[9].1 = FieldShape::Series {
+            axis: "unsigned-logarithmic-bucket",
+        };
+        assert_eq!(units::<u8>(), unsigned);
+        assert_eq!(units::<u16>(), unsigned);
+        assert_eq!(units::<u32>(), unsigned);
+    }
+
+    #[test]
+    fn composed_ids_are_pinned_at_every_word() {
+        use crate::arithmetic::NearestTiesAway;
+        use crate::online::{self, EwMean, EwVariance};
+        use crate::policy::Checked;
+
+        fn ids<S: HistogramWord + MomentWord>() -> [&'static str; 12] {
+            let mean = EwMean::<4, 8, NearestTiesAway, Checked, u32, S>::new();
+            let variance = EwVariance::<4, 8, NearestTiesAway, Checked, u32, S>::new();
+            [
+                online::minimum_descriptor::<S, u32>().id,
+                online::maximum_descriptor::<S, u32>().id,
+                online::extrema_descriptor::<S, u32>().id,
+                online::raw_moments_descriptor::<S, u32>().id,
+                online::population_variance_descriptor::<S, u32>().id,
+                online::threshold_crossings_descriptor::<S, u32>().id,
+                online::threshold_runs_descriptor::<S, u32>().id,
+                online::successive_difference_descriptor::<S, u32>().id,
+                online::linear_histogram_profile::<S, u32>().id,
+                online::power_of_two_histogram_profile::<S, u32>().id,
+                mean.descriptor().id,
+                variance.descriptor().id,
+            ]
+        }
+
+        assert_eq!(
+            ids::<i8>(),
+            [
+                "org.krabilorean/online/minimum/i8-u32/v1",
+                "org.krabilorean/online/maximum/i8-u32/v1",
+                "org.krabilorean/online/extrema/i8-u32/v1",
+                "org.krabilorean/online/raw-moments/i8-u32-i64-u64/v1",
+                "org.krabilorean/online/population-variance/i8-u32-u128-u64/v1",
+                "org.krabilorean/online/threshold-crossings/inclusive-high-i8-u32/v2",
+                "org.krabilorean/online/threshold-runs/strict-high-i8-u32/v2",
+                "org.krabilorean/online/mean-absolute-successive-difference/i8-u32-u64/v2",
+                "org.krabilorean/online/linear-histogram/inclusive-i8-u32/v1",
+                "org.krabilorean/online/power-of-two-histogram/signed-i8-u32/v2",
+                "org.krabilorean/online/ew-mean/i8-u32-q/v1",
+                "org.krabilorean/online/ew-variance/west-i8-u32-q/v1",
+            ]
+        );
+        assert_eq!(
+            ids::<i16>(),
+            [
+                "org.krabilorean/online/minimum/i16-u32/v1",
+                "org.krabilorean/online/maximum/i16-u32/v1",
+                "org.krabilorean/online/extrema/i16-u32/v1",
+                "org.krabilorean/online/raw-moments/i16-u32-i64-u64/v1",
+                "org.krabilorean/online/population-variance/i16-u32-u128-u64/v1",
+                "org.krabilorean/online/threshold-crossings/inclusive-high-i16-u32/v2",
+                "org.krabilorean/online/threshold-runs/strict-high-i16-u32/v2",
+                "org.krabilorean/online/mean-absolute-successive-difference/i16-u32-u64/v2",
+                "org.krabilorean/online/linear-histogram/inclusive-i16-u32/v1",
+                "org.krabilorean/online/power-of-two-histogram/signed-i16-u32/v2",
+                "org.krabilorean/online/ew-mean/i16-u32-q/v1",
+                "org.krabilorean/online/ew-variance/west-i16-u32-q/v1",
+            ]
+        );
+        assert_eq!(
+            ids::<i32>(),
+            [
+                "org.krabilorean/online/minimum/i32-u32/v1",
+                "org.krabilorean/online/maximum/i32-u32/v1",
+                "org.krabilorean/online/extrema/i32-u32/v1",
+                "org.krabilorean/online/raw-moments/i32-u32-i64-u128/v1",
+                "org.krabilorean/online/population-variance/i32-u32-u128-u64/v1",
+                "org.krabilorean/online/threshold-crossings/inclusive-high-i32-u32/v2",
+                "org.krabilorean/online/threshold-runs/strict-high-i32-u32/v2",
+                "org.krabilorean/online/mean-absolute-successive-difference/i32-u32-u64/v2",
+                "org.krabilorean/online/linear-histogram/inclusive-i32-u32/v1",
+                "org.krabilorean/online/power-of-two-histogram/signed-i32-u32/v2",
+                "org.krabilorean/online/ew-mean/i32-u32-q/v1",
+                "org.krabilorean/online/ew-variance/west-i32-u32-q/v1",
+            ]
+        );
+        assert_eq!(
+            ids::<u8>(),
+            [
+                "org.krabilorean/online/minimum/u8-u32/v1",
+                "org.krabilorean/online/maximum/u8-u32/v1",
+                "org.krabilorean/online/extrema/u8-u32/v1",
+                "org.krabilorean/online/raw-moments/u8-u32-u64-u64/v1",
+                "org.krabilorean/online/population-variance/u8-u32-u128-u64/v1",
+                "org.krabilorean/online/threshold-crossings/inclusive-high-u8-u32/v2",
+                "org.krabilorean/online/threshold-runs/strict-high-u8-u32/v2",
+                "org.krabilorean/online/mean-absolute-successive-difference/u8-u32-u64/v2",
+                "org.krabilorean/online/linear-histogram/inclusive-u8-u32/v1",
+                "org.krabilorean/online/unsigned-power-of-two-histogram/u8-u32/v1",
+                "org.krabilorean/online/ew-mean/u8-u32-q/v1",
+                "org.krabilorean/online/ew-variance/west-u8-u32-q/v1",
+            ]
+        );
+        assert_eq!(
+            ids::<u16>(),
+            [
+                "org.krabilorean/online/minimum/u16-u32/v1",
+                "org.krabilorean/online/maximum/u16-u32/v1",
+                "org.krabilorean/online/extrema/u16-u32/v1",
+                "org.krabilorean/online/raw-moments/u16-u32-u64-u64/v1",
+                "org.krabilorean/online/population-variance/u16-u32-u128-u64/v1",
+                "org.krabilorean/online/threshold-crossings/inclusive-high-u16-u32/v2",
+                "org.krabilorean/online/threshold-runs/strict-high-u16-u32/v2",
+                "org.krabilorean/online/mean-absolute-successive-difference/u16-u32-u64/v2",
+                "org.krabilorean/online/linear-histogram/inclusive-u16-u32/v1",
+                "org.krabilorean/online/unsigned-power-of-two-histogram/u16-u32/v1",
+                "org.krabilorean/online/ew-mean/u16-u32-q/v1",
+                "org.krabilorean/online/ew-variance/west-u16-u32-q/v1",
+            ]
+        );
+        assert_eq!(
+            ids::<u32>(),
+            [
+                "org.krabilorean/online/minimum/u32-u32/v1",
+                "org.krabilorean/online/maximum/u32-u32/v1",
+                "org.krabilorean/online/extrema/u32-u32/v1",
+                "org.krabilorean/online/raw-moments/u32-u32-u64-u128/v1",
+                "org.krabilorean/online/population-variance/u32-u32-u128-u64/v1",
+                "org.krabilorean/online/threshold-crossings/inclusive-high-u32-u32/v2",
+                "org.krabilorean/online/threshold-runs/strict-high-u32-u32/v2",
+                "org.krabilorean/online/mean-absolute-successive-difference/u32-u32-u64/v2",
+                "org.krabilorean/online/linear-histogram/inclusive-u32-u32/v1",
+                "org.krabilorean/online/unsigned-power-of-two-histogram/u32-u32/v1",
+                "org.krabilorean/online/ew-mean/u32-u32-q/v1",
+                "org.krabilorean/online/ew-variance/west-u32-u32-q/v1",
+            ]
+        );
     }
 }

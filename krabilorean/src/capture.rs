@@ -431,6 +431,8 @@ mod tests {
         assert_eq!(var_cfg.ordinal_divergence_threshold_q16(), u32::MAX);
         assert_eq!(var_cfg.transient(), quiet().transient());
         let mut var_trig = Trigger::<_, Checked, u32>::new(var_cfg).unwrap();
+        assert_eq!(var_trig.descriptor().short_ordinal_samples, 3);
+        assert_eq!(var_trig.descriptor().long_ordinal_samples, 8);
         assert_eq!(var_trig.snapshot().latest, None);
         assert!(!var_trig.update(0).unwrap().triggered);
         let d1 = var_trig.update(50).unwrap();
