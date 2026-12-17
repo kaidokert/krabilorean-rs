@@ -66,6 +66,7 @@ pub mod fractal;
 pub mod periodicity;
 /// Complete-domain bounded rank sketch with exact eviction support.
 pub mod quantile;
+mod ring;
 pub mod runtime;
 pub mod spectral;
 

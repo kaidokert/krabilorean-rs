@@ -1333,7 +1333,7 @@ pub const FRACTAL_HIGUCHI: Descriptor = Descriptor {
     shape: &FieldShape::Scalar,
 };
 
-/// Descriptor for amplitude-path Katz fractal dimension.
+/// Descriptor for amplitude-path Katz fractal dimension (values above signed Q16.16 yield `DimensionOutOfRange`).
 pub const FRACTAL_KATZ: Descriptor = Descriptor {
     id: "org.krabilorean/window/fractal/katz/amplitude-path-q16/v1",
     history: History::RectangularWindow,

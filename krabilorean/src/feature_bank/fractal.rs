@@ -252,7 +252,7 @@ c0nst::c0nst! {
         }
 
         /// Evaluates and commits the selected raw suffix on cadence without modifying `workspace` or cache on
-        /// [`Error::InvalidConfiguration`], [`Error::ViewContractViolation`], [`Error::CapacityExceeded`], or [`Error::Overflow`].
+        /// [`Error::InvalidConfiguration`], [`Error::ViewContractViolation`], or [`Error::CapacityExceeded`].
         #[inline(never)]
         pub c0nst fn refresh_from_frame<
             Online: MergeableOnline,
@@ -325,7 +325,7 @@ mod tests {
     use crate::feature_bank::runtime::{ActiveIntervalPolicy, ChannelConfig, FeatureBank};
     use crate::policy::Checked;
     use crate::profiles::{CoreMergeProfile, core_merge_profile};
-    use crate::windowed::fractal::FractalBuilder;
+    use crate::windowed::fractal::{FractalBuilder, FractalUndefined};
 
     const SCALES: [usize; 4] = [4, 8, 12, 16];
 
@@ -361,6 +361,62 @@ mod tests {
             selected_lags: [],
             tail_outliers: TailOutlierThresholds::new(lo, lo, hi, hi).unwrap(),
         }
+    }
+
+    #[test]
+    fn refresh_stores_an_out_of_range_katz_beside_the_other_estimates() {
+        let profile = FractalBuilder::<64, 4, u32>::new(SCALES)
+            .unwrap()
+            .detrended_fluctuation()
+            .rescaled_range()
+            .higuchi()
+            .katz()
+            .petrosian()
+            .sample_entropy::<2>(u32::MAX)
+            .unwrap()
+            .build()
+            .unwrap();
+        let every = NonZeroU32::MIN;
+        let mut cache =
+            FractalCache::<64, 4, 2, _, _, _, _, _, _, u32>::new(profile, 0, every).unwrap();
+        let mut workspace = FractalWorkspace::new();
+        let mut storage = [[0_u32; 64]; 1];
+        let mut bank = Bank::new(
+            &mut storage,
+            [core_merge_profile()],
+            NoDistribution::new(),
+            [bank_config(333, 1, 0, u32::MAX)],
+        )
+        .unwrap();
+        // Alternating extremes keep `(N - 1) * d == L` (degenerate) until the window ends at `1`.
+        let mut window = [0_u32; 31];
+        for (index, sample) in window.iter_mut().enumerate() {
+            *sample = if index % 2 == 1 { u32::MAX } else { 0 };
+        }
+        window[30] = 1;
+        for (index, &sample) in window.iter().enumerate() {
+            let frame = bank.update(0, sample).unwrap().unwrap();
+            assert!(matches!(
+                cache.refresh_from_frame(&frame, &mut workspace),
+                Ok(FractalRefresh::Refreshed(_))
+            ));
+            let cached = cache.value(frame.channel_status()).unwrap();
+            assert_eq!(cached.age_samples, 0);
+            let expected = profile
+                .evaluate(&window[..=index], &mut FractalWorkspace::new())
+                .unwrap();
+            assert_eq!(cached.value, expected);
+        }
+        let last = cache.value(bank.channel_status(0).unwrap()).unwrap().value;
+        assert_eq!(
+            last.katz.dimension.value(),
+            Err(FractalUndefined::DimensionOutOfRange)
+        );
+        assert!(last.dfa.exponent.value().is_ok());
+        assert!(last.rescaled_range.exponent.value().is_ok());
+        assert!(last.higuchi.dimension.value().is_ok());
+        assert!(last.petrosian.dimension.value().is_ok());
+        assert!(last.sample_entropy.entropy_nats.value().is_ok());
     }
 
     #[test]
@@ -630,75 +686,6 @@ mod tests {
         );
         assert_eq!(cache, cache_before);
         assert_eq!(ws, ws_before);
-
-        // Katz `Error::Overflow` inside `evaluate` leaves populated cache and DFA workspace intact.
-        let katz_dfa = FractalBuilder::<16, 2, i32>::new([4, 8])
-            .unwrap()
-            .detrended_fluctuation()
-            .katz()
-            .build()
-            .unwrap();
-        let mut katz_cache = FractalCache::<16, 2, 1, _, _, _, _, _, _, i32>::new(
-            katz_dfa,
-            0,
-            const { NonZeroU32::new(5).unwrap() },
-        )
-        .unwrap();
-        let mut katz_ws = FractalWorkspace::new();
-        let mut k_store = [[0_i32; 5]; 1];
-        let k_cfg = ChannelConfig {
-            channel_id: 1,
-            horizons: [5],
-            frame_every: NonZeroU32::MIN,
-            interval_every: const { NonZeroU32::new(5).unwrap() },
-            rolling_every: NonZeroU32::MIN,
-            periodicity_every: NonZeroU32::MIN,
-            rolling_threshold: 0_i32,
-            selected_lags: [],
-            tail_outliers: TailOutlierThresholds::new(-100, -10, 10, 100).unwrap(),
-        };
-        let mut k_bank = FeatureBank::<
-            Online<i32>,
-            NoDistribution<u32>,
-            1,
-            5,
-            1,
-            1,
-            0,
-            NoQuantiles,
-            NoPeriodicity,
-            i32,
-        >::new(
-            &mut k_store,
-            [core_merge_profile()],
-            NoDistribution::new(),
-            [k_cfg],
-        )
-        .unwrap();
-        for s in [10_i32, -20, 30, -10, 40] {
-            let f = k_bank.update(0, s).unwrap().unwrap();
-            let _ = katz_cache.refresh_from_frame(&f, &mut katz_ws).unwrap();
-        }
-        assert!(
-            katz_cache
-                .value(k_bank.channel_status(0).unwrap())
-                .is_some()
-        );
-        let katz_before = katz_cache;
-        let katz_ws_before = katz_ws.clone();
-        // Path length overflows Katz's log2 ratio on 5 full-scale `i32` extrema.
-        let overflow_seq = [i32::MIN, i32::MAX, i32::MIN, i32::MAX, i32::MIN + 1];
-        for (i, s) in overflow_seq.into_iter().enumerate() {
-            let f = k_bank.update(0, s).unwrap().unwrap();
-            let res = katz_cache.refresh_from_frame(&f, &mut katz_ws);
-            if i < 4 {
-                assert_eq!(res, Ok(FractalRefresh::NotDue));
-            } else {
-                assert_eq!(res, Err(Error::Overflow));
-            }
-        }
-        assert_eq!(katz_cache, katz_before);
-        assert_eq!(katz_ws, katz_ws_before);
 
         // Multi-channel binding, `channel_id` mismatch, older revision, `bank.reconfigure`, `bank.reset_channel`.
         let full = FractalBuilder::<64, 2, i16>::new([4, 8])
