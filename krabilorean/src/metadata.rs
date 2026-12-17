@@ -15,6 +15,8 @@ pub enum History {
     },
     /// One exact caller-selected rectangular window.
     RectangularWindow,
+    /// Cumulative state since construction, explicit reset, or an automatic post-event reset.
+    DetectionEpisode,
     /// A bounded sequence of manually rotated, caller-defined intervals.
     CallerDefinedIntervals,
     /// A bounded recent suffix whose maximum sample count is part of the descriptor.
@@ -2112,7 +2114,7 @@ mod tests {
         assert_eq!(empty_desc.profile, window_shape_descriptor::<i16>());
         assert_eq!(
             empty_desc.profile.representation,
-            Representation::UnsignedInteger
+            Representation::SignedRatio
         );
         assert_eq!(empty_desc.profile.unit, FieldUnit::Mixed);
         assert_eq!(

@@ -214,8 +214,10 @@ mod tests {
 
         let mut crossings = ThresholdCrossings::<Checked, u32, S>::new(threshold);
         let mut constant = ThresholdCrossings::<Checked, u32, S, T>::new(marker);
+        assert_eq!(constant.descriptor(), crossings.descriptor());
         let mut runs = ThresholdRuns::<Checked, u32, S>::new(threshold);
         let mut constant_runs = ThresholdRuns::<Checked, u32, S, T>::new(marker);
+        assert_eq!(constant_runs.descriptor(), runs.descriptor());
         for &sample in &samples {
             assert_eq!(constant.update(sample), crossings.update(sample), "{raw}");
             assert_eq!(constant.snapshot(), crossings.snapshot(), "{raw}");

@@ -1220,6 +1220,33 @@ mod tests {
         checked_failures_and_saturation_refusal_hold::<u64>();
     }
 
+    fn merging_into_a_saturated_full_table_matches_update<C: CounterWord>() {
+        let mut full = HeavyHitters::<1, Saturating, C, i16>::new();
+        for _ in 0..C::MAX.to_u64() {
+            full.update(1).expect("below the counter maximum");
+        }
+        let mut newer = HeavyHitters::<1, Saturating, C, i16>::new();
+        newer.update(1).expect("empty");
+        full.merge(&newer).expect("saturating policy accepts");
+        assert_eq!(full.counts, [C::MAX]);
+        assert_eq!(full.snapshot().quality, Quality::Saturated);
+
+        let mut updated = full;
+        updated.update(2).expect("saturating policy accepts");
+        let mut newer = HeavyHitters::<1, Saturating, C, i16>::new();
+        newer.update(2).expect("empty");
+        full.merge(&newer).expect("a C::MAX candidate is valid");
+        assert_eq!(full, updated);
+        assert_eq!(full.counts, [C::MAX.checked_sub(C::ONE).expect("non-zero")]);
+        assert_eq!(full.maximum_error, C::ONE);
+    }
+
+    #[test]
+    fn merging_into_a_saturated_full_table_matches_update_at_u8_and_u16() {
+        merging_into_a_saturated_full_table_matches_update::<u8>();
+        merging_into_a_saturated_full_table_matches_update::<u16>();
+    }
+
     #[cfg(feature = "nightly")]
     #[test]
     fn c0nst_heavy_hitters_evaluates_in_const() {

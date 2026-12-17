@@ -140,7 +140,7 @@ mod sealed {
 
         pub c0nst trait MergeableOnline {}
 
-        pub c0nst trait SampleValue: Sized + IntegerName {
+        pub c0nst trait SampleValue: Sized {
             const REPRESENTATION: crate::metadata::Representation;
 
             /// `self > threshold`, compared by value in the type's own order.
@@ -1332,6 +1332,64 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0423
     //! use krabilorean::windowed::dynamics::FluctuationCrossoverProfile;
     //! let _ = FluctuationCrossoverProfile::<3>;
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::feature_bank::distribution::NoDistribution;
+    //! use krabilorean::feature_bank::periodicity::NoPeriodicity;
+    //! use krabilorean::feature_bank::quantile::NoQuantiles;
+    //! use krabilorean::feature_bank::runtime::FeatureFrame;
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::CoreMergeProfile;
+    //! type Profile = CoreMergeProfile<Checked, i16>;
+    //! type Rows = NoDistribution<u32>;
+    //! fn quantile(frame: &FeatureFrame<'_, '_, Profile, Rows, 1, 8, 1, 1, 0, NoQuantiles, NoPeriodicity, i16>) {
+    //!     let _ = frame.cumulative_quantile();
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0599
+    //! use krabilorean::feature_bank::distribution::NoDistribution;
+    //! use krabilorean::feature_bank::periodicity::NoPeriodicity;
+    //! use krabilorean::feature_bank::quantile::NoQuantiles;
+    //! use krabilorean::feature_bank::runtime::FeatureFrame;
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::CoreMergeProfile;
+    //! type Profile = CoreMergeProfile<Checked, i16>;
+    //! type Rows = NoDistribution<u32>;
+    //! fn periodicity(frame: &FeatureFrame<'_, '_, Profile, Rows, 1, 8, 1, 1, 0, NoQuantiles, NoPeriodicity, i16>) {
+    //!     let _ = frame.periodicity(0);
+    //! }
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::feature_bank::derived::TailOutlierThresholds;
+    //! use krabilorean::feature_bank::distribution::NoDistribution;
+    //! use krabilorean::feature_bank::periodicity::NoPeriodicity;
+    //! use krabilorean::feature_bank::quantile::Quantiles;
+    //! use krabilorean::feature_bank::runtime::{ChannelConfig, FeatureBank};
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::core_merge_profile;
+    //! let one = NonZeroU32::MIN;
+    //! let config = ChannelConfig {
+    //!     channel_id: 1,
+    //!     horizons: [8],
+    //!     frame_every: one,
+    //!     interval_every: one,
+    //!     rolling_every: one,
+    //!     periodicity_every: one,
+    //!     rolling_threshold: 0_i16,
+    //!     selected_lags: [],
+    //!     tail_outliers: TailOutlierThresholds::new(-2, -1, 1, 2).unwrap(),
+    //! };
+    //! let mut storage = [[0_i16; 8]; 1];
+    //! let _ = FeatureBank::<_, _, 1, 8, 1, 1, 0, Quantiles<0>, NoPeriodicity, i16>::new(
+    //!     &mut storage,
+    //!     [core_merge_profile::<Checked, i16>()],
+    //!     NoDistribution::<u32>::new(),
+    //!     [config],
+    //! );
     //! ```
 }
 

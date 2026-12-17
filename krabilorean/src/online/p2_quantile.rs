@@ -1165,6 +1165,11 @@ mod tests {
 
         direct.reset();
         assert_eq!(direct, P2Quantile::<u32, i16>::new(q).unwrap());
+        assert_eq!(
+            direct.descriptor().profile,
+            super::p2_quantile_descriptor::<i16, u32>()
+        );
+        assert_eq!(direct.descriptor().quantile, q);
 
         fn run_counter<C: CounterWord>() -> (u64, i64, [i64; 5], [u64; 5]) {
             let mut est = P2Quantile::<C, i16>::new(Quantile::new(1, 2).unwrap()).unwrap();
