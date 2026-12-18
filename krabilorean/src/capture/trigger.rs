@@ -88,6 +88,8 @@ const _: () = assert!(
             == core::mem::size_of::<CaptureDecision<u32>>()
         && core::mem::size_of::<Option<CaptureDecision<u64>>>()
             == core::mem::size_of::<CaptureDecision<u64>>()
+        && core::mem::size_of::<Result<CaptureDecision<u32>, Error>>()
+            == core::mem::size_of::<CaptureDecision<u32>>()
 );
 
 /// Current [`CaptureTrigger`] state and latest decision.
@@ -470,6 +472,24 @@ mod tests {
         let trigger = Trigger::<_, Checked, u32>::new(config).unwrap();
         assert_eq!(trigger.config(), config);
         assert_eq!(trigger.snapshot().config, config);
+    }
+
+    #[test]
+    fn the_descriptor_reports_dimensions_and_thresholds() {
+        let trigger = CaptureTrigger::<3, 4, 8, _, NearestTiesAway, Checked, u32, i16>::new(
+            CaptureTriggerConfig::new(
+                100,
+                50,
+                TransientConfig::<PositiveDeviation>::new(3, 512).unwrap(),
+            ),
+        )
+        .unwrap();
+        let trig_desc = trigger.descriptor();
+        assert_eq!(trig_desc.alpha_shift, 3);
+        assert_eq!(trig_desc.short_ordinal_samples, 4);
+        assert_eq!(trig_desc.long_ordinal_samples, 8);
+        assert_eq!(trig_desc.variance_threshold_q32, 100);
+        assert_eq!(trig_desc.ordinal_divergence_threshold_q16, 50);
     }
 
     #[test]

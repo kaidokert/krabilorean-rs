@@ -71,3 +71,37 @@ jobs:
         if [ "${{ matrix.toolchain }}" = "nightly" ]; then
           cargo test --manifest-path=krabilorean/Cargo.toml --all-features
         fi
+
+  core-without-capture:
+    runs-on: ubuntu-latest
+    env:
+      RUSTFLAGS: -D warnings -A dead_code
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        persist-credentials: false
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: thumbv6m-none-eabi
+    - uses: Swatinem/rust-cache@v2
+      with:
+        key: core-without-capture-stable
+    - name: Core library and unit tests compile
+      run: |
+        cargo check --manifest-path=krabilorean/Cargo.toml --no-default-features --lib
+        cargo check --manifest-path=krabilorean/Cargo.toml --no-default-features --lib --profile test
+    - name: Narrow-multiply code compiles
+      run: cargo check --manifest-path=krabilorean/Cargo.toml --no-default-features --lib --target thumbv6m-none-eabi
+    - name: Core documentation and doctests build
+      env:
+        RUSTDOCFLAGS: -D warnings
+      run: |
+        cargo doc --manifest-path=krabilorean/Cargo.toml --no-default-features --no-deps
+        cargo test --manifest-path=krabilorean/Cargo.toml --no-default-features --doc
+    - uses: dtolnay/rust-toolchain@nightly
+    - name: Nightly-feature code compiles
+      env:
+        CARGO_TARGET_DIR: ${{ runner.temp }}/target-nightly
+      run: |
+        cargo check --manifest-path=krabilorean/Cargo.toml --no-default-features --features nightly --lib
+        cargo check --manifest-path=krabilorean/Cargo.toml --no-default-features --features nightly --lib --profile test

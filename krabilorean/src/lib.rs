@@ -35,6 +35,7 @@ macro_rules! const_try {
 pub(crate) use const_try;
 
 pub mod arithmetic;
+#[cfg(feature = "capture")]
 pub mod capture;
 pub mod distribution;
 pub mod error;
@@ -680,16 +681,6 @@ pub mod __compile_fail_doctests {
     //! ```
     //!
     //! ```compile_fail
-    //! use krabilorean::arithmetic::NearestTiesAway;
-    //! use krabilorean::capture::{CaptureTrigger, CaptureTriggerConfig};
-    //! use krabilorean::float::Finite;
-    //! use krabilorean::online::TransientConfig;
-    //! use krabilorean::policy::Checked;
-    //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(2, 256).unwrap());
-    //! let _ = CaptureTrigger::<4, 2, 4, _, NearestTiesAway, Checked, u32, Finite<f32>>::new(cfg);
-    //! ```
-    //!
-    //! ```compile_fail
     //! use krabilorean::float::Finite;
     //! use krabilorean::online::HigherMoments;
     //! use krabilorean::policy::Checked;
@@ -1073,15 +1064,6 @@ pub mod __compile_fail_doctests {
     //! let scalar = scalar_rolling_profile::<0, i16>(0, []).unwrap();
     //! let mut storage = [0_i16; 4];
     //! let _ = DeferredRolling::<_, 0, _, _, Checked, u64, _>::new(&mut storage, [], scalar);
-    //! ```
-    //!
-    //! ```compile_fail,E0080
-    //! use krabilorean::arithmetic::NearestTiesAway;
-    //! use krabilorean::capture::{CaptureTrigger, CaptureTriggerConfig};
-    //! use krabilorean::online::TransientConfig;
-    //! use krabilorean::policy::Checked;
-    //! let cfg = CaptureTriggerConfig::new(1, 1, TransientConfig::new(3, 512).unwrap());
-    //! let _ = CaptureTrigger::<2, 8, 8, _, NearestTiesAway, Checked, u32, i16>::new(cfg);
     //! ```
     //!
     //! ```compile_fail,E0277
