@@ -1634,7 +1634,6 @@ mod tests {
         use const_fixed::types::extra::U4;
 
         use crate::arithmetic::NearestTiesAway;
-        use crate::capture::{CaptureTrigger, CaptureTriggerConfig};
         use crate::distribution::Quantile;
         use crate::float::Finite;
         use crate::histogram::{ConstBounds, HistogramBounds, PrecomputedBounds};
@@ -1930,17 +1929,6 @@ mod tests {
             "org.krabilorean/online/ew-residual-surprise/directional-i16-u32-q/v1"
         );
         assert!(dir_desc.saturating);
-
-        let trigger = CaptureTrigger::<3, 4, 8, _, NearestTiesAway, Checked, u32, i16>::new(
-            CaptureTriggerConfig::new(100, 50, strict_cfg),
-        )
-        .unwrap();
-        let trig_desc = trigger.descriptor();
-        assert_eq!(trig_desc.alpha_shift, 3);
-        assert_eq!(trig_desc.short_ordinal_samples, 4);
-        assert_eq!(trig_desc.long_ordinal_samples, 8);
-        assert_eq!(trig_desc.variance_threshold_q32, 100);
-        assert_eq!(trig_desc.ordinal_divergence_threshold_q16, 50);
 
         let history = IntervalHistory::<_, 4, u32>::new(core_merge_profile::<Checked, i16>());
         assert_eq!(

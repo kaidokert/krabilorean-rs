@@ -14,7 +14,8 @@ categories = ["science", "mathematics", "embedded", "no-std", "no-std::no-alloc"
 repository = "https://github.com/kaidokert/krabilorean-rs"
 
 [features]
-default = []
+default = ["capture"]
+capture = []
 nightly = ["c0nst/nightly", "const-num-traits/nightly"]
 
 [dependencies]

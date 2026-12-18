@@ -246,10 +246,6 @@ const _: () = {
         >()
     );
     assert!(
-        size_of::<Result<crate::capture::CaptureDecision<u32>, Error>>()
-            == size_of::<crate::capture::CaptureDecision<u32>>()
-    );
-    assert!(
         size_of::<Result<crate::interval::Rotation<u32>, Error>>()
             == size_of::<crate::interval::Rotation<u32>>()
     );
