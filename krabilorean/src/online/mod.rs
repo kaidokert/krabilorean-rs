@@ -691,6 +691,18 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Co
     }
 }
 
+impl<S, E, W, M, D, H, C, R> OnlineProcessor<S, E, W, M, D, H, C, R> {
+    /// The crossing slot, for a caller that needs its state without the empty case.
+    pub(crate) const fn crossings_slot(&self) -> &C {
+        &self.crossings
+    }
+
+    /// The run slot, for a caller that needs its state without the empty case.
+    pub(crate) const fn runs_slot(&self) -> &R {
+        &self.runs
+    }
+}
+
 /// A statically selected group of online processors over the sample word `S`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct OnlineProcessor<

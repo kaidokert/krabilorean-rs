@@ -101,6 +101,18 @@ impl<O, C: CounterWord, S: SampleValue, T: ThresholdSource<S>> ThresholdRuns<O, 
         self.longest_run = C::ZERO;
         self.quality = Quality::Complete;
     }
+
+    /// Snapshot of a summary that has accepted at least one sample, which the caller guarantees.
+    pub(crate) fn accepted_snapshot(&self) -> ThresholdRunsSnapshot<C, S> {
+        ThresholdRunsSnapshot {
+            samples: self.samples,
+            threshold: ThresholdSource::threshold(&self.threshold),
+            prefix_run: self.prefix_run,
+            current_run: self.current_run,
+            longest_run: self.longest_run,
+            quality: self.quality,
+        }
+    }
 }
 
 impl<O, C: CounterWord, S: SampleValue> ThresholdRuns<O, C, S> {
@@ -708,5 +720,16 @@ mod tests {
             ),
             (3, 3, 3, 3)
         );
+    }
+
+    #[test]
+    fn accepted_snapshot_matches_the_public_snapshot() {
+        let mut runs = ThresholdRuns::<Saturating, u8, i16>::new(0);
+        for index in 0..300_i16 {
+            runs.update(if index % 7 == 0 { -1 } else { 1 })
+                .expect("saturates");
+            assert_eq!(Some(runs.accepted_snapshot()), runs.snapshot());
+        }
+        assert_eq!(runs.accepted_snapshot().quality, Quality::Saturated);
     }
 }
