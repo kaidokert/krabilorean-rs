@@ -382,6 +382,11 @@ impl<
     pub const fn detector(&self) -> &ActivityDetector<N, K, S> {
         &self.detector
     }
+
+    /// Resets the activity detector without discarding in-progress or ready captures.
+    pub fn reset_detector(&mut self) {
+        self.detector.reset();
+    }
 }
 
 impl<
@@ -558,11 +563,18 @@ mod tests {
             (0, TriggerDisposition::None),
             (10, TriggerDisposition::None),
             (10, TriggerDisposition::Accepted),
-            (20, TriggerDisposition::None),
         ] {
             let step = pipe.update(sample).unwrap();
             assert_eq!(step.capture.trigger, disp);
         }
+        assert!(pipe.capture().is_capturing());
+        pipe.reset_detector();
+        assert!(pipe.capture().is_capturing());
+        assert_eq!(
+            pipe.update(20).unwrap().capture.trigger,
+            TriggerDisposition::None
+        );
+        pipe.reset_detector();
         let cap = pipe.oldest().unwrap();
         assert_eq!(cap.frames(), &[0, 10, 10, 20]);
         assert!(pipe.release_oldest());
@@ -586,7 +598,7 @@ mod tests {
             u8,
             DropNewest,
             NoCooldown,
-            u8,
+            u16,
             i16,
             Frame,
         >::new(narrow_cfg, &mut fpre, &mut fbanks)
@@ -603,11 +615,19 @@ mod tests {
                 .unwrap();
         }
         let obs_before = fpipe.capture().counters().observed_samples;
+        assert_eq!(obs_before, 255);
         assert_eq!(
             fpipe.update_frame(0, Frame { trig: 0, aux: 999 }),
             Err(Error::Overflow)
         );
         assert_eq!(fpipe.capture().counters().observed_samples, obs_before);
+        assert_eq!(fpipe.capture().counters().quality, Quality::Complete);
+
+        // Resetting the detector recovers from Checked overflow without losing capture state.
+        fpipe.reset_detector();
+        let recovered = fpipe.update_frame(0, Frame { trig: 0, aux: 1000 }).unwrap();
+        assert_eq!(recovered.detection.samples, 1);
+        assert_eq!(fpipe.capture().counters().observed_samples, 256);
 
         // Channel projection on completed multi-signal capture.
         let mut fpre2 = [Frame { trig: 0, aux: 0 }; 1];

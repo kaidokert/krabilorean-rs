@@ -691,6 +691,7 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, H: Copy, C: Copy, R: Co
     }
 }
 
+#[cfg(feature = "capture")]
 impl<S, E, W, M, D, H, C, R> OnlineProcessor<S, E, W, M, D, H, C, R> {
     /// The crossing slot, for a caller that needs its state without the empty case.
     pub(crate) const fn crossings_slot(&self) -> &C {

@@ -186,6 +186,7 @@ impl<O, C: CounterWord, S: MomentWord> RunningMoments<O, C, S> {
     }
 }
 
+#[cfg(feature = "capture")]
 impl<O: OverflowPolicy, C: CounterWord, S: MomentWord> RunningMoments<O, C, S> {
     /// Accepts `sample` transactionally and returns the resulting snapshot. An accepted sample
     /// makes the count non-zero, so no empty case exists.
@@ -1005,6 +1006,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "capture")]
     #[test]
     fn update_snapshot_matches_the_public_snapshot() {
         let samples = [-7_i16, 300, i16::MIN, i16::MAX, 0, 12];

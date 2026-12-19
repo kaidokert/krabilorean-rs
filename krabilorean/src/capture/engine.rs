@@ -584,18 +584,17 @@ impl<
         active: ActiveCapture,
         sample: T,
     ) -> Option<usize> {
-        let wrote = banks
-            .get_mut(active.bank)
-            .and_then(|storage| storage.get_mut(active.next))
-            .map(|slot| *slot = sample)
-            .is_some();
-        if !wrote {
+        let (Some(slot), Some(meta)) = (
+            banks
+                .get_mut(active.bank)
+                .and_then(|storage| storage.get_mut(active.next)),
+            self.bank_meta.get_mut(active.bank),
+        ) else {
             self.phase = Phase::IDLE;
             return None;
-        }
-        if let Some(meta) = self.bank_meta.get_mut(active.bank) {
-            meta.len = active.next.saturating_add(1);
-        }
+        };
+        *slot = sample;
+        meta.len = active.next.saturating_add(1);
         match NonZeroUsize::new(active.remaining_post.get() - 1) {
             None => self.finish_capture(active.bank),
             Some(remaining_post) => {
@@ -1270,7 +1269,7 @@ mod tests {
         );
 
         // Trigger slot out of bounds (pre_len > CAPTURE) and copy_pretrigger break guards.
-        let small_pre = [1_i16, 2, 3, 4];
+        let mut small_pre = [1_i16, 2, 3, 4];
         let mut small_banks = [[0_i16; 2]; 1];
         let mut s2 = CaptureState::<4, 0, 2, 1, DropNewest, NoCooldown, u32>::empty();
         s2.pre_len = 4;
@@ -1282,6 +1281,8 @@ mod tests {
         s3.pre_len = 4;
         s3.pre_next = 99;
         assert_eq!(s3.copy_pretrigger(&small_pre, &mut small_banks, 0), 0);
+        s3.push_pretrigger(&mut small_pre, 7);
+        assert_eq!(s3.pre_next, 99);
 
         // write_post_sample with out-of-bounds `next`.
         let mut s4 = CaptureState::<2, 1, 4, 1, DropNewest, NoCooldown, u32>::empty();

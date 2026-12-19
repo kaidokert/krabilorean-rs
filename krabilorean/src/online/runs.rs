@@ -103,6 +103,7 @@ impl<O, C: CounterWord, S: SampleValue, T: ThresholdSource<S>> ThresholdRuns<O, 
     }
 
     /// Snapshot of a summary that has accepted at least one sample, which the caller guarantees.
+    #[cfg(feature = "capture")]
     pub(crate) fn accepted_snapshot(&self) -> ThresholdRunsSnapshot<C, S> {
         ThresholdRunsSnapshot {
             samples: self.samples,
@@ -722,6 +723,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "capture")]
     #[test]
     fn accepted_snapshot_matches_the_public_snapshot() {
         let mut runs = ThresholdRuns::<Saturating, u8, i16>::new(0);
