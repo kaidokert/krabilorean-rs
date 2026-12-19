@@ -115,6 +115,21 @@ impl<O: OverflowPolicy, C: CounterWord, S: SampleValue, T: ThresholdSource<S>>
         self.previous_high = false;
         self.saturation = <O::Saturation as SaturationFlag>::CLEAR;
     }
+
+    /// Snapshot of a summary that has accepted at least one sample, which the caller guarantees.
+    #[cfg(feature = "capture")]
+    pub(crate) fn accepted_snapshot(&self) -> ThresholdCrossingsSnapshot<C, S> {
+        ThresholdCrossingsSnapshot {
+            samples: self.samples,
+            threshold: ThresholdSource::threshold(&self.threshold),
+            crossings: self.crossings,
+            rising: self.rising,
+            falling: self.falling,
+            first_high: self.first_high,
+            current_high: self.previous_high,
+            quality: Quality::from_flags(false, self.saturation.get()),
+        }
+    }
 }
 
 impl<O: OverflowPolicy, C: CounterWord, S: SampleValue> ThresholdCrossings<O, C, S> {
@@ -743,5 +758,18 @@ mod tests {
             (SNAPSHOT.crossings, SNAPSHOT.rising, SNAPSHOT.falling),
             (2, 1, 1)
         );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn accepted_snapshot_matches_the_public_snapshot() {
+        let mut crossings = ThresholdCrossings::<Saturating, u8, i16>::new(0);
+        for index in 0..300_i16 {
+            crossings
+                .update(if index % 3 == 0 { -1 } else { 1 })
+                .expect("saturates");
+            assert_eq!(Some(crossings.accepted_snapshot()), crossings.snapshot());
+        }
+        assert_eq!(crossings.accepted_snapshot().quality, Quality::Saturated);
     }
 }

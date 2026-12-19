@@ -186,6 +186,28 @@ impl<O, C: CounterWord, S: MomentWord> RunningMoments<O, C, S> {
     }
 }
 
+#[cfg(feature = "capture")]
+impl<O: OverflowPolicy, C: CounterWord, S: MomentWord> RunningMoments<O, C, S> {
+    /// Accepts `sample` transactionally and returns the resulting snapshot. An accepted sample
+    /// makes the count non-zero, so no empty case exists.
+    pub(crate) fn update_snapshot(&mut self, sample: S) -> Result<RawMomentsSnapshot<C, S>, Error> {
+        let delta = self.prepare(sample)?;
+        // `prepare` has already applied `O` to the same addition: it failed under `Checked` and
+        // saturated under `Saturating`, which is what this non-zero form computes.
+        let samples = C::saturating_add_nonzero(
+            <C as crate::sealed::CounterWord>::ONE_TO_FIVE[0],
+            self.samples,
+        );
+        self.commit(delta);
+        Ok(RawMomentsSnapshot {
+            samples,
+            sum: delta.sum,
+            sum_of_squares: delta.sum_of_squares,
+            quality: delta.quality,
+        })
+    }
+}
+
 impl<O, C: CounterWord, S: MomentWord> Default for RunningMoments<O, C, S> {
     fn default() -> Self {
         Self::new()
@@ -981,6 +1003,47 @@ mod tests {
                 numerator: 4,
                 denominator: NonZeroU64::new(4).unwrap(),
             })
+        );
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn update_snapshot_matches_the_public_snapshot() {
+        let samples = [-7_i16, 300, i16::MIN, i16::MAX, 0, 12];
+        let mut reference = RunningMoments::<Checked, u32, i16>::new();
+        let mut moments = reference;
+        for sample in samples {
+            reference.update(sample).expect("fits");
+            assert_eq!(
+                Some(moments.update_snapshot(sample).expect("fits")),
+                reference.snapshot()
+            );
+            assert_eq!(moments, reference);
+        }
+
+        // At the counter's limit `Checked` fails and leaves the state alone, and `Saturating`
+        // holds the count at `u8::MAX`, as `update` does.
+        let mut checked = RunningMoments::<Checked, u8, i8>::new();
+        let mut saturating = RunningMoments::<Saturating, u8, i8>::new();
+        let mut saturating_reference = saturating;
+        for _ in 0..u8::MAX {
+            checked.update_snapshot(1).expect("fits");
+        }
+        let full = checked;
+        assert_eq!(checked.update_snapshot(1), Err(Error::Overflow));
+        assert_eq!(checked, full);
+        for _ in 0..=u8::MAX {
+            saturating_reference.update(1).expect("saturates");
+            let snapshot = saturating.update_snapshot(1).expect("saturates");
+            assert_eq!(Some(snapshot), saturating_reference.snapshot());
+        }
+        assert_eq!(
+            saturating.snapshot().expect("non-empty").samples.get(),
+            u8::MAX
+        );
+        assert_eq!(
+            saturating.snapshot().expect("non-empty").quality,
+            Quality::Saturated
         );
     }
 }
