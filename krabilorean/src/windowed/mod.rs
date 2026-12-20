@@ -343,16 +343,19 @@ impl<
     B: LinearBounds<S>,
 > BasicProfile<MAX_LEN, BINS, LAGS, C, S, B>
 {
-    /// Creates a profile after validating capacities with [`basic_capacities_are_valid`].
-    pub const fn new(histogram_bounds: B) -> Result<Self, Error> {
+    /// Creates a profile; fails to compile unless [`basic_capacities_are_valid`] holds.
+    pub const fn new(histogram_bounds: B) -> Self {
         admit_linear_bounds::<BINS, S, B>();
-        if !basic_capacities_are_valid::<MAX_LEN, BINS, LAGS, C>() {
-            return Err(Error::InvalidConfiguration);
+        const {
+            assert!(
+                basic_capacities_are_valid::<MAX_LEN, BINS, LAGS, C>(),
+                "basic window capacities are unproven, or C cannot count MAX_LEN samples"
+            );
         }
-        Ok(Self {
+        Self {
             histogram_bounds,
             counter: PhantomData,
-        })
+        }
     }
 
     /// Calculates exact work and storage requirements for a selected window length.
@@ -1280,7 +1283,7 @@ mod tests {
         S::SquareSum: Into<u128>,
     {
         let bounds = HistogramBounds::new(value::<S>(lower), value::<S>(upper)).expect("bounds");
-        let profile = BasicProfile::<MAX, BINS, LAGS, u32, S>::new(bounds).expect("valid");
+        let profile = BasicProfile::<MAX, BINS, LAGS, u32, S>::new(bounds);
         assert_eq!(profile.histogram_bounds(), bounds);
         let words: std::vec::Vec<S> = samples.iter().map(|&x| value(x)).collect();
         let mut workspace = Workspace::<MAX, BINS, LAGS, u32, S>::default();
@@ -1423,16 +1426,14 @@ mod tests {
             bits.iter().map(|&b| FixedI32::from_bits(b)).collect();
         let integer = BasicProfile::<MAX, BINS, LAGS, u32, i32>::new(
             HistogramBounds::new(-1_000_000, 1_000_000).expect("bounds"),
-        )
-        .expect("valid");
+        );
         let fixed_profile = BasicProfile::<MAX, BINS, LAGS, u32, FixedI32<U16>>::new(
             HistogramBounds::new(
                 FixedI32::from_bits(-1_000_000),
                 FixedI32::from_bits(1_000_000),
             )
             .expect("bounds"),
-        )
-        .expect("valid");
+        );
         let mut a = Workspace::<MAX, BINS, LAGS, u32, i32>::new();
         let mut b = Workspace::<MAX, BINS, LAGS, u32, FixedI32<U16>>::new();
         let left = integer.evaluate(&bits[..], &mut a).expect("evaluates");
@@ -1452,27 +1453,11 @@ mod tests {
     #[test]
     fn errors_capacities_and_transactional_workspace() {
         let bounds = HistogramBounds::new(0_i32, 9).expect("bounds");
-        assert_eq!(
-            BasicProfile::<0, BINS, 1, u32, i32>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            BasicProfile::<257, BINS, 1, u32, i32>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            BasicProfile::<4, 0, 1, u32, i32>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            BasicProfile::<4, BINS, 0, u32, i32>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            BasicProfile::<4, BINS, LAGS, u32, i32>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-
+        assert!(!basic_capacities_are_valid::<0, BINS, 1, u32>());
+        assert!(!basic_capacities_are_valid::<257, BINS, 1, u32>());
+        assert!(!basic_capacities_are_valid::<4, 0, 1, u32>());
+        assert!(!basic_capacities_are_valid::<4, BINS, 0, u32>());
+        assert!(!basic_capacities_are_valid::<4, BINS, LAGS, u32>());
         assert_eq!(
             CompactProfile::<0, 1, u32, i32>::new([0]),
             Err(Error::InvalidConfiguration)
@@ -1502,7 +1487,7 @@ mod tests {
             Err(Error::InvalidConfiguration)
         );
 
-        let profile = BasicProfile::<16, BINS, 4, u32, i32>::new(bounds).expect("valid");
+        let profile = BasicProfile::<16, BINS, 4, u32, i32>::new(bounds);
         assert_eq!(profile.requirements(0), Err(Error::EmptyInput));
         assert_eq!(profile.requirements(17), Err(Error::CapacityExceeded));
         let req = profile.requirements(6).expect("valid");
@@ -1580,8 +1565,7 @@ mod tests {
         );
         let max_lag_profile = BasicProfile::<MAX, BINS, MAX, u16, i16>::new(
             HistogramBounds::new(-8, 7).expect("bounds"),
-        )
-        .expect("valid");
+        );
         assert_eq!(
             max_lag_profile
                 .requirements(MAX)
@@ -1641,10 +1625,7 @@ mod tests {
                 Ok(bounds) => bounds,
                 Err(_) => panic!("valid bounds"),
             };
-            let profile = match BasicProfile::<8, 4, 3, u8, i16>::new(bounds) {
-                Ok(profile) => profile,
-                Err(_) => panic!("valid profile"),
-            };
+            let profile = BasicProfile::<8, 4, 3, u8, i16>::new(bounds);
             let mut workspace = Workspace::<8, 4, 3, u8, i16>::new();
             let samples = [-10_i16, 4, 12, -2, 8];
             let result = match profile.evaluate(&samples, &mut workspace) {
@@ -1677,7 +1658,7 @@ mod tests {
 
 #[cfg(test)]
 mod counter_word_tests {
-    use super::{BasicProfile, WindowResult, Workspace};
+    use super::{BasicProfile, WindowResult, Workspace, basic_capacities_are_valid};
     use crate::distribution::{BucketView, ExactDistributionQueries, Quantile, ValueBounds};
     use crate::histogram::HistogramBounds;
     use crate::policy::CounterWord;
@@ -1689,7 +1670,7 @@ mod counter_word_tests {
 
     #[test]
     fn u8_bins_hold_a_255_sample_window_in_one_bin() {
-        let profile = BasicProfile::<255, 8, 8, u8, i16>::new(bounds()).expect("valid");
+        let profile = BasicProfile::<255, 8, 8, u8, i16>::new(bounds());
         let mut workspace = Workspace::new();
         let result = profile
             .evaluate(&[0_i16; 255][..], &mut workspace)
@@ -1705,7 +1686,7 @@ mod counter_word_tests {
 
     #[test]
     fn u8_tails_hold_a_255_sample_window() {
-        let profile = BasicProfile::<255, 8, 8, u8, i16>::new(bounds()).expect("valid");
+        let profile = BasicProfile::<255, 8, 8, u8, i16>::new(bounds());
         let mut workspace = Workspace::new();
         let below = profile
             .evaluate(&[-9_i16; 255][..], &mut workspace)
@@ -1721,7 +1702,7 @@ mod counter_word_tests {
 
     #[test]
     fn u16_bins_hold_a_256_sample_window_in_one_bin() {
-        let profile = BasicProfile::<256, 8, 8, u16, i16>::new(bounds()).expect("valid");
+        let profile = BasicProfile::<256, 8, 8, u16, i16>::new(bounds());
         let mut workspace = Workspace::new();
         let result = profile
             .evaluate(&[0_i16; 256][..], &mut workspace)
@@ -1733,20 +1714,17 @@ mod counter_word_tests {
 
     #[test]
     fn the_counter_word_must_hold_max_len() {
-        assert!(BasicProfile::<255, 8, 8, u8, i16>::new(bounds()).is_ok());
-        assert_eq!(
-            BasicProfile::<256, 8, 8, u8, i16>::new(bounds()),
-            Err(Error::InvalidConfiguration)
-        );
-        assert!(BasicProfile::<256, 8, 8, u16, i16>::new(bounds()).is_ok());
+        assert!(basic_capacities_are_valid::<255, 8, 8, u8>());
+        assert!(!basic_capacities_are_valid::<256, 8, 8, u8>());
+        assert!(basic_capacities_are_valid::<256, 8, 8, u16>());
     }
 
     #[test]
     fn every_counter_word_gives_the_same_window() {
         let samples: [i16; 200] =
             core::array::from_fn(|index| ((index * 7_919 + 13) % 21) as i16 - 10);
-        let narrow = BasicProfile::<200, 8, 8, u8, i16>::new(bounds()).expect("valid");
-        let wide = BasicProfile::<200, 8, 8, u32, i16>::new(bounds()).expect("valid");
+        let narrow = BasicProfile::<200, 8, 8, u8, i16>::new(bounds());
+        let wide = BasicProfile::<200, 8, 8, u32, i16>::new(bounds());
         let (mut narrow_space, mut wide_space) = (Workspace::new(), Workspace::new());
         let left = narrow
             .evaluate(&samples[..], &mut narrow_space)
@@ -1791,7 +1769,7 @@ mod counter_word_tests {
 
     #[test]
     fn window_histogram_implements_bucket_view_and_bin_bounds() {
-        let profile = BasicProfile::<16, 4, 2, u8, i16>::new(bounds()).expect("valid");
+        let profile = BasicProfile::<16, 4, 2, u8, i16>::new(bounds());
         let mut workspace = Workspace::new();
         let result = profile
             .evaluate(&[-10_i16, -8, -5, 0, 7, 12][..], &mut workspace)
@@ -1820,7 +1798,7 @@ mod counter_word_tests {
 
     #[test]
     fn rejected_windows_leave_the_workspace_bit_identical() {
-        let profile = BasicProfile::<16, 8, 8, u8, i16>::new(bounds()).expect("valid");
+        let profile = BasicProfile::<16, 8, 8, u8, i16>::new(bounds());
         let mut workspace = Workspace::new();
         profile
             .evaluate(&[3_i16, -4, 7, 7, -8, 0, 1][..], &mut workspace)
@@ -1871,8 +1849,8 @@ mod bounds_type_tests {
         bounds: B,
     ) {
         assert_eq!(LinearBounds::bounds(&bounds), runtime);
-        let reference = BasicProfile::<LEN, BINS, 4, u8, S>::new(runtime).expect("valid");
-        let profile = BasicProfile::<LEN, BINS, 4, u8, S, B>::new(bounds).expect("valid");
+        let reference = BasicProfile::<LEN, BINS, 4, u8, S>::new(runtime);
+        let profile = BasicProfile::<LEN, BINS, 4, u8, S, B>::new(bounds);
         let mut expected = Workspace::new();
         let mut actual = Workspace::new();
         for window in samples::<BINS, S>(runtime).chunks(LEN) {
@@ -1946,17 +1924,11 @@ mod bounds_type_tests {
         };
         const PRECOMPUTED: BasicProfile<LEN, 32, 4, u8, i16, PrecomputedBounds<32, i16>> =
             match PrecomputedBounds::from_i16(SUPPLY) {
-                Ok(bounds) => match BasicProfile::new(bounds) {
-                    Ok(profile) => profile,
-                    Err(_) => panic!("valid"),
-                },
+                Ok(bounds) => BasicProfile::new(bounds),
                 Err(_) => panic!("valid"),
             };
         const CONSTANT: BasicProfile<LEN, 32, 4, u8, i16, ConstBounds<0, 15_999>> =
-            match BasicProfile::new(ConstBounds) {
-                Ok(profile) => profile,
-                Err(_) => panic!("valid"),
-            };
+            BasicProfile::new(ConstBounds);
         const BOUNDS: HistogramBounds<i16> = PRECOMPUTED.histogram_bounds();
         assert_eq!(BOUNDS, SUPPLY);
         assert_eq!(PRECOMPUTED.histogram_bounds(), SUPPLY);
@@ -1968,19 +1940,13 @@ mod bounds_type_tests {
     fn c0nst_basic_profile_evaluates_const_and_precomputed_bounds() {
         const SUMS: (i64, i64, HistogramBounds<i16>) = {
             let const_profile =
-                match BasicProfile::<8, 4, 3, u8, i16, ConstBounds<-20, 20>>::new(ConstBounds) {
-                    Ok(profile) => profile,
-                    Err(_) => panic!("valid"),
-                };
+                BasicProfile::<8, 4, 3, u8, i16, ConstBounds<-20, 20>>::new(ConstBounds);
             let bounds = const_profile.histogram_bounds();
             let precomputed = match PrecomputedBounds::<4, i16>::new(bounds) {
                 Ok(p) => p,
                 Err(_) => panic!("valid"),
             };
-            let pre_profile = match BasicProfile::<8, 4, 3, u8, i16, _>::new(precomputed) {
-                Ok(profile) => profile,
-                Err(_) => panic!("valid"),
-            };
+            let pre_profile = BasicProfile::<8, 4, 3, u8, i16, _>::new(precomputed);
             let mut ws_a = Workspace::<8, 4, 3, u8, i16>::new();
             let mut ws_b = Workspace::<8, 4, 3, u8, i16>::new();
             let samples = [-10_i16, 4, 12, -2, 8];

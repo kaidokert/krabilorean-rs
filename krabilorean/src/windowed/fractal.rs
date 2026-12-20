@@ -28,6 +28,10 @@ pub const MAX_VALIDATED_FRACTAL_SAMPLES: usize = 128;
 /// Maximum sample-entropy embedding dimension `m`.
 pub const MAX_VALIDATED_SAMPLE_ENTROPY_EMBEDDING: usize = 8;
 
+const fn sample_entropy_embedding_is_valid<const EMBEDDING: usize>() -> bool {
+    EMBEDDING != 0 && EMBEDDING <= MAX_VALIDATED_SAMPLE_ENTROPY_EMBEDDING
+}
+
 const LN_2_Q16: u64 = 45_426;
 
 const fn growth_bits(samples: usize) -> u32 {
@@ -1129,7 +1133,7 @@ c0nst::c0nst! {
     ) -> Result<SampleEntropySnapshot<S>, Error> {
         let len = const_try!(checked_view_len(samples, expected_len));
         let templates = len.saturating_sub(EMBEDDING);
-        if EMBEDDING == 0 || EMBEDDING > MAX_VALIDATED_SAMPLE_ENTROPY_EMBEDDING || templates < 2 {
+        if !sample_entropy_embedding_is_valid::<EMBEDDING>() || templates < 2 {
             return Ok(SampleEntropySnapshot {
                 entropy_nats: FractalEstimate::undefined(FractalUndefined::InsufficientSamples, 0),
                 template_matches: 0,
@@ -1769,7 +1773,7 @@ const fn checked_add(left: usize, right: usize) -> Result<usize, Error> {
 ///
 /// let profile = FractalBuilder::<16, 2, i32>::new([1, 2])?
 ///     .katz()
-///     .sample_entropy::<1>(1_u32 << 20)?
+///     .sample_entropy::<1>(1_u32 << 20)
 ///     .build()?;
 /// let mut workspace = FractalWorkspace::new();
 /// let samples = [i32::MIN, i32::MAX, i32::MIN, i32::MAX];
@@ -1977,17 +1981,20 @@ impl<
     P: Copy,
 > FractalBuilder<MAX_LEN, SCALES, S, D, R, H, K, P, Disabled>
 {
-    /// Selects [`SampleEntropy`] with `EMBEDDING` in `1..=MAX_VALIDATED_SAMPLE_ENTROPY_EMBEDDING`.
+    /// Selects [`SampleEntropy`]; fails to compile unless `EMBEDDING` is in
+    /// `1..=MAX_VALIDATED_SAMPLE_ENTROPY_EMBEDDING`.
     #[allow(clippy::type_complexity)]
     pub const fn sample_entropy<const EMBEDDING: usize>(
         self,
         tolerance: S::Distance,
-    ) -> Result<FractalBuilder<MAX_LEN, SCALES, S, D, R, H, K, P, SampleEntropy<EMBEDDING, S>>, Error>
-    {
-        if EMBEDDING == 0 || EMBEDDING > MAX_VALIDATED_SAMPLE_ENTROPY_EMBEDDING {
-            return Err(Error::InvalidConfiguration);
+    ) -> FractalBuilder<MAX_LEN, SCALES, S, D, R, H, K, P, SampleEntropy<EMBEDDING, S>> {
+        const {
+            assert!(
+                sample_entropy_embedding_is_valid::<EMBEDDING>(),
+                "sample-entropy EMBEDDING must be in 1..=MAX_VALIDATED_SAMPLE_ENTROPY_EMBEDDING"
+            );
         }
-        Ok(FractalBuilder {
+        FractalBuilder {
             scales: self.scales,
             dfa: self.dfa,
             rescaled_range: self.rescaled_range,
@@ -1996,7 +2003,7 @@ impl<
             petrosian: self.petrosian,
             sample_entropy: SampleEntropy { tolerance },
             word: PhantomData,
-        })
+        }
     }
 }
 
@@ -2797,22 +2804,16 @@ mod tests {
                 Ok(b) => b,
                 Err(e) => return Err(e),
             };
-            let builder = match builder
+            let builder = builder
                 .detrended_fluctuation()
                 .rescaled_range()
                 .higuchi()
                 .katz()
                 .petrosian()
-                .sample_entropy::<M>(3)
-            {
-                Ok(b) => b,
-                Err(e) => return Err(e),
-            };
+                .sample_entropy::<M>(3);
             builder.build()
         }
         const FULL: Result<Full<2>, Error> = build_full::<2>([1, 4, 8, 16]);
-        const BAD_M0: Result<Full<0>, Error> = build_full::<0>([1, 4, 8, 16]);
-        const BAD_M9: Result<Full<9>, Error> = build_full::<9>([1, 4, 8, 16]);
         const CONST_WS: FullWs<2> = FractalWorkspace::new();
         const CONST_REQ32: Result<FractalRequirements, Error> = match FULL {
             Ok(p) => p.requirements(32),
@@ -2822,16 +2823,12 @@ mod tests {
         assert_eq!(CONST_WS, FractalWorkspace::default());
         assert_eq!(CONST_REQ32, profile.requirements(32));
         assert_eq!(build_full::<2>([1, 4, 8, 16]), FULL);
-        assert_eq!(build_full::<0>([1, 4, 8, 16]), BAD_M0);
-        assert_eq!(build_full::<9>([1, 4, 8, 16]), BAD_M9);
         assert_eq!(
             build_full::<2>([0, 4, 8, 16]),
             Err(Error::InvalidConfiguration)
         );
         assert_eq!(profile.scales(), &[1, 4, 8, 16]);
         assert_eq!(profile.sample_entropy.tolerance(), 3);
-        assert_eq!(BAD_M0, Err(Error::InvalidConfiguration));
-        assert_eq!(BAD_M9, Err(Error::InvalidConfiguration));
 
         assert_eq!(
             FractalBuilder::<0, 0, i16>::new([]),
@@ -2886,14 +2883,12 @@ mod tests {
             FractalBuilder::<3, 0, i16>::new([])
                 .unwrap()
                 .sample_entropy::<2>(0)
-                .unwrap()
                 .build(),
             Err(Error::InvalidConfiguration)
         );
         let min_se = FractalBuilder::<4, 0, i16>::new([])
             .unwrap()
             .sample_entropy::<2>(0)
-            .unwrap()
             .build()
             .unwrap();
         assert_eq!(
@@ -3053,7 +3048,6 @@ mod tests {
                 .katz()
                 .petrosian()
                 .sample_entropy::<2>(quarter_tol)
-                .unwrap()
                 .build()
                 .unwrap();
 
@@ -3272,7 +3266,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(1)
-            .unwrap()
             .build()
             .unwrap();
         let mut ws_u32 = FractalWorkspace::new();
@@ -3303,7 +3296,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(1)
-            .unwrap()
             .build()
             .unwrap();
         let mut ws_i32 = FractalWorkspace::new();
@@ -3408,7 +3400,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(5)
-            .unwrap()
             .build()
             .unwrap();
         let without_katz_16 = FractalBuilder::<16, 3, i16>::new([1, 4, 8])
@@ -3418,7 +3409,6 @@ mod tests {
             .higuchi()
             .petrosian()
             .sample_entropy::<2>(5)
-            .unwrap()
             .build()
             .unwrap();
         // Five samples reach the division; sixteen also leave DFA, R/S, Higuchi, and Petrosian defined.
@@ -3563,7 +3553,6 @@ mod tests {
         let se_strict = FractalBuilder::<8, 0, i16>::new([])
             .unwrap()
             .sample_entropy::<1>(0)
-            .unwrap()
             .build()
             .unwrap();
         let mut ws = FractalWorkspace::new();
@@ -3850,7 +3839,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(5)
-            .unwrap()
             .build()
             .unwrap();
         let data32: std::vec::Vec<i16> = (0..32).map(|i| ((i * 17 + 3) % 23) as i16 - 11).collect();
@@ -3874,7 +3862,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(5)
-            .unwrap()
             .build()
             .unwrap();
         let mut ws = FractalWorkspace::new();
@@ -3930,17 +3917,13 @@ mod tests {
                 Ok(b) => b,
                 Err(_) => panic!(),
             };
-            let profile = match profile
+            let profile = profile
                 .detrended_fluctuation()
                 .rescaled_range()
                 .higuchi()
                 .katz()
                 .petrosian()
-                .sample_entropy::<2>(3)
-            {
-                Ok(b) => b,
-                Err(_) => panic!(),
-            };
+                .sample_entropy::<2>(3);
             let profile = match profile.build() {
                 Ok(p) => p,
                 Err(_) => panic!(),
@@ -3966,7 +3949,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(3)
-            .unwrap()
             .build()
             .unwrap();
         let mut ws = FractalWorkspace::new();

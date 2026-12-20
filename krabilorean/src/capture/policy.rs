@@ -22,6 +22,9 @@ pub trait OverloadPolicy: super::sealed::OverloadPolicy + Copy + core::fmt::Debu
     /// Type of [`CaptureCounters::replaced_ready`](super::CaptureCounters::replaced_ready): `C`
     /// when the policy can replace a ready bank, [`NotCounted`] when it cannot.
     type Replaced<C: CounterWord>: PolicyCount<C>;
+    /// Type of [`CaptureCounters::dropped_no_bank`](super::CaptureCounters::dropped_no_bank): `C`
+    /// when the policy can drop a trigger, [`NotCounted`] when it replaces a ready bank instead.
+    type Dropped<C: CounterWord>: PolicyCount<C>;
 }
 
 /// Drop a new trigger when no free bank exists.
@@ -34,6 +37,7 @@ impl OverloadPolicy for DropNewest {
     const REPLACE_OLDEST: bool = false;
     const KIND: OverloadKind = OverloadKind::DropNewest;
     type Replaced<C: CounterWord> = NotCounted;
+    type Dropped<C: CounterWord> = C;
 }
 
 /// Replace the oldest ready bank when no free bank exists.
@@ -46,6 +50,7 @@ impl OverloadPolicy for ReplaceOldest {
     const REPLACE_OLDEST: bool = true;
     const KIND: OverloadKind = OverloadKind::ReplaceOldest;
     type Replaced<C: CounterWord> = C;
+    type Dropped<C: CounterWord> = NotCounted;
 }
 
 /// Type-selected cooldown applied after a capture becomes ready.

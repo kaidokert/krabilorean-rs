@@ -72,7 +72,7 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::capture::{CaptureEngine, DropNewest, NoCooldown};
     //! type Engine = CaptureEngine<'static, 3, 2, 6, 2, DropNewest, NoCooldown, u64, i16>;
     //! static ENGINE: Mutex<Engine> =
-    //!     Mutex::new(Engine::new_validated(&mut [0; 3], &mut [[0; 6]; 2]));
+    //!     Mutex::new(Engine::new(&mut [0; 3], &mut [[0; 6]; 2]));
     //! ```
     //!
     //! ```compile_fail,E0080
@@ -80,7 +80,7 @@ pub mod __compile_fail_doctests {
     //! const _: () = {
     //!     let mut pre = [0_i16; 3];
     //!     let mut banks = [[0_i16; 5]; 2];
-    //!     let engine = CaptureEngine::<3, 2, 5, 2, DropNewest, NoCooldown, u64, i16>::new_validated(
+    //!     let engine = CaptureEngine::<3, 2, 5, 2, DropNewest, NoCooldown, u64, i16>::new(
     //!         &mut pre, &mut banks,
     //!     );
     //!     core::mem::forget(engine);
@@ -90,18 +90,30 @@ pub mod __compile_fail_doctests {
     //! ```compile_fail,E0080
     //! use krabilorean::capture::{DropNewest, NoCooldown, OwnedCaptureEngine};
     //! static BAD: OwnedCaptureEngine<15, 16, 31, 2, DropNewest, NoCooldown, u64, i16> =
-    //!     OwnedCaptureEngine::new_validated(0);
+    //!     OwnedCaptureEngine::new(0);
     //! ```
     //!
     //! ```compile_fail,E0080
     //! use krabilorean::capture::{DropNewest, NoCooldown, OwnedCaptureEngine};
     //! static BAD: OwnedCaptureEngine<15, 16, 33, 2, DropNewest, NoCooldown, u64, i16> =
-    //!     OwnedCaptureEngine::new_validated(0);
+    //!     OwnedCaptureEngine::new(0);
     //! ```
     //!
     //! ```compile_fail,E0080
     //! use krabilorean::capture::{DropNewest, NoCooldown, OwnedCaptureEngine};
     //! static BAD: OwnedCaptureEngine<15, 16, 32, 0, DropNewest, NoCooldown, u64, i16> =
-    //!     OwnedCaptureEngine::new_validated(0);
+    //!     OwnedCaptureEngine::new(0);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::capture::{DetectedCapture, DetectionConfig, DropNewest, NoCooldown};
+    //! use krabilorean::policy::Checked;
+    //! let cfg = DetectionConfig::new(5_i16, 4, NonZeroU32::MIN, NonZeroU32::MIN, NonZeroU32::MIN);
+    //! let mut pre = [0_i16; 2];
+    //! let mut banks = [[0_i16; 3]; 1];
+    //! let _ = DetectedCapture::<2, 1, 3, 1, Checked, u8, DropNewest, NoCooldown, u8, i16, i16>::new(
+    //!     cfg, &mut pre, &mut banks,
+    //! );
     //! ```
 }

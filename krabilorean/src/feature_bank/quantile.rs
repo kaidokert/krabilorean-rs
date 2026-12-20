@@ -434,14 +434,15 @@ pub const fn buckets_are_valid<const BUCKETS: usize, S: PersonalityWord>() -> bo
 }
 
 c0nst::c0nst! {
-    /// Returns the bucket containing one sample.
-    pub c0nst fn bucket_index<const BUCKETS: usize, S: [c0nst] PersonalityWord>(
-        sample: S,
-    ) -> Result<usize, Error> {
-        if !buckets_are_valid::<BUCKETS, S>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(valid_bucket_index::<BUCKETS, S>(sample))
+    /// Returns the bucket containing one sample ([`buckets_are_valid`], checked at compile time).
+    pub c0nst fn bucket_index<const BUCKETS: usize, S: [c0nst] PersonalityWord>(sample: S) -> usize {
+        const {
+            assert!(
+                buckets_are_valid::<BUCKETS, S>(),
+                "bucket_index needs a power-of-two BUCKETS in 1..=2^S::BITS"
+            )
+        };
+        valid_bucket_index::<BUCKETS, S>(sample)
     }
 
     c0nst fn valid_bucket_index<const BUCKETS: usize, S: [c0nst] PersonalityWord>(
@@ -488,20 +489,14 @@ mod tests {
     #[test]
     fn quantile_sketch_tracks_exact_ranks_evictions_merges_and_all_six_words() {
         fn check_word<S: PersonalityWord>() {
-            assert_eq!(
-                bucket_index::<0, S>(S::ZERO),
-                Err(Error::InvalidConfiguration)
-            );
-            assert_eq!(
-                bucket_index::<3, S>(S::ZERO),
-                Err(Error::InvalidConfiguration)
-            );
+            assert!(!buckets_are_valid::<0, S>());
+            assert!(!buckets_are_valid::<3, S>());
             assert_eq!(bucket_bounds::<0, S>(0), None);
             assert_eq!(bucket_bounds::<4, S>(4), None);
 
             // Single-bucket sketch exercises the `shift == S::BITS` (`unbounded_shr(32)` for 32-bit).
-            assert_eq!(bucket_index::<1, S>(S::MIN), Ok(0));
-            assert_eq!(bucket_index::<1, S>(S::MAX), Ok(0));
+            assert_eq!(bucket_index::<1, S>(S::MIN), 0);
+            assert_eq!(bucket_index::<1, S>(S::MAX), 0);
             let single = bucket_bounds::<1, S>(0).unwrap();
             assert_eq!((single.lower(), single.upper()), (S::MIN, S::MAX));
 
@@ -576,7 +571,7 @@ mod tests {
         assert_eq!(disabled.snapshot().bucket(0), None);
 
         // `BUCKETS > 2^S::BITS` is rejected by free-standing helpers.
-        assert_eq!(bucket_index::<512, i8>(0), Err(Error::InvalidConfiguration));
+        assert!(!buckets_are_valid::<512, i8>());
         assert_eq!(bucket_bounds::<512, i8>(0), None);
 
         // Exact midpoint truncation-toward-zero and maximum midpoint error across signed,

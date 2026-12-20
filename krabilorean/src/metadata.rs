@@ -1931,12 +1931,11 @@ mod tests {
         );
         assert_eq!(history.descriptor().retained_intervals, 4);
 
-        let strat = Stratified::<_, 3, u32>::new(core_merge_profile::<Checked, i16>()).unwrap();
+        let strat = Stratified::<_, 3, u32>::new(core_merge_profile::<Checked, i16>());
         assert_eq!(strat.descriptor().samples, stratified_descriptor::<u32>());
         assert_eq!(strat.descriptor().groups, 3);
 
-        let banded =
-            Banded::<_, 3, u32, i16>::new(bounds, core_merge_profile::<Checked, i16>()).unwrap();
+        let banded = Banded::<_, 3, u32, i16>::new(bounds, core_merge_profile::<Checked, i16>());
         assert_eq!(banded.descriptor().samples, banded_descriptor::<i16, u32>());
         assert_eq!(banded.descriptor().lower, -10);
         assert_eq!(banded.descriptor().upper, 10);
@@ -2065,7 +2064,7 @@ mod tests {
                 .unwrap();
         assert_eq!(deferred_cat.descriptor().distribution_bounds, None);
 
-        let basic = BasicProfile::<16, 4, 2, u32, i16>::new(bounds).unwrap();
+        let basic = BasicProfile::<16, 4, 2, u32, i16>::new(bounds);
         assert_eq!(basic.descriptor().profile, window_basic_descriptor::<i16>());
         assert_eq!(
             window_basic_descriptor::<u16>().representation,
@@ -2077,11 +2076,10 @@ mod tests {
         );
         let pre_basic = BasicProfile::<16, 4, 2, u32, i16, PrecomputedBounds<4, i16>>::new(
             PrecomputedBounds::<4, i16>::new(bounds).unwrap(),
-        )
-        .unwrap();
+        );
         assert_eq!(pre_basic.descriptor(), basic.descriptor());
         let const_basic =
-            BasicProfile::<16, 4, 2, u32, i16, ConstBounds<-10, 10>>::new(ConstBounds).unwrap();
+            BasicProfile::<16, 4, 2, u32, i16, ConstBounds<-10, 10>>::new(ConstBounds);
         assert_eq!(const_basic.descriptor(), basic.descriptor());
 
         let compact = CompactProfile::<16, 2, u32, i16>::new([1, 2]).unwrap();
@@ -2091,7 +2089,7 @@ mod tests {
         );
         assert_eq!(compact.descriptor().selected_lags, &[1, 2]);
 
-        let shape_empty = ShapeBuilder::<16, i16>::new().build().unwrap();
+        let shape_empty = ShapeBuilder::<16, i16>::new().build();
         let empty_desc = shape_empty.descriptor();
         assert_eq!(empty_desc.profile, window_shape_descriptor::<i16>());
         assert_eq!(
@@ -2119,8 +2117,7 @@ mod tests {
             .unwrap()
             .time_reversal_asymmetry()
             .data_range_modes()
-            .build()
-            .unwrap();
+            .build();
         let full_desc = shape_full.descriptor();
         assert_eq!(full_desc.difference_threshold, Some(5));
         assert!(full_desc.run_lengths);
@@ -2183,7 +2180,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(250)
-            .unwrap()
             .build()
             .unwrap();
         let frac_desc = frac.descriptor();

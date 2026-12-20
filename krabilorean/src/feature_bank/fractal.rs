@@ -373,7 +373,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(u32::MAX)
-            .unwrap()
             .build()
             .unwrap();
         let every = NonZeroU32::MIN;
@@ -432,7 +431,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(250)
-            .unwrap()
             .build()
             .unwrap();
         assert_eq!(
@@ -583,7 +581,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(250)
-            .unwrap()
             .build()
             .unwrap();
         let diff_tol = FractalBuilder::<64, 4, i16>::new(SCALES)
@@ -594,7 +591,6 @@ mod tests {
             .katz()
             .petrosian()
             .sample_entropy::<2>(251)
-            .unwrap()
             .build()
             .unwrap();
         for (p, h, e) in [
@@ -867,21 +863,15 @@ mod tests {
     fn c0nst_fractal_cache_evaluates_at_compile_time() {
         const SUMMARY: (usize, u32, u64, u64, u32) = {
             let profile = match FractalBuilder::<16, 2, i16>::new([4, 8]) {
-                Ok(b) => match b.katz().petrosian().sample_entropy::<2>(20) {
-                    Ok(b) => match b.build() {
-                        Ok(p) => p,
-                        Err(_) => panic!(),
-                    },
+                Ok(b) => match b.katz().petrosian().sample_entropy::<2>(20).build() {
+                    Ok(p) => p,
                     Err(_) => panic!(),
                 },
                 Err(_) => panic!(),
             };
             let profile2 = match FractalBuilder::<16, 2, i16>::new([4, 8]) {
-                Ok(b) => match b.katz().petrosian().sample_entropy::<2>(25) {
-                    Ok(b) => match b.build() {
-                        Ok(p) => p,
-                        Err(_) => panic!(),
-                    },
+                Ok(b) => match b.katz().petrosian().sample_entropy::<2>(25).build() {
+                    Ok(p) => p,
                     Err(_) => panic!(),
                 },
                 Err(_) => panic!(),

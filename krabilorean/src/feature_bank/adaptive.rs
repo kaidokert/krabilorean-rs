@@ -81,17 +81,16 @@ c0nst::c0nst! {
     impl<P: AdaptiveOnline<Sample = S>, const CHANNELS: usize, S>
         AdaptiveFeatureBank<P, CHANNELS, S>
     {
-        /// Creates an empty bank by resetting one configured profile per channel.
+        /// Creates an empty bank by resetting one configured profile per channel
+        /// (`CHANNELS >= 1`, checked at compile time).
         pub c0nst fn new(
             mut profiles: [P; CHANNELS],
             channel_ids: [u32; CHANNELS],
-        ) -> Result<Self, Error>
+        ) -> Self
         where
             P: [c0nst] AdaptiveOnline<Sample = S>,
         {
-            if CHANNELS == 0 {
-                return Err(Error::InvalidConfiguration);
-            }
+            const { assert!(CHANNELS > 0, "AdaptiveFeatureBank needs CHANNELS >= 1") };
             let mut index = 0_usize;
             while index < CHANNELS {
                 profiles[index].reset();
@@ -113,11 +112,11 @@ c0nst::c0nst! {
                 };
                 index += 1;
             }
-            Ok(Self {
+            Self {
                 channels,
                 revision: 0,
                 word: PhantomData,
-            })
+            }
         }
 
         /// Accepts one channel sample transactionally.
@@ -306,15 +305,10 @@ mod tests {
             .build();
         dirty.update(100).unwrap();
 
-        assert_eq!(
-            AdaptiveFeatureBank::new([dirty; 0], []),
-            Err(Error::InvalidConfiguration)
-        );
-
         let clean = AdaptiveBuilder::<i16>::new()
             .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u8, i16>::new())
             .build();
-        let mut bank = AdaptiveFeatureBank::new([dirty, clean], [10, 20]).unwrap();
+        let mut bank = AdaptiveFeatureBank::new([dirty, clean], [10, 20]);
 
         let req = bank.requirements();
         assert_eq!(req.channels, 2);
@@ -385,13 +379,13 @@ mod tests {
         assert_eq!(bank, before_overflow);
 
         // Revision and sample counter overflow guards remain transactional.
-        let mut s_bank = AdaptiveFeatureBank::new([clean], [1]).unwrap();
+        let mut s_bank = AdaptiveFeatureBank::new([clean], [1]);
         s_bank.channels[0].samples_seen = u64::MAX;
         let snap = s_bank;
         assert_eq!(s_bank.update(0, 1), Err(Error::Overflow));
         assert_eq!(s_bank, snap);
 
-        let mut cr_bank = AdaptiveFeatureBank::new([clean], [1]).unwrap();
+        let mut cr_bank = AdaptiveFeatureBank::new([clean], [1]);
         cr_bank.channels[0].samples_seen = 1;
         cr_bank.channels[0].revision = u64::MAX;
         let snap = cr_bank;
@@ -399,7 +393,7 @@ mod tests {
         assert_eq!(cr_bank.reset_channel(0), Err(Error::Overflow));
         assert_eq!(cr_bank, snap);
 
-        let mut br_bank = AdaptiveFeatureBank::new([clean], [1]).unwrap();
+        let mut br_bank = AdaptiveFeatureBank::new([clean], [1]);
         br_bank.revision = u64::MAX;
         // Empty-channel reset succeeds without advancing `bank.revision`.
         assert_eq!(
@@ -420,7 +414,7 @@ mod tests {
         let fp = AdaptiveBuilder::<I8F8>::new()
             .quantile(P2Quantile::<u32, I8F8>::new(Quantile::new(1, 2).unwrap()).unwrap())
             .build();
-        let mut fp_bank = AdaptiveFeatureBank::new([fp], [7]).unwrap();
+        let mut fp_bank = AdaptiveFeatureBank::new([fp], [7]);
         for bits in [-128_i16, 0, 128, 256, 512] {
             fp_bank.update(0, I8F8::from_bits(bits)).unwrap();
         }
@@ -434,10 +428,7 @@ mod tests {
             let p = AdaptiveBuilder::<i16>::new()
                 .variance(EwVariance::<3, 16, NearestTiesAway, Checked, u16, i16>::new())
                 .build();
-            let mut bank = match AdaptiveFeatureBank::new([p, p], [1, 2]) {
-                Ok(b) => b,
-                Err(_) => panic!(),
-            };
+            let mut bank = AdaptiveFeatureBank::new([p, p], [1, 2]);
             if bank.update(0, 10).is_err() || bank.update(1, 20).is_err() {
                 panic!();
             }
