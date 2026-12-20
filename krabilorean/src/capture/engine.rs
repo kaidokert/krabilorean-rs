@@ -1,9 +1,10 @@
 use core::mem::size_of;
 use core::num::NonZeroUsize;
 
+use crate::Quality;
+use crate::index::IndexBelow;
 use crate::policy::CounterWord;
 use crate::view::SampleView;
-use crate::{Error, Quality};
 
 #[cfg(doc)]
 use super::policy::NotCounted;
@@ -96,9 +97,9 @@ impl BankMeta {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct ActiveCapture {
-    bank: usize,
-    next: usize,
+struct ActiveCapture<const CAPTURE: usize, const BANKS: usize> {
+    bank: IndexBelow<BANKS>,
+    next: IndexBelow<CAPTURE>,
     // Zero-post captures complete immediately, so an active capture always has `remaining_post >= 1`.
     remaining_post: NonZeroUsize,
 }
@@ -107,19 +108,20 @@ struct ActiveCapture {
 /// capture starts only when the cooldown is 0 and arms it as it completes, so the two never
 /// coexist, and the counter shares the space of the capture's fields.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Phase {
+enum Phase<const CAPTURE: usize, const BANKS: usize> {
     Idle { cooldown_remaining: u32 },
-    Active(ActiveCapture),
+    Active(ActiveCapture<CAPTURE, BANKS>),
 }
 
-impl Phase {
+impl<const CAPTURE: usize, const BANKS: usize> Phase<CAPTURE, BANKS> {
     const IDLE: Self = Self::Idle {
         cooldown_remaining: 0,
     };
 }
 
-// The idle counter fits beside `remaining_post`, whose niche encodes `Idle`.
-const _: () = assert!(size_of::<Phase>() == size_of::<ActiveCapture>());
+// The idle counter fits beside `remaining_post`, whose niche encodes `Idle`. The capacities do not
+// change the layout, so one instantiation pins it.
+const _: () = assert!(size_of::<Phase<1, 1>>() == size_of::<ActiveCapture<1, 1>>());
 
 /// How one asserted trigger was handled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,10 +155,7 @@ pub struct CaptureUpdate {
     pub cooldown_remaining: u32,
 }
 
-/// Saturating, explicitly qualified operational accounting in the counter word `C`.
-///
-/// The overload policy `O` and cooldown policy `D` select whether `replaced_ready` and
-/// `suppressed_cooldown` are kept: a policy that can never increment one stores [`NotCounted`].
+/// Saturating operational accounting in `C`; policy-disabled counters store [`NotCounted`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CaptureCounters<C: CounterWord, O: OverloadPolicy, D: CooldownPolicy> {
     /// Samples accepted by the capture engine.
@@ -172,7 +171,7 @@ pub struct CaptureCounters<C: CounterWord, O: OverloadPolicy, D: CooldownPolicy>
     /// Triggers suppressed during cooldown.
     pub suppressed_cooldown: D::Suppressed<C>,
     /// Triggers dropped because every bank was occupied.
-    pub dropped_no_bank: C,
+    pub dropped_no_bank: O::Dropped<C>,
     /// Ready captures replaced by policy.
     pub replaced_ready: O::Replaced<C>,
     /// Ready captures explicitly released by the caller.
@@ -189,7 +188,7 @@ impl<C: CounterWord, O: OverloadPolicy, D: CooldownPolicy> CaptureCounters<C, O,
         completed: C::ZERO,
         suppressed_active: C::ZERO,
         suppressed_cooldown: PolicyCount::ZERO,
-        dropped_no_bank: C::ZERO,
+        dropped_no_bank: PolicyCount::ZERO,
         replaced_ready: PolicyCount::ZERO,
         released: C::ZERO,
         quality: Quality::Complete,
@@ -347,12 +346,13 @@ struct CaptureState<
     C: CounterWord,
 > {
     bank_meta: [BankMeta; BANKS],
-    ready_queue: [usize; BANKS],
-    ready_head: usize,
+    ready_queue: [IndexBelow<BANKS>; BANKS],
+    ready_head: IndexBelow<BANKS>,
     ready_len: usize,
     pre_len: usize,
+    // A plain index: `PRE` may be 0, and `IndexBelow<0>` does not compile.
     pre_next: usize,
-    phase: Phase,
+    phase: Phase<CAPTURE, BANKS>,
     counters: CaptureCounters<C, O, D>,
 }
 
@@ -370,8 +370,8 @@ impl<
     const fn empty() -> Self {
         Self {
             bank_meta: [BankMeta::FREE; BANKS],
-            ready_queue: [0; BANKS],
-            ready_head: 0,
+            ready_queue: [IndexBelow::ZERO; BANKS],
+            ready_head: IndexBelow::ZERO,
             ready_len: 0,
             pre_len: 0,
             pre_next: 0,
@@ -483,28 +483,23 @@ impl<
 
     fn oldest<'s, T>(&self, banks: &'s [[T; CAPTURE]; BANKS]) -> Option<CompletedCapture<'s, T>> {
         let bank = self.oldest_ready_index()?;
-        let meta = self.bank_meta.get(bank)?;
+        let meta = bank.slot(&self.bank_meta);
         if meta.state != BankState::Ready {
             return None;
         }
-        let storage = banks.get(bank)?;
-        let frames = storage.get(..meta.len)?;
+        let frames = bank.slot(banks).get(..meta.len)?;
         Some(CompletedCapture {
             frames,
-            bank,
+            bank: bank.get(),
             trigger_index: meta.trigger_index,
         })
     }
 
     fn release_oldest(&mut self) -> bool {
-        let bank = match self.dequeue_ready() {
-            Some(value) => value,
-            None => return false,
+        let Some(bank) = self.dequeue_ready() else {
+            return false;
         };
-        let meta = match self.bank_meta.get_mut(bank) {
-            Some(value) => value,
-            None => return false,
-        };
+        let meta = bank.slot_mut(&mut self.bank_meta);
         if meta.state != BankState::Ready {
             return false;
         }
@@ -521,56 +516,39 @@ impl<
     ) -> (TriggerDisposition, Option<usize>) {
         let (bank, disposition) = match self.free_bank() {
             Some(bank) => (bank, TriggerDisposition::Accepted),
-            None if O::REPLACE_OLDEST => match self.dequeue_ready() {
-                Some(bank) => {
-                    self.counters
-                        .replaced_ready
-                        .increment(&mut self.counters.quality);
-                    (bank, TriggerDisposition::ReplacedOldest)
-                }
-                None => {
-                    increment_counter(
-                        &mut self.counters.dropped_no_bank,
-                        &mut self.counters.quality,
-                    );
-                    return (TriggerDisposition::DroppedNoBank, None);
-                }
-            },
+            None if O::REPLACE_OLDEST => {
+                self.counters
+                    .replaced_ready
+                    .increment(&mut self.counters.quality);
+                // A trigger starts a capture only while no bank is capturing, so with no free bank
+                // every bank is ready and the queue holds at least one.
+                (self.pop_ready(), TriggerDisposition::ReplacedOldest)
+            }
             None => {
-                increment_counter(
-                    &mut self.counters.dropped_no_bank,
-                    &mut self.counters.quality,
-                );
+                self.counters
+                    .dropped_no_bank
+                    .increment(&mut self.counters.quality);
                 return (TriggerDisposition::DroppedNoBank, None);
             }
         };
 
         let copied = self.copy_pretrigger(pretrigger, banks, bank);
-        let trigger_slot = copied;
-        let wrote_trigger = banks
-            .get_mut(bank)
-            .and_then(|storage| storage.get_mut(trigger_slot))
-            .map(|slot| *slot = trigger_sample)
-            .is_some();
-        let (true, Some(meta)) = (wrote_trigger, self.bank_meta.get_mut(bank)) else {
-            increment_counter(
-                &mut self.counters.dropped_no_bank,
-                &mut self.counters.quality,
-            );
-            return (TriggerDisposition::DroppedNoBank, None);
-        };
-        *meta = BankMeta {
+        // `copied <= PRE < CAPTURE`, so the clamp never moves the trigger slot.
+        let trigger_slot = IndexBelow::<CAPTURE>::clamped(copied);
+        *trigger_slot.slot_mut(bank.slot_mut(banks)) = trigger_sample;
+        *bank.slot_mut(&mut self.bank_meta) = BankMeta {
             state: BankState::Capturing,
-            len: copied.saturating_add(1),
-            trigger_index: copied,
+            len: trigger_slot.get() + 1,
+            trigger_index: trigger_slot.get(),
         };
         increment_counter(&mut self.counters.accepted, &mut self.counters.quality);
         match NonZeroUsize::new(POST) {
-            None => (disposition, self.finish_capture(bank)),
+            None => (disposition, Some(self.finish_capture(bank))),
             Some(remaining_post) => {
                 self.phase = Phase::Active(ActiveCapture {
                     bank,
-                    next: copied.saturating_add(1),
+                    // At least one post-trigger slot follows the trigger slot.
+                    next: IndexBelow::clamped(trigger_slot.get() + 1),
                     remaining_post,
                 });
                 (disposition, None)
@@ -581,26 +559,18 @@ impl<
     fn write_post_sample<T: Copy>(
         &mut self,
         banks: &mut [[T; CAPTURE]; BANKS],
-        active: ActiveCapture,
+        active: ActiveCapture<CAPTURE, BANKS>,
         sample: T,
     ) -> Option<usize> {
-        let (Some(slot), Some(meta)) = (
-            banks
-                .get_mut(active.bank)
-                .and_then(|storage| storage.get_mut(active.next)),
-            self.bank_meta.get_mut(active.bank),
-        ) else {
-            self.phase = Phase::IDLE;
-            return None;
-        };
-        *slot = sample;
-        meta.len = active.next.saturating_add(1);
+        *active.next.slot_mut(active.bank.slot_mut(banks)) = sample;
+        active.bank.slot_mut(&mut self.bank_meta).len = active.next.get() + 1;
         match NonZeroUsize::new(active.remaining_post.get() - 1) {
-            None => self.finish_capture(active.bank),
+            None => Some(self.finish_capture(active.bank)),
             Some(remaining_post) => {
                 self.phase = Phase::Active(ActiveCapture {
                     bank: active.bank,
-                    next: active.next.saturating_add(1),
+                    // `remaining_post` slots, at least one, still follow `next`.
+                    next: IndexBelow::clamped(active.next.get() + 1),
                     remaining_post,
                 });
                 None
@@ -608,26 +578,21 @@ impl<
         }
     }
 
-    fn finish_capture(&mut self, bank: usize) -> Option<usize> {
-        self.phase = Phase::IDLE;
-        let meta = self.bank_meta.get_mut(bank)?;
-        meta.state = BankState::Ready;
-        if !self.enqueue_ready(bank) {
-            *self.bank_meta.get_mut(bank)? = BankMeta::FREE;
-            return None;
-        }
+    fn finish_capture(&mut self, bank: IndexBelow<BANKS>) -> usize {
+        bank.slot_mut(&mut self.bank_meta).state = BankState::Ready;
+        self.enqueue_ready(bank);
         self.phase = Phase::Idle {
             cooldown_remaining: D::SAMPLES,
         };
         increment_counter(&mut self.counters.completed, &mut self.counters.quality);
-        Some(bank)
+        bank.get()
     }
 
     fn copy_pretrigger<T: Copy>(
         &self,
         pretrigger: &[T; PRE],
         banks: &mut [[T; CAPTURE]; BANKS],
-        bank: usize,
+        bank: IndexBelow<BANKS>,
     ) -> usize {
         if PRE == 0 || self.pre_len == 0 {
             return 0;
@@ -637,19 +602,15 @@ impl<
         } else {
             0
         };
+        let storage = bank.slot_mut(banks);
         let mut copied = 0;
         for offset in 0..self.pre_len {
             let source_index = wrapped_add::<PRE>(oldest, offset);
-            let sample = match pretrigger.get(source_index).copied() {
-                Some(value) => value,
-                None => break,
-            };
-            let target = match banks
-                .get_mut(bank)
-                .and_then(|storage| storage.get_mut(offset))
-            {
-                Some(value) => value,
-                None => break,
+            let (Some(sample), Some(target)) = (
+                pretrigger.get(source_index).copied(),
+                storage.get_mut(offset),
+            ) else {
+                break;
             };
             *target = sample;
             copied += 1;
@@ -668,42 +629,42 @@ impl<
         }
     }
 
-    fn free_bank(&self) -> Option<usize> {
+    fn free_bank(&self) -> Option<IndexBelow<BANKS>> {
         self.bank_meta
             .iter()
             .position(|meta| meta.state == BankState::Free)
+            .map(IndexBelow::clamped)
     }
 
-    fn oldest_ready_index(&self) -> Option<usize> {
+    fn oldest_ready_index(&self) -> Option<IndexBelow<BANKS>> {
         if self.ready_len == 0 {
             None
         } else {
-            self.ready_queue.get(self.ready_head).copied()
+            Some(*self.ready_head.slot(&self.ready_queue))
         }
     }
 
-    fn enqueue_ready(&mut self, bank: usize) -> bool {
-        if self.ready_len >= BANKS {
-            return false;
-        }
-        let tail = wrapped_add::<BANKS>(self.ready_head, self.ready_len);
-        let slot = match self.ready_queue.get_mut(tail) {
-            Some(value) => value,
-            None => return false,
-        };
-        *slot = bank;
+    /// Queues `bank`, which is not queued yet, so `ready_len < BANKS` and the tail slot is unused.
+    fn enqueue_ready(&mut self, bank: IndexBelow<BANKS>) {
+        let tail = self.ready_head.wrapping_add(self.ready_len);
+        *tail.slot_mut(&mut self.ready_queue) = bank;
         self.ready_len += 1;
-        true
     }
 
-    fn dequeue_ready(&mut self) -> Option<usize> {
+    fn dequeue_ready(&mut self) -> Option<IndexBelow<BANKS>> {
         if self.ready_len == 0 {
-            return None;
+            None
+        } else {
+            Some(self.pop_ready())
         }
-        let bank = self.ready_queue.get(self.ready_head).copied()?;
-        self.ready_head = wrapped_add::<BANKS>(self.ready_head, 1);
-        self.ready_len -= 1;
-        Some(bank)
+    }
+
+    /// Removes the oldest ready bank. The caller has established `ready_len >= 1`.
+    fn pop_ready(&mut self) -> IndexBelow<BANKS> {
+        let bank = *self.ready_head.slot(&self.ready_queue);
+        self.ready_head = self.ready_head.wrapping_next();
+        self.ready_len = self.ready_len.saturating_sub(1);
+        bank
     }
 }
 
@@ -737,40 +698,22 @@ impl<
     T: Copy,
 > CaptureEngine<'a, PRE, POST, CAPTURE, BANKS, O, D, C, T>
 {
-    /// Creates an empty engine over caller-owned history and capture banks.
-    pub const fn new(
-        pretrigger: &'a mut [T; PRE],
-        banks: &'a mut [[T; CAPTURE]; BANKS],
-    ) -> Result<Self, Error> {
-        if !capture_capacities_are_valid::<PRE, POST, CAPTURE, BANKS>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
-            pretrigger,
-            banks,
-            state: CaptureState::empty(),
-        })
-    }
-
-    /// Creates an empty engine, rejecting invalid dimensions during compilation via
-    /// [`capture_capacities_are_valid`].
+    /// Creates an empty engine over caller-owned history and capture banks; fails to compile
+    /// unless [`capture_capacities_are_valid`] holds.
     ///
     /// ```
     /// use krabilorean::capture::{CaptureEngine, DropNewest, NoCooldown};
     /// const _: () = {
     ///     let mut pre = [0_i16; 3];
     ///     let mut banks = [[0_i16; 6]; 2];
-    ///     let engine = CaptureEngine::<3, 2, 6, 2, DropNewest, NoCooldown, u64, i16>::new_validated(
+    ///     let engine = CaptureEngine::<3, 2, 6, 2, DropNewest, NoCooldown, u64, i16>::new(
     ///         &mut pre, &mut banks,
     ///     );
     ///     assert!(engine.ready_banks() == 0);
     ///     core::mem::forget(engine);
     /// };
     /// ```
-    pub const fn new_validated(
-        pretrigger: &'a mut [T; PRE],
-        banks: &'a mut [[T; CAPTURE]; BANKS],
-    ) -> Self {
+    pub const fn new(pretrigger: &'a mut [T; PRE], banks: &'a mut [[T; CAPTURE]; BANKS]) -> Self {
         const {
             assert!(
                 capture_capacities_are_valid::<PRE, POST, CAPTURE, BANKS>(),
@@ -840,7 +783,7 @@ impl<
 /// use std::sync::Mutex;
 /// use krabilorean::capture::{DropNewest, FixedCooldown, OwnedCaptureEngine};
 /// type Engine = OwnedCaptureEngine<15, 16, 32, 2, DropNewest, FixedCooldown<32>, u64, u16>;
-/// static ENGINE: Mutex<Engine> = Mutex::new(Engine::new_validated(0));
+/// static ENGINE: Mutex<Engine> = Mutex::new(Engine::new(0));
 /// assert_eq!(ENGINE.lock().map(|engine| engine.ready_banks()).ok(), Some(0));
 /// ```
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -870,21 +813,9 @@ impl<
     T: Copy,
 > OwnedCaptureEngine<PRE, POST, CAPTURE, BANKS, O, D, C, T>
 {
-    /// Creates an empty engine with every slot set to `zero_frame`, or [`Error::InvalidConfiguration`].
-    pub const fn new(zero_frame: T) -> Result<Self, Error> {
-        if !capture_capacities_are_valid::<PRE, POST, CAPTURE, BANKS>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
-            pretrigger: [zero_frame; PRE],
-            banks: [[zero_frame; CAPTURE]; BANKS],
-            state: CaptureState::empty(),
-        })
-    }
-
-    /// Creates an empty engine with every frame slot set to `zero_frame`, rejecting invalid
-    /// dimensions during compilation via [`capture_capacities_are_valid`].
-    pub const fn new_validated(zero_frame: T) -> Self {
+    /// Creates an empty engine with every frame slot set to `zero_frame`; fails to compile unless
+    /// [`capture_capacities_are_valid`] holds.
+    pub const fn new(zero_frame: T) -> Self {
         const {
             assert!(
                 capture_capacities_are_valid::<PRE, POST, CAPTURE, BANKS>(),
@@ -968,17 +899,19 @@ mod tests {
     use std::collections::VecDeque;
     use std::vec::Vec;
 
+    use core::mem::size_of;
+
     use super::{
-        ActiveCapture, BankState, CaptureEngine, CaptureState, CompletedCapture,
-        OwnedCaptureEngine, Phase, TriggerDisposition, capture_capacities_are_valid,
-        increment_counter, wrapped_add,
+        CaptureCounters, CaptureEngine, CaptureState, CompletedCapture, OwnedCaptureEngine,
+        TriggerDisposition, capture_capacities_are_valid, increment_counter, wrapped_add,
     };
+    use crate::Quality;
     use crate::capture::{
-        CooldownPolicy, DropNewest, FixedCooldown, NoCooldown, OverloadKind, OverloadPolicy,
-        ReplaceOldest,
+        CooldownPolicy, DropNewest, FixedCooldown, NoCooldown, NotCounted, OverloadKind,
+        OverloadPolicy, ReplaceOldest,
     };
+    use crate::index::IndexBelow;
     use crate::view::SampleView;
-    use crate::{Error, Quality};
 
     #[test]
     fn operational_counter_saturation_is_visible() {
@@ -1009,31 +942,11 @@ mod tests {
         assert!(!capture_capacities_are_valid::<1, { usize::MAX }, 1, 1>());
 
         let mut pre = [0_i16; 3];
-        let mut bad_banks = [[0_i16; 5]; 2];
-        assert!(
-            CaptureEngine::<3, 2, 5, 2, DropNewest, NoCooldown, u32, i16>::new(
-                &mut pre,
-                &mut bad_banks
-            )
-            .is_err()
-        );
-        assert_eq!(
-            OwnedCaptureEngine::<3, 2, 5, 2, DropNewest, NoCooldown, u32, i16>::new(0),
-            Err(Error::InvalidConfiguration)
-        );
-        const _: () = assert!(
-            OwnedCaptureEngine::<15, 16, 31, 2, DropNewest, NoCooldown, u64, i16>::new(0).is_err()
-        );
-
         let mut banks = [[0_i16; 6]; 2];
-        let borrowed =
-            CaptureEngine::<3, 2, 6, 2, DropNewest, FixedCooldown<4>, u8, i16>::new_validated(
-                &mut pre, &mut banks,
-            );
-        let owned =
-            OwnedCaptureEngine::<3, 2, 6, 2, DropNewest, FixedCooldown<4>, u8, i16>::new_validated(
-                0,
-            );
+        let borrowed = CaptureEngine::<3, 2, 6, 2, DropNewest, FixedCooldown<4>, u8, i16>::new(
+            &mut pre, &mut banks,
+        );
+        let owned = OwnedCaptureEngine::<3, 2, 6, 2, DropNewest, FixedCooldown<4>, u8, i16>::new(0);
         assert_eq!(borrowed.descriptor(), owned.descriptor());
         assert_eq!(
             borrowed.descriptor().id,
@@ -1043,21 +956,18 @@ mod tests {
         assert_eq!(borrowed.descriptor().cooldown_samples, 4);
         assert_eq!(
             OwnedCaptureEngine::<0, 0, 1, 1, DropNewest, NoCooldown, u16, i16>::new(0)
-                .unwrap()
                 .descriptor()
                 .id,
             "org.krabilorean/capture/pre-trigger-ring/banked-u16/v1"
         );
         assert_eq!(
             OwnedCaptureEngine::<0, 0, 1, 1, DropNewest, NoCooldown, u32, i16>::new(0)
-                .unwrap()
                 .descriptor()
                 .id,
             "org.krabilorean/capture/pre-trigger-ring/banked-u32/v1"
         );
         assert_eq!(
             OwnedCaptureEngine::<0, 0, 1, 1, DropNewest, NoCooldown, u64, i16>::new(0)
-                .unwrap()
                 .descriptor()
                 .id,
             "org.krabilorean/capture/pre-trigger-ring/banked-u64/v1"
@@ -1084,10 +994,8 @@ mod tests {
         let mut pre = [0_i16; PRE];
         let mut banks = [[0_i16; CAPTURE]; BANKS];
         let mut borrowed =
-            CaptureEngine::<PRE, POST, CAPTURE, BANKS, O, D, u32, i16>::new(&mut pre, &mut banks)
-                .unwrap();
-        let mut owned =
-            OwnedCaptureEngine::<PRE, POST, CAPTURE, BANKS, O, D, u32, i16>::new(0).unwrap();
+            CaptureEngine::<PRE, POST, CAPTURE, BANKS, O, D, u32, i16>::new(&mut pre, &mut banks);
+        let mut owned = OwnedCaptureEngine::<PRE, POST, CAPTURE, BANKS, O, D, u32, i16>::new(0);
 
         let mut pre_model: VecDeque<i16> = VecDeque::new();
         let mut ready_model: VecDeque<(Vec<i16>, usize)> = VecDeque::new();
@@ -1245,63 +1153,50 @@ mod tests {
         assert!(bad_view.pre_trigger().frames().is_empty());
         assert!(bad_view.post_trigger().frames().is_empty());
 
-        // Corrupted ready queue and BankMeta exercise every defensive early return without panicking.
-        let pre = [0_i16; 2];
-        let mut banks = [[0_i16; 4]; 1];
+        // A ready queue entry whose bank is not Ready yields no capture and no release.
+        let banks = [[0_i16; 4]; 1];
         let mut state = CaptureState::<2, 1, 4, 1, ReplaceOldest, NoCooldown, u32>::empty();
-        state.ready_queue[0] = 0;
         state.ready_len = 1;
-        // Bank 0 is still Free, not Ready.
         assert!(state.oldest(&banks).is_none());
         assert!(!state.release_oldest());
 
-        // Ready queue pointing past BANKS.
-        state.ready_queue[0] = 9;
-        state.ready_len = 1;
-        assert!(!state.release_oldest());
-
-        // All banks marked Capturing while Idle -> ReplaceOldest finds no free or ready bank.
-        state.bank_meta[0].state = BankState::Capturing;
-        state.ready_len = 0;
-        assert_eq!(
-            state.start_capture(&pre, &mut banks, 7),
-            (TriggerDisposition::DroppedNoBank, None)
-        );
-
-        // Trigger slot out of bounds (pre_len > CAPTURE) and copy_pretrigger break guards.
+        // A pre-trigger length past the bank, or a write index past the ring, stops the copy.
         let mut small_pre = [1_i16, 2, 3, 4];
         let mut small_banks = [[0_i16; 2]; 1];
         let mut s2 = CaptureState::<4, 0, 2, 1, DropNewest, NoCooldown, u32>::empty();
         s2.pre_len = 4;
         assert_eq!(
-            s2.start_capture(&small_pre, &mut small_banks, 9),
-            (TriggerDisposition::DroppedNoBank, None)
+            s2.copy_pretrigger(&small_pre, &mut small_banks, IndexBelow::ZERO),
+            2
         );
         let mut s3 = CaptureState::<4, 0, 2, 1, DropNewest, NoCooldown, u32>::empty();
         s3.pre_len = 4;
         s3.pre_next = 99;
-        assert_eq!(s3.copy_pretrigger(&small_pre, &mut small_banks, 0), 0);
+        assert_eq!(
+            s3.copy_pretrigger(&small_pre, &mut small_banks, IndexBelow::ZERO),
+            0
+        );
         s3.push_pretrigger(&mut small_pre, 7);
         assert_eq!(s3.pre_next, 99);
+    }
 
-        // write_post_sample with out-of-bounds `next`.
-        let mut s4 = CaptureState::<2, 1, 4, 1, DropNewest, NoCooldown, u32>::empty();
-        let active = ActiveCapture {
-            bank: 0,
-            next: 99,
-            remaining_post: core::num::NonZeroUsize::MIN,
-        };
-        s4.phase = Phase::Active(active);
-        assert_eq!(s4.write_post_sample(&mut banks, active, 1), None);
-        assert_eq!(s4.phase, Phase::IDLE);
-
-        // finish_capture when ready_queue is already full + enqueue_ready out-of-bounds head.
-        let mut s5 = CaptureState::<2, 1, 4, 1, DropNewest, NoCooldown, u32>::empty();
-        s5.ready_len = 1;
-        assert_eq!(s5.finish_capture(0), None);
-        assert_eq!(s5.bank_meta[0].state, BankState::Free);
-        s5.ready_len = 0;
-        s5.ready_head = 99;
-        assert!(!s5.enqueue_ready(0));
+    #[test]
+    fn dropped_no_bank_is_kept_only_by_policies_that_drop() {
+        let mut drop = OwnedCaptureEngine::<0, 0, 1, 1, DropNewest, NoCooldown, u32, i16>::new(0);
+        let mut replace =
+            OwnedCaptureEngine::<0, 0, 1, 1, ReplaceOldest, NoCooldown, u32, i16>::new(0);
+        for _ in 0..3 {
+            drop.update(1, true);
+            replace.update(1, true);
+        }
+        assert_eq!(drop.counters().dropped_no_bank, 2);
+        assert_eq!(drop.counters().replaced_ready, NotCounted);
+        assert_eq!(replace.counters().dropped_no_bank, NotCounted);
+        assert_eq!(replace.counters().replaced_ready, 2);
+        // Each policy stores one counter word for the two overload outcomes.
+        assert_eq!(
+            size_of::<CaptureCounters<u32, ReplaceOldest, NoCooldown>>(),
+            size_of::<CaptureCounters<u32, DropNewest, NoCooldown>>()
+        );
     }
 }

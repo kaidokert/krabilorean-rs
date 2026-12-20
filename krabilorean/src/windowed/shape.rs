@@ -842,7 +842,7 @@ impl_shape_word!(
 /// let profile = ShapeBuilder::<8, i32>::new()
 ///     .time_reversal_asymmetry()
 ///     .difference_threshold(3_000_000_000)?
-///     .build()?;
+///     .build();
 /// let samples = [i32::MIN, i32::MAX, i32::MIN, 0];
 /// let shape = profile.evaluate(&samples[..])?;
 /// assert_eq!(shape.difference_threshold.exceeding, 2);
@@ -955,18 +955,21 @@ impl<const MAX_LEN: usize, R: Copy, D: Copy, T: Copy, S>
 impl<const MAX_LEN: usize, R: Copy, D: Copy, T: Copy, M: Copy, S>
     ShapeBuilder<MAX_LEN, S, R, D, T, M>
 {
-    /// Validates [`shape_capacity_is_valid`] and finishes the [`ShapeProfile`].
-    pub const fn build(self) -> Result<ShapeProfile<MAX_LEN, R, D, T, M, S>, Error> {
-        if !shape_capacity_is_valid::<MAX_LEN>() {
-            return Err(Error::InvalidConfiguration);
+    /// Finishes the [`ShapeProfile`]; fails to compile unless [`shape_capacity_is_valid`] holds.
+    pub const fn build(self) -> ShapeProfile<MAX_LEN, R, D, T, M, S> {
+        const {
+            assert!(
+                shape_capacity_is_valid::<MAX_LEN>(),
+                "shape MAX_LEN must be in 1..=MAX_PROVEN_SHAPE_SAMPLES"
+            );
         }
-        Ok(ShapeProfile {
+        ShapeProfile {
             runs: self.runs,
             difference_threshold: self.difference_threshold,
             time_reversal: self.time_reversal,
             modes: self.modes,
             word: PhantomData,
-        })
+        }
     }
 }
 
@@ -1267,8 +1270,7 @@ mod tests {
                     .unwrap()
                     .time_reversal_asymmetry()
                     .data_range_modes()
-                    .build()
-                    .unwrap();
+                    .build();
                 for xs in streams(min, max, i128::from(middle.max(1))) {
                     let words: Vec<$word> = xs
                         .iter()
@@ -1388,18 +1390,11 @@ mod tests {
         assert!(shape_capacity_is_valid::<1>());
         assert!(shape_capacity_is_valid::<256>());
         assert!(!shape_capacity_is_valid::<257>());
-        assert_eq!(
-            ShapeBuilder::<0, i16>::default().build(),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            ShapeBuilder::<257, i16>::new().build(),
-            Err(Error::InvalidConfiguration)
-        );
         let dt = DifferenceThreshold::new(40, 16).unwrap();
         assert_eq!(dt.threshold(), 40);
 
-        let empty = ShapeBuilder::<16, i16>::new().build().unwrap();
+        let empty = ShapeBuilder::<16, i16>::default().build();
+        assert_eq!(empty, ShapeBuilder::<16, i16>::new().build());
         assert_eq!(core::mem::size_of_val(&empty), 0);
         assert_eq!(empty.requirements(4).unwrap().sample_reads, 0);
         let empty_out = empty.evaluate(&[1_i16, 2, 3, 4]).unwrap();
@@ -1411,8 +1406,7 @@ mod tests {
             .unwrap()
             .time_reversal_asymmetry()
             .data_range_modes()
-            .build()
-            .unwrap();
+            .build();
         let req = full.requirements(7).unwrap();
         assert_eq!(
             (
@@ -1436,7 +1430,6 @@ mod tests {
             ShapeBuilder::<8, i16>::new()
                 .run_lengths()
                 .build()
-                .unwrap()
                 .evaluate(&broken_mid),
             Err(Error::ViewContractViolation)
         );
@@ -1445,7 +1438,6 @@ mod tests {
                 .difference_threshold(4)
                 .unwrap()
                 .build()
-                .unwrap()
                 .evaluate(&broken_mid),
             Err(Error::ViewContractViolation)
         );
@@ -1453,14 +1445,10 @@ mod tests {
             ShapeBuilder::<8, i16>::new()
                 .time_reversal_asymmetry()
                 .build()
-                .unwrap()
                 .evaluate(&broken_mid),
             Err(Error::ViewContractViolation)
         );
-        let modes_only = ShapeBuilder::<8, i16>::new()
-            .data_range_modes()
-            .build()
-            .unwrap();
+        let modes_only = ShapeBuilder::<8, i16>::new().data_range_modes().build();
         assert_eq!(
             modes_only.evaluate(&broken_first),
             Err(Error::ViewContractViolation)
@@ -1494,7 +1482,6 @@ mod tests {
                 ShapeBuilder::<8, i16>::new()
                     .run_lengths()
                     .build()
-                    .unwrap()
                     .evaluate(&view()),
                 Err(Error::ViewContractViolation)
             );
@@ -1503,7 +1490,6 @@ mod tests {
                     .difference_threshold(4)
                     .unwrap()
                     .build()
-                    .unwrap()
                     .evaluate(&view()),
                 Err(Error::ViewContractViolation)
             );
@@ -1511,7 +1497,6 @@ mod tests {
                 ShapeBuilder::<8, i16>::new()
                     .time_reversal_asymmetry()
                     .build()
-                    .unwrap()
                     .evaluate(&view()),
                 Err(Error::ViewContractViolation)
             );
@@ -1532,7 +1517,6 @@ mod tests {
             ShapeBuilder::<8, i16>::new()
                 .run_lengths()
                 .build()
-                .unwrap()
                 .evaluate(&fail_pass2_runs),
             Err(Error::ViewContractViolation)
         );
@@ -1623,10 +1607,7 @@ mod tests {
                 .run_lengths()
                 .difference_threshold(2)
             {
-                Ok(b) => match b.time_reversal_asymmetry().data_range_modes().build() {
-                    Ok(p) => p,
-                    Err(_) => panic!("valid"),
-                },
+                Ok(b) => b.time_reversal_asymmetry().data_range_modes().build(),
                 Err(_) => panic!("valid"),
             };
             let samples = [-8_i16, -5, -2, 1, 4, 7, 10];

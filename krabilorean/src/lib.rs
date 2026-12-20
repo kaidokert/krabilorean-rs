@@ -575,6 +575,20 @@ pub mod __compile_fail_doctests {
     //! let _ = BasicProfile::<64, 32, 4, u8, i16, _>::new(precomputed);
     //! ```
     //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::windowed::BasicProfile;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = BasicProfile::<0, 4, 2, u32, i16>::new(bounds);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::windowed::BasicProfile;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = BasicProfile::<256, 4, 2, u8, i16>::new(bounds);
+    //! ```
+    //!
     //! ```compile_fail
     //! use const_fixed::{FixedI16, types::extra::U8};
     //! use krabilorean::online::{ConstThreshold, ThresholdCrossings};
@@ -692,6 +706,16 @@ pub mod __compile_fail_doctests {
     //! let _ = ShapeBuilder::<8, i16>::new().run_lengths().run_lengths();
     //! ```
     //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::shape::ShapeBuilder;
+    //! let _ = ShapeBuilder::<0, i16>::new().run_lengths().build();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::shape::ShapeBuilder;
+    //! let _ = ShapeBuilder::<257, i16>::new().run_lengths().build();
+    //! ```
+    //!
     //! ```compile_fail
     //! use krabilorean::arithmetic::NearestTiesAway;
     //! use krabilorean::float::Finite;
@@ -807,6 +831,25 @@ pub mod __compile_fail_doctests {
     //! use core::num::NonZeroUsize;
     //! use krabilorean::stratified::GroupId;
     //! let _ = GroupId::<3> { one_based: NonZeroUsize::MIN };
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::{CoreMergeProfile, core_merge_profile};
+    //! use krabilorean::stratified::Stratified;
+    //! let _ = Stratified::<CoreMergeProfile<Checked, i16>, 0, u32>::new(core_merge_profile());
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::{CoreMergeProfile, core_merge_profile};
+    //! use krabilorean::stratified::Banded;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = Banded::<CoreMergeProfile<Checked, i16>, 0, u32, i16>::new(
+    //!     bounds,
+    //!     core_merge_profile(),
+    //! );
     //! ```
     //!
     //! ```compile_fail
@@ -1200,8 +1243,39 @@ pub mod __compile_fail_doctests {
     //! ```
     //!
     //! ```compile_fail,E0080
+    //! use krabilorean::windowed::fractal::FractalBuilder;
+    //! let _ = FractalBuilder::<16, 0, i16>::new([]).unwrap().sample_entropy::<0>(0);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::windowed::fractal::FractalBuilder;
+    //! let _ = FractalBuilder::<16, 0, i16>::new([]).unwrap().sample_entropy::<9>(0);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
     //! use krabilorean::feature_bank::quantile::QuantileSketch;
     //! let _ = QuantileSketch::<3, u32, i16>::new();
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::quantile::bucket_index;
+    //! let _ = bucket_index::<0, i16>(0);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::quantile::bucket_index;
+    //! let _ = bucket_index::<3, i16>(0);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::quantile::bucket_index;
+    //! let _ = bucket_index::<512, i8>(0);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::adaptive::AdaptiveFeatureBank;
+    //! use krabilorean::online::AdaptiveProcessor;
+    //! let _ = AdaptiveFeatureBank::<AdaptiveProcessor<i16>, 0, i16>::new([], []);
     //! ```
     //!
     //! ```compile_fail,E0080

@@ -336,7 +336,9 @@ impl<
     T: Copy,
 > DetectedCapture<'a, PRE, POST, CAPTURE, BANKS, N, K, O, D, C, S, T>
 {
-    /// Creates an integrated pipeline over caller-owned storage.
+    /// Creates an integrated pipeline over caller-owned storage, or
+    /// [`Error::InvalidConfiguration`] when the detector rejects `config`. Fails to compile unless
+    /// [`capture_capacities_are_valid`](super::capture_capacities_are_valid) holds.
     pub const fn new(
         config: DetectionConfig<S>,
         pretrigger: &'a mut [T; PRE],
@@ -347,7 +349,7 @@ impl<
         }
         Ok(Self {
             detector: ActivityDetector::empty(config),
-            capture: const_try!(CaptureEngine::new(pretrigger, banks)),
+            capture: CaptureEngine::new(pretrigger, banks),
         })
     }
 
@@ -529,16 +531,6 @@ mod tests {
         );
 
         let cfg = DetectionConfig::new(5_i16, 4, nz(3), nz(1), nz(2));
-        let mut bad_banks = [[0_i16; 3]; 1];
-        assert!(
-            DetectedCapture::<2, 1, 3, 1, Checked, u8, DropNewest, NoCooldown, u8, i16, i16>::new(
-                cfg,
-                &mut pre,
-                &mut bad_banks
-            )
-            .is_err()
-        );
-
         // Single-signal pipeline.
         let mut pipe = DetectedCapture::<
             2,

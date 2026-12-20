@@ -127,7 +127,7 @@ pub struct StratifiedRequirements {
 ///
 /// let g0 = GroupId::<2>::new(0).expect("in range");
 /// let g1 = GroupId::<2>::new(1).expect("in range");
-/// let mut groups = Stratified::<_, 2, u32>::new(core_merge_profile::<Checked, i16>())?;
+/// let mut groups = Stratified::<_, 2, u32>::new(core_merge_profile::<Checked, i16>());
 /// groups.update(g0, -12)?;
 /// groups.update(g0, 18)?;
 /// groups.update(g1, 7)?;
@@ -142,15 +142,19 @@ pub struct Stratified<P, const GROUPS: usize, C> {
 }
 
 impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord> Stratified<P, GROUPS, C> {
-    /// Creates empty groups from an [`EmptyOnlineProfile`], usable in `const` contexts.
-    pub const fn from_empty(template: EmptyOnlineProfile<P>) -> Result<Self, Error> {
-        if !stratified_groups_are_valid::<GROUPS>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self::assemble_empty(template.into_profile()))
+    /// Creates empty groups from an [`EmptyOnlineProfile`], usable in `const` contexts
+    /// (`GROUPS >= 1`, checked at compile time).
+    pub const fn from_empty(template: EmptyOnlineProfile<P>) -> Self {
+        Self::assemble_empty(template.into_profile())
     }
 
     const fn assemble_empty(profile: P) -> Self {
+        const {
+            assert!(
+                stratified_groups_are_valid::<GROUPS>(),
+                "Stratified needs GROUPS >= 1"
+            )
+        };
         Self {
             groups: [profile; GROUPS],
             samples: [C::ZERO; GROUPS],
@@ -201,15 +205,13 @@ c0nst::c0nst! {
             Self::assemble_empty(profile)
         }
 
-        /// Creates `GROUPS` empty groups with `profile`'s configuration, resetting any prior state.
-        pub c0nst fn new(profile: P) -> Result<Self, Error>
+        /// Creates `GROUPS` empty groups with `profile`'s configuration, resetting any prior state
+        /// (`GROUPS >= 1`, checked at compile time).
+        pub c0nst fn new(profile: P) -> Self
         where
             P: [c0nst] MergeableOnline,
         {
-            if !stratified_groups_are_valid::<GROUPS>() {
-                return Err(Error::InvalidConfiguration);
-            }
-            Ok(Self::new_nonempty(profile))
+            Self::new_nonempty(profile)
         }
 
         /// Updates `group` and its checked sample count transactionally.
@@ -362,7 +364,7 @@ pub const fn banded_groups_are_valid<const GROUPS: usize>() -> bool {
 /// use krabilorean::stratified::{Band, Banded, GroupId};
 ///
 /// let bounds = HistogramBounds::<i16>::new(0, 99)?;
-/// let mut bands = Banded::<_, 4, u32, i16>::new(bounds, core_merge_profile::<Checked, i16>())?;
+/// let mut bands = Banded::<_, 4, u32, i16>::new(bounds, core_merge_profile::<Checked, i16>());
 /// assert_eq!(bands.update(-5, 10)?, Band::Below);
 /// assert_eq!(bands.update(80, 42)?, Band::Group(GroupId::new(3).expect("in range")));
 /// assert_eq!((bands.below(), bands.above()), (1, 0));
@@ -380,19 +382,27 @@ pub struct Banded<P, const GROUPS: usize, C, X, B = HistogramBounds<X>> {
 impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord, X: HistogramWord, B: LinearBounds<X>>
     Banded<P, GROUPS, C, X, B>
 {
-    /// Creates empty linear bands over `bounds` from an [`EmptyOnlineProfile`], usable in `const` contexts.
-    pub const fn from_empty(bounds: B, template: EmptyOnlineProfile<P>) -> Result<Self, Error> {
-        crate::histogram::admit_linear_bounds::<GROUPS, X, B>();
-        if !banded_groups_are_valid::<GROUPS>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
+    /// Creates empty linear bands over `bounds` from an [`EmptyOnlineProfile`], usable in `const`
+    /// contexts ([`banded_groups_are_valid`], checked at compile time).
+    pub const fn from_empty(bounds: B, template: EmptyOnlineProfile<P>) -> Self {
+        Self::admit();
+        Self {
             groups: Stratified::assemble_empty(template.into_profile()),
             below: C::ZERO,
             above: C::ZERO,
             bounds,
             key: PhantomData,
-        })
+        }
+    }
+
+    const fn admit() {
+        crate::histogram::admit_linear_bounds::<GROUPS, X, B>();
+        const {
+            assert!(
+                banded_groups_are_valid::<GROUPS>(),
+                "Banded needs GROUPS bands accepted by bins_are_valid"
+            )
+        };
     }
 
     /// Returns static storage sizes and per-merge profile count.
@@ -435,22 +445,20 @@ c0nst::c0nst! {
     impl<P: MergeableOnline, const GROUPS: usize, C: CounterWord, X: HistogramWord, B: LinearBounds<X>>
         Banded<P, GROUPS, C, X, B>
     {
-        /// Creates `GROUPS` empty linear bands over `bounds` with `profile`'s configuration, resetting prior state.
-        pub c0nst fn new(bounds: B, profile: P) -> Result<Self, Error>
+        /// Creates `GROUPS` empty linear bands over `bounds` with `profile`'s configuration,
+        /// resetting prior state ([`banded_groups_are_valid`], checked at compile time).
+        pub c0nst fn new(bounds: B, profile: P) -> Self
         where
             P: [c0nst] MergeableOnline,
         {
-            crate::histogram::admit_linear_bounds::<GROUPS, X, B>();
-            if !banded_groups_are_valid::<GROUPS>() {
-                return Err(Error::InvalidConfiguration);
-            }
-            Ok(Self {
+            Self::admit();
+            Self {
                 groups: Stratified::new_nonempty(profile),
                 below: C::ZERO,
                 above: C::ZERO,
                 bounds,
                 key: PhantomData,
-            })
+            }
         }
 
         /// Returns the configured inclusive key bounds.
@@ -620,11 +628,8 @@ mod nightly_tests {
             let (Some(zero), Some(two)) = (GroupId::<3>::new(0), GroupId::<3>::new(2)) else {
                 panic!("in range");
             };
-            let Ok(mut older) =
-                Stratified::<CoreMergeProfile<Checked, i16>, 3, u32>::new(core_merge_profile())
-            else {
-                panic!("valid group count");
-            };
+            let mut older =
+                Stratified::<CoreMergeProfile<Checked, i16>, 3, u32>::new(core_merge_profile());
             let mut newer = older;
             assert!(older.update(zero, -4).is_ok());
             assert!(newer.update(zero, 10).is_ok());
@@ -648,9 +653,7 @@ mod nightly_tests {
     fn c0nst_banded_evaluates_in_const() {
         type Bands = Banded<CoreMergeProfile<Checked, i16>, 4, u32, i16, ConstBounds<0, 99>>;
         const SUMMARY: (u32, u32, u32, usize, i16, i16) = {
-            let Ok(mut older) = Bands::new(ConstBounds, core_merge_profile()) else {
-                panic!("valid bands");
-            };
+            let mut older = Bands::new(ConstBounds, core_merge_profile());
             let mut newer = older;
             assert!(matches!(older.update(-1, 5), Ok(Band::Below)));
             assert!(matches!(newer.update(99, 5), Ok(Band::Group(_))));
@@ -706,17 +709,11 @@ mod tests {
     type CoreProfile = CoreMergeProfile<Checked, i16>;
     type RuntimeBanded = Banded<CoreProfile, BANDS, u32, i16>;
 
-    const CONST_GROUPS: Result<Stratified<CoreProfile, 4, u32>, Error> =
-        Stratified::from_empty(core_merge_empty());
-    const CONST_ZERO_GROUPS: Result<Stratified<CoreProfile, 0, u32>, Error> =
+    const CONST_GROUPS: Stratified<CoreProfile, 4, u32> =
         Stratified::from_empty(core_merge_empty());
 
-    const CONST_BANDS: Result<Banded<CoreProfile, BANDS, u32, i16, ConstBounds<-100, 106>>, Error> =
+    const CONST_BANDS: Banded<CoreProfile, BANDS, u32, i16, ConstBounds<-100, 106>> =
         Banded::from_empty(ConstBounds, core_merge_empty());
-    const CONST_ZERO_BANDS: Result<
-        Banded<CoreProfile, 0, u32, i16, ConstBounds<-100, 106>>,
-        Error,
-    > = Banded::from_empty(ConstBounds, core_merge_empty());
 
     fn full_profile_with(lower: i16, upper: i16) -> FullProfile {
         let bounds = HistogramBounds::new(lower, upper).expect("valid bounds");
@@ -768,7 +765,7 @@ mod tests {
     }
 
     fn build_stratified(samples: &[(GroupId<GROUPS>, i16)]) -> Groups {
-        let mut groups = Groups::new(full_profile()).expect("valid");
+        let mut groups = Groups::new(full_profile());
         for &(g, s) in samples {
             groups.update(g, s).expect("headroom");
         }
@@ -837,8 +834,7 @@ mod tests {
         samples: &[(i16, i16)],
     ) -> Banded<CoreProfile, BANDS, u32, i16, B> {
         let mut banded =
-            Banded::<CoreProfile, BANDS, u32, i16, B>::new(bounds, core_merge_profile())
-                .expect("valid");
+            Banded::<CoreProfile, BANDS, u32, i16, B>::new(bounds, core_merge_profile());
         for &(k, s) in samples {
             banded.update(k, s).expect("headroom");
         }
@@ -858,24 +854,7 @@ mod tests {
         assert!(!banded_groups_are_valid::<0>());
         assert!(banded_groups_are_valid::<1>());
 
-        assert_eq!(
-            Stratified::<FullProfile, 0, u32>::new(full_profile()),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            Stratified::<CoreProfile, 0, u32>::from_empty(core_merge_empty()),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            Banded::<CoreProfile, 0, u32, i16>::new(runtime_bounds(), core_merge_profile()),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            Banded::<CoreProfile, 0, u32, i16>::from_empty(runtime_bounds(), core_merge_empty()),
-            Err(Error::InvalidConfiguration)
-        );
-
-        let groups = Groups::new(full_profile()).unwrap();
+        let groups = Groups::new(full_profile());
         let req = groups.requirements();
         assert_eq!(
             (
@@ -891,7 +870,7 @@ mod tests {
                 size_of::<Groups>()
             )
         );
-        let mut single = Stratified::<CoreProfile, 1, u32>::new(core_merge_profile()).unwrap();
+        let mut single = Stratified::<CoreProfile, 1, u32>::new(core_merge_profile());
         assert_eq!(single.requirements().merges, 1);
         let one_group = GroupId::<1>::new(0).unwrap();
         single.update(one_group, 4).unwrap();
@@ -899,7 +878,7 @@ mod tests {
         single.merge(&other_single).unwrap();
         assert_eq!(single.group_samples(one_group), 2);
 
-        let bands = RuntimeBanded::new(runtime_bounds(), core_merge_profile()).unwrap();
+        let bands = RuntimeBanded::new(runtime_bounds(), core_merge_profile());
         let breq = bands.requirements();
         assert_eq!(
             (
@@ -918,8 +897,6 @@ mod tests {
         assert_eq!(bands.bounds(), runtime_bounds());
         assert_eq!(bands.groups().occupancy().slots, BANDS);
 
-        assert_eq!(CONST_ZERO_GROUPS, Err(Error::InvalidConfiguration));
-        assert_eq!(CONST_ZERO_BANDS, Err(Error::InvalidConfiguration));
         assert_eq!(
             Stratified::<CoreProfile, 4, u32>::from_empty(core_merge_empty()),
             CONST_GROUPS
@@ -935,20 +912,17 @@ mod tests {
             ),
             CONST_BANDS
         );
-        assert_eq!(CONST_BANDS, Ok(build_banded(ConstBounds::<-100, 106>, &[])));
+        assert_eq!(CONST_BANDS, build_banded(ConstBounds::<-100, 106>, &[]));
 
         let mut dirty_core = core_merge_profile::<Checked, i16>();
         dirty_core.update(19).unwrap();
-        assert_eq!(
-            RuntimeBanded::new(runtime_bounds(), dirty_core).unwrap(),
-            bands
-        );
+        assert_eq!(RuntimeBanded::new(runtime_bounds(), dirty_core), bands);
     }
 
     #[test]
     fn stratified_prefixes_three_way_merges_and_interval_history_match_oracle() {
         let samples = group_stream();
-        let mut groups = Groups::new(full_profile()).unwrap();
+        let mut groups = Groups::new(full_profile());
         assert_eq!(
             groups.occupancy(),
             Occupancy {
@@ -973,8 +947,8 @@ mod tests {
 
         let mut used = full_profile();
         used.update(5).unwrap();
-        let fresh = Groups::new(full_profile()).unwrap();
-        assert_eq!(Groups::new(used).unwrap(), fresh);
+        let fresh = Groups::new(full_profile());
+        assert_eq!(Groups::new(used), fresh);
         groups.reset();
         assert_eq!(groups, fresh);
 
@@ -990,7 +964,7 @@ mod tests {
             }
         }
 
-        let mut via_trait = Groups::new(full_profile()).unwrap();
+        let mut via_trait = Groups::new(full_profile());
         for &item in &samples {
             MergeableOnline::update(&mut via_trait, item).unwrap();
         }
@@ -1017,8 +991,7 @@ mod tests {
 
     #[test]
     fn stratified_update_and_merge_errors_preserve_state() {
-        let mut count_full =
-            Stratified::<_, 2, u8>::new(core_merge_profile::<Checked, i16>()).unwrap();
+        let mut count_full = Stratified::<_, 2, u8>::new(core_merge_profile::<Checked, i16>());
         let g0 = GroupId::new(0).unwrap();
         let g1 = GroupId::new(1).unwrap();
         for s in 0..255 {
@@ -1034,7 +1007,7 @@ mod tests {
         );
 
         let extrema_u8 = OnlineBuilder::<i16>::new().extrema::<Checked, u8>().build();
-        let mut prof_full = Stratified::<_, 2, u32>::new(extrema_u8).unwrap();
+        let mut prof_full = Stratified::<_, 2, u32>::new(extrema_u8);
         for s in 0..255 {
             prof_full.update(g0, s).unwrap();
         }
@@ -1046,8 +1019,7 @@ mod tests {
             OnlineBuilder::<i16>::new()
                 .extrema::<Checked, u32>()
                 .build(),
-        )
-        .unwrap();
+        );
         let mut newer = older;
         for (g, count) in [(0, 3), (1, 4), (2, 200)] {
             let g = gid(g);
@@ -1061,13 +1033,13 @@ mod tests {
         assert_eq!(older, before_merge);
 
         let mut mismatch = build_stratified(&group_stream());
-        let other = Groups::new(full_profile_with(-20, 20)).unwrap();
+        let other = Groups::new(full_profile_with(-20, 20));
         let before_mismatch = mismatch;
         assert_eq!(mismatch.merge(&other), Err(Error::InvalidConfiguration));
         assert_eq!(mismatch, before_mismatch);
 
         for failing_group in [1_usize, 2_usize] {
-            let mut dest = Stratified::<_, 3, u32>::new(extrema_u8).unwrap();
+            let mut dest = Stratified::<_, 3, u32>::new(extrema_u8);
             let mut src = dest;
             for _ in 0..3 {
                 dest.update(gid(0), 5).unwrap();
@@ -1088,8 +1060,7 @@ mod tests {
     #[test]
     fn banded_classifies_every_i16_key_and_matches_oracle_across_bounds_types() {
         fn check_all_keys<B: LinearBounds<i16>>(bounds: B) {
-            let b = Banded::<CoreProfile, BANDS, u32, i16, B>::new(bounds, core_merge_profile())
-                .unwrap();
+            let b = Banded::<CoreProfile, BANDS, u32, i16, B>::new(bounds, core_merge_profile());
             for key in i16::MIN..=i16::MAX {
                 assert_eq!(b.classify(key), oracle_band(key));
             }
@@ -1100,7 +1071,7 @@ mod tests {
         check_all_keys(ConstBounds::<-100, 106>);
 
         let samples = band_stream();
-        let mut runtime = RuntimeBanded::new(runtime_bounds(), core_merge_profile()).unwrap();
+        let mut runtime = RuntimeBanded::new(runtime_bounds(), core_merge_profile());
         let mut expected_groups: [(CoreProfile, u32); BANDS] = [(core_merge_profile(), 0); BANDS];
         let (mut exp_below, mut exp_above) = (0_u32, 0_u32);
 
@@ -1152,8 +1123,7 @@ mod tests {
         let fixed_const = Banded::<CoreProfile, BANDS, u32, Amps, _>::new(
             ConstFixedBounds::<Amps, -100, 106>::NEW,
             core_merge_profile(),
-        )
-        .unwrap();
+        );
         let fixed_bounds =
             HistogramBounds::new(Amps::from_bits(LOWER), Amps::from_bits(UPPER)).unwrap();
         assert_eq!(fixed_const.bounds(), fixed_bounds);
@@ -1166,8 +1136,7 @@ mod tests {
     #[test]
     fn banded_errors_trait_delegation_and_adaptive_profile_composition_hold() {
         let mut edge_full =
-            Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile())
-                .unwrap();
+            Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile());
         for _ in 0..255 {
             edge_full.update(LOWER - 1, 0).unwrap();
             edge_full.update(UPPER + 1, 0).unwrap();
@@ -1182,8 +1151,7 @@ mod tests {
         assert_eq!(edge_full, before_edge);
 
         let extrema_u8 = OnlineBuilder::<i16>::new().extrema::<Checked, u8>().build();
-        let mut prof_full =
-            Banded::<_, BANDS, u32, i16>::new(runtime_bounds(), extrema_u8).unwrap();
+        let mut prof_full = Banded::<_, BANDS, u32, i16>::new(runtime_bounds(), extrema_u8);
         for s in 0..255 {
             prof_full.update(LOWER, s).unwrap();
         }
@@ -1206,8 +1174,7 @@ mod tests {
         // Overflow on `below` in `Banded::merge`.
         let make_below = |n: usize| {
             let mut b =
-                Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile())
-                    .unwrap();
+                Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile());
             for _ in 0..n {
                 b.update(LOWER - 1, 0).unwrap();
             }
@@ -1221,8 +1188,7 @@ mod tests {
         // Overflow on `above` in `Banded::merge`.
         let make_above = |n: usize| {
             let mut b =
-                Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile())
-                    .unwrap();
+                Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile());
             b.update(LOWER - 1, 0).unwrap();
             for _ in 0..n {
                 b.update(UPPER + 1, 0).unwrap();
@@ -1237,8 +1203,7 @@ mod tests {
         // Overflow in band `groups.merge` after `below` and `above` succeeded.
         let make_band = |n: usize| {
             let mut b =
-                Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile())
-                    .unwrap();
+                Banded::<CoreProfile, BANDS, u8, i16>::new(runtime_bounds(), core_merge_profile());
             b.update(LOWER - 1, 0).unwrap();
             b.update(UPPER + 1, 0).unwrap();
             for _ in 0..n {
@@ -1254,13 +1219,11 @@ mod tests {
         let mut shape_bands = Banded::<IntervalShapeProfile<2, 4, i16>, 2, u32, i16>::from_empty(
             HistogramBounds::new(-50, 49).unwrap(),
             interval_shape_empty(),
-        )
-        .unwrap();
+        );
         let mut shape_other = Banded::<IntervalShapeProfile<2, 4, i16>, 2, u32, i16>::new(
             HistogramBounds::new(-50, 49).unwrap(),
             interval_shape_profile(),
-        )
-        .unwrap();
+        );
         MergeableOnline::update(&mut shape_bands, (-25, 10)).unwrap();
         MergeableOnline::update(&mut shape_other, (-25, 20)).unwrap();
         MergeableOnline::merge(&mut shape_bands, &shape_other).unwrap();
@@ -1286,11 +1249,8 @@ mod tests {
             let (Some(zero), Some(two)) = (GroupId::<3>::new(0), GroupId::<3>::new(2)) else {
                 panic!("in range");
             };
-            let Ok(mut older) =
-                Stratified::<CoreMergeProfile<Checked, i16>, 3, u32>::new(core_merge_profile())
-            else {
-                panic!("valid");
-            };
+            let mut older =
+                Stratified::<CoreMergeProfile<Checked, i16>, 3, u32>::new(core_merge_profile());
             let mut newer = older;
             assert!(MergeableOnline::update(&mut older, (zero, -4)).is_ok());
             assert!(newer.update(zero, 10).is_ok());
@@ -1313,9 +1273,7 @@ mod tests {
 
         type Bands = Banded<CoreMergeProfile<Checked, i16>, 4, u32, i16, ConstBounds<0, 99>>;
         const BANDED: (u32, u32, u32, usize) = {
-            let Ok(mut older) = Bands::new(ConstBounds, core_merge_profile()) else {
-                panic!("valid");
-            };
+            let mut older = Bands::new(ConstBounds, core_merge_profile());
             let mut newer = older;
             assert!(matches!(older.update(-1, 5), Ok(Band::Below)));
             assert!(MergeableOnline::update(&mut newer, (99, 5)).is_ok());
