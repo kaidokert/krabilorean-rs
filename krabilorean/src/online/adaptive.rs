@@ -1009,7 +1009,7 @@ mod tests {
         let mut transient =
             TransientIndicator::<3, 16, _, NearestTiesAway, Checked, u32, S>::new(transient_cfg)
                 .unwrap();
-        let mut histogram = LinearHistogram::<4, Checked, u32, S>::new(bounds).unwrap();
+        let mut histogram = LinearHistogram::<4, Checked, u32, S>::new(bounds);
         let mut p2 = P2Quantile::<u32, S>::new(quantile).unwrap();
         let mut centroids = CentroidHistogram::<5, Checked, u32, S>::new();
 
@@ -1087,7 +1087,7 @@ mod tests {
             OrdinalDrift::<2, 5, Checked, u32, S>::new(),
             TransientIndicator::<2, 8, _, NearestTiesAway, Checked, u32, S>::new(transient_cfg)
                 .unwrap(),
-            LinearHistogram::<4, Checked, u32, S>::new(bounds).unwrap(),
+            LinearHistogram::<4, Checked, u32, S>::new(bounds),
             P2Quantile::<u32, S>::new(quantile).unwrap(),
             CentroidHistogram::<4, Checked, u32, S>::new(),
         );
@@ -1175,7 +1175,7 @@ mod tests {
             LagCorrelations::<2, Checked, u32, i16>::new(),
             Disabled,
             Disabled,
-            LinearHistogram::<4, Checked, u32, i16>::new(bounds).unwrap(),
+            LinearHistogram::<4, Checked, u32, i16>::new(bounds),
             Disabled,
             Disabled,
         );
@@ -1224,7 +1224,9 @@ mod tests {
         let bounds = HistogramBounds::<i16>::new(-20, 20).unwrap();
         let empty = AdaptiveBuilder::<i16>::new()
             .higher_moments(HigherMoments::<Checked, u32, _>::new())
-            .histogram(RetunableHistogram::<4, Checked, ExpandOnly, u32, _>::new(bounds).unwrap())
+            .histogram(RetunableHistogram::<4, Checked, ExpandOnly, u32, _>::new(
+                bounds,
+            ))
             .build();
         let mut left = empty;
         let mut right = empty;
@@ -1260,10 +1262,7 @@ mod tests {
                 Err(_) => panic!("valid"),
             };
             let lags = LagCorrelations::<2, Checked, u32, i16>::new();
-            let hist = match RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(bounds) {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let hist = RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(bounds);
             let empty = AdaptiveBuilder::<i16>::new()
                 .higher_moments(HigherMoments::<Checked, u32, _>::new())
                 .lag_correlations(lags)

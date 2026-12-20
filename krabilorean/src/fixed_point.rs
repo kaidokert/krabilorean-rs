@@ -351,7 +351,7 @@ mod tests {
         let mut runs = ThresholdRuns::<Checked, u32, S>::new(word(threshold));
         let bounds =
             HistogramBounds::<S>::new(word(min + quarter), word(max - quarter)).expect("bounds");
-        let mut linear = LinearHistogram::<8, Checked, u32, S>::new(bounds).expect("valid");
+        let mut linear = LinearHistogram::<8, Checked, u32, S>::new(bounds);
         let mut power = PowerOfTwoHistogram::<8, Checked, u32, S>::new();
         for &sample in samples {
             extrema.update(sample).expect("extrema");
@@ -825,7 +825,7 @@ mod tests {
         let bounds =
             HistogramBounds::<Amps>::new(Amps::from_num(-16), Amps::from_num(16) - Amps::DELTA)
                 .expect("bounds");
-        let mut histogram = LinearHistogram::<4, Checked, u32, Amps>::new(bounds).expect("valid");
+        let mut histogram = LinearHistogram::<4, Checked, u32, Amps>::new(bounds);
         for amps in [9.5, 10.5, 9.0, 11.0, -20.0, 15.999] {
             let sample = Amps::from_num(amps);
             crossings.update(sample).expect("update");

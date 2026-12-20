@@ -40,7 +40,8 @@ const fn is_i16(name: &str) -> bool {
     name.len() == 3 && name[0] == b'i' && name[1] == b'1' && name[2] == b'6'
 }
 
-/// Family descriptor of a rolling engine over `S` samples.
+/// Family descriptor of a rolling engine over `S` samples (signed ratio scaled by
+/// `S::FRACTIONAL_BITS`, even for unsigned `S` due to signed [`LinearTrend`] and lag covariances).
 pub const fn rolling_window_descriptor<S: WindowWord>() -> Descriptor {
     let mut descriptor = ROLLING_WINDOW;
     // Reuse the constant's static ID slice for `i16` to avoid emitting a duplicate buffer.
@@ -257,10 +258,11 @@ pub const fn linear_rolling_profile_with<
     bounds: B,
     selected_lags: [u8; LAGS],
 ) -> Result<LinearRollingProfile<BINS, LAGS, C, S, B>, Error> {
-    match distribution::RollingLinearHistogram::new(bounds) {
-        Ok(histogram) => RollingProfile::new(threshold, histogram, selected_lags),
-        Err(error) => Err(error),
-    }
+    RollingProfile::new(
+        threshold,
+        distribution::RollingLinearHistogram::new(bounds),
+        selected_lags,
+    )
 }
 
 /// Rolling profile with an exact `N`-bucket base-2 logarithmic histogram.
@@ -2116,10 +2118,6 @@ mod tests {
         );
         assert_eq!(
             scalar_rolling_profile(0_i16, [2, 1]),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            linear_rolling_profile::<0, 1, u8, i16>(0, HistogramBounds::new(-1, 1).unwrap(), [0]),
             Err(Error::InvalidConfiguration)
         );
         assert!(!rolling_capacities_are_valid::<0, 1>());

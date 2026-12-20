@@ -139,21 +139,24 @@ pub(crate) struct HistogramMergeDelta<const BINS: usize, C> {
 impl<const BINS: usize, O, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
     LinearHistogram<BINS, O, C, S, B>
 {
-    /// Creates an empty fixed histogram.
-    pub const fn new(bounds: B) -> Result<Self, Error> {
+    /// Creates an empty fixed histogram; fails to compile unless [`bins_are_valid`] holds and
+    /// `B` matches `BINS`.
+    pub const fn new(bounds: B) -> Self {
         crate::histogram::admit_linear_bounds::<BINS, S, B>();
-        if bins_are_valid::<BINS>() {
-            Ok(Self {
-                bounds,
-                counts: [C::ZERO; BINS],
-                below: C::ZERO,
-                above: C::ZERO,
-                samples: C::ZERO,
-                quality: Quality::Complete,
-                policy: PhantomData,
-            })
-        } else {
-            Err(Error::InvalidConfiguration)
+        const {
+            assert!(
+                bins_are_valid::<BINS>(),
+                "LinearHistogram needs a valid BINS"
+            )
+        };
+        Self {
+            bounds,
+            counts: [C::ZERO; BINS],
+            below: C::ZERO,
+            above: C::ZERO,
+            samples: C::ZERO,
+            quality: Quality::Complete,
+            policy: PhantomData,
         }
     }
 
@@ -500,18 +503,9 @@ mod tests {
         C::from_u64(n).expect("small counts fit every counter word")
     }
 
-    #[test]
-    fn zero_bins_are_rejected_at_construction() {
-        let bounds = HistogramBounds::<i16>::new(0, 7).expect("valid bounds");
-        assert_eq!(
-            LinearHistogram::<0, Checked, u32, i16>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-    }
-
     fn check_lifecycle_and_merges<S: HistogramWord>(lower: S, mid_low: S, mid_high: S, upper: S) {
         let bounds = HistogramBounds::new(lower, upper).expect("valid bounds");
-        let mut histogram = LinearHistogram::<4, Checked, u32, S>::new(bounds).expect("valid");
+        let mut histogram = LinearHistogram::<4, Checked, u32, S>::new(bounds);
         assert_eq!(histogram.bounds(), bounds);
         let initial = histogram.snapshot();
         assert_eq!(initial.samples, 0);
@@ -563,8 +557,8 @@ mod tests {
         );
 
         for split in 0..=stream.len() {
-            let mut left = LinearHistogram::<4, Checked, u32, S>::new(bounds).expect("valid");
-            let mut right = LinearHistogram::<4, Checked, u32, S>::new(bounds).expect("valid");
+            let mut left = LinearHistogram::<4, Checked, u32, S>::new(bounds);
+            let mut right = LinearHistogram::<4, Checked, u32, S>::new(bounds);
             for &sample in &stream[..split] {
                 left.update(sample).expect("representable");
             }
@@ -667,7 +661,7 @@ mod tests {
             quality: Quality::Complete,
             policy: PhantomData,
         };
-        let mut right = LinearHistogram::<4, Saturating, u32, i16>::new(bounds).expect("valid");
+        let mut right = LinearHistogram::<4, Saturating, u32, i16>::new(bounds);
         right.update(0).expect("in-range");
         left.merge(&right).expect("saturating merge succeeds");
         assert_eq!(left.snapshot().quality, Quality::Saturated);
@@ -679,8 +673,7 @@ mod tests {
 
         let mut u8_sat = LinearHistogram::<2, Saturating, u8, u8>::new(
             HistogramBounds::from_u8(0, 1).expect("valid"),
-        )
-        .expect("valid");
+        );
         for _ in 0..u8::MAX {
             u8_sat.update(0).expect("fits");
         }
@@ -765,13 +758,13 @@ mod tests {
         }
         assert_eq!(histogram, full_counters);
 
-        let mut other = LinearHistogram::<4, Checked, C, S>::new(bounds).expect("valid");
+        let mut other = LinearHistogram::<4, Checked, C, S>::new(bounds);
         other.update(lower).expect("representable");
         assert_eq!(histogram.merge(&other), Err(Error::Overflow));
         assert_eq!(histogram, full_counters);
 
         let other_bounds = HistogramBounds::<S>::new(lower, lower).expect("valid bounds");
-        let other = LinearHistogram::<4, Checked, C, S>::new(other_bounds).expect("valid");
+        let other = LinearHistogram::<4, Checked, C, S>::new(other_bounds);
         assert_eq!(histogram.merge(&other), Err(Error::InvalidConfiguration));
         assert_eq!(histogram, full_counters);
     }
@@ -807,8 +800,8 @@ mod tests {
     #[test]
     fn u8_counters_fill_at_255_and_take_less_state_than_wider_words() {
         let bounds = HistogramBounds::<i16>::new(0, 15).expect("valid bounds");
-        let mut checked = LinearHistogram::<4, Checked, u8, i16>::new(bounds).expect("valid");
-        let mut saturating = LinearHistogram::<4, Saturating, u8, i16>::new(bounds).expect("valid");
+        let mut checked = LinearHistogram::<4, Checked, u8, i16>::new(bounds);
+        let mut saturating = LinearHistogram::<4, Saturating, u8, i16>::new(bounds);
         for _ in 0..u8::MAX {
             checked.update(3).expect("below u8::MAX");
             saturating.update(3).expect("below u8::MAX");
@@ -838,14 +831,8 @@ mod tests {
             Err(_) => unreachable!(),
         };
         const UPDATED: LinearHistogram<4, Checked, u32, i16> = {
-            let mut left = match LinearHistogram::new(BOUNDS) {
-                Ok(histogram) => histogram,
-                Err(_) => unreachable!(),
-            };
-            let mut right = match LinearHistogram::new(BOUNDS) {
-                Ok(histogram) => histogram,
-                Err(_) => unreachable!(),
-            };
+            let mut left = LinearHistogram::new(BOUNDS);
+            let mut right = LinearHistogram::new(BOUNDS);
             assert!(left.update(-9).is_ok());
             assert!(left.update(-8).is_ok());
             assert!(right.update(-7).is_ok());
@@ -876,7 +863,6 @@ mod const_bounds_tests {
     use const_fixed::types::extra::U8;
 
     use super::LinearHistogram;
-    use crate::Error;
     use crate::histogram::{ConstBounds, ConstFixedBounds, HistogramBounds};
     use crate::online::OnlineBuilder;
     use crate::policy::Checked;
@@ -885,16 +871,10 @@ mod const_bounds_tests {
     type Constant = LinearHistogram<32, Checked, u8, i16, ConstBounds<-256, 255>>;
 
     const RUNTIME: Runtime = match HistogramBounds::from_i16(-256, 255) {
-        Ok(bounds) => match LinearHistogram::new(bounds) {
-            Ok(histogram) => histogram,
-            Err(_) => panic!("32 bins are valid"),
-        },
+        Ok(bounds) => LinearHistogram::new(bounds),
         Err(_) => panic!("the bounds are ordered"),
     };
-    const CONSTANT: Constant = match LinearHistogram::new(ConstBounds) {
-        Ok(histogram) => histogram,
-        Err(_) => panic!("32 bins are valid"),
-    };
+    const CONSTANT: Constant = LinearHistogram::new(ConstBounds);
     const RUNTIME_BOUNDS: HistogramBounds<i16> = RUNTIME.bounds();
 
     #[test]
@@ -944,9 +924,8 @@ mod const_bounds_tests {
         type Range = crate::const_fixed_bounds!(Amps, "-16", "15.99609375");
         let bounds =
             HistogramBounds::new(Amps::lit("-16"), Amps::lit("16") - Amps::DELTA).expect("ordered");
-        let mut runtime = LinearHistogram::<8, Checked, u32, Amps>::new(bounds).expect("valid");
-        let mut constant =
-            LinearHistogram::<8, Checked, u32, Amps, Range>::new(Range::NEW).expect("valid");
+        let mut runtime = LinearHistogram::<8, Checked, u32, Amps>::new(bounds);
+        let mut constant = LinearHistogram::<8, Checked, u32, Amps, Range>::new(Range::NEW);
         let mut newer_runtime = runtime;
         let mut newer_constant = constant;
         assert_eq!(constant.bounds(), bounds);
@@ -971,24 +950,16 @@ mod const_bounds_tests {
         let mut runtime = OnlineBuilder::<i16>::new()
             .extrema::<Checked, u32>()
             .linear_histogram::<4, Checked, u32>(bounds)
-            .expect("valid")
             .build();
         let mut constant = OnlineBuilder::<i16>::new()
             .extrema::<Checked, u32>()
             .linear_histogram_with::<4, Checked, u32, _>(ConstBounds::<-8, 7>)
-            .expect("valid")
             .build();
         for sample in -10..10 {
             runtime.update(sample).expect("update");
             constant.update(sample).expect("update");
         }
         assert_eq!(constant.snapshot().histogram, runtime.snapshot().histogram);
-        assert_eq!(
-            OnlineBuilder::<i16>::new()
-                .linear_histogram_with::<0, Checked, u32, _>(ConstBounds::<-8, 7>)
-                .map(|_| ()),
-            Err(Error::InvalidConfiguration)
-        );
     }
 
     #[cfg(feature = "nightly")]
@@ -1030,15 +1001,9 @@ mod precomputed_bounds_tests {
         Ok(bounds) => bounds,
         Err(_) => panic!("ordered"),
     };
-    const RUNTIME: Runtime = match LinearHistogram::new(BOUNDS) {
-        Ok(histogram) => histogram,
-        Err(_) => panic!("valid"),
-    };
+    const RUNTIME: Runtime = LinearHistogram::new(BOUNDS);
     const PRECOMPUTED: Precomputed = match PrecomputedBounds::from_i16(BOUNDS) {
-        Ok(precomputed) => match LinearHistogram::new(precomputed) {
-            Ok(histogram) => histogram,
-            Err(_) => panic!("valid"),
-        },
+        Ok(precomputed) => LinearHistogram::new(precomputed),
         Err(_) => panic!("more values than bins"),
     };
     const PRECOMPUTED_BOUNDS: HistogramBounds<i16> = PRECOMPUTED.bounds();
@@ -1078,7 +1043,7 @@ mod precomputed_bounds_tests {
         let other =
             PrecomputedBounds::<32, i16>::new(HistogramBounds::new(-300, 4_001).expect("ordered"))
                 .expect("more values than bins");
-        let mut different = LinearHistogram::<32, Checked, u8, i16, _>::new(other).expect("valid");
+        let mut different = LinearHistogram::<32, Checked, u8, i16, _>::new(other);
         different.update(0).expect("update");
         assert_eq!(left_p.merge(&different), Err(Error::InvalidConfiguration));
     }
@@ -1086,11 +1051,10 @@ mod precomputed_bounds_tests {
     #[test]
     fn i32_fixed_point_and_builder_precomputed_bounds_match_runtime_bounds() {
         let bounds = HistogramBounds::<i32>::new(-1_000_000, 1_000_000).expect("ordered");
-        let mut runtime = LinearHistogram::<8, Checked, u32, i32>::new(bounds).expect("valid");
+        let mut runtime = LinearHistogram::<8, Checked, u32, i32>::new(bounds);
         let mut precomputed = LinearHistogram::<8, Checked, u32, i32, _>::new(
             PrecomputedBounds::<8, i32>::new(bounds).expect("more values than bins"),
-        )
-        .expect("valid");
+        );
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;
         for _ in 0..10_000 {
             state = state
@@ -1104,12 +1068,10 @@ mod precomputed_bounds_tests {
 
         type Amps = FixedI16<U8>;
         let fixed_bounds = HistogramBounds::new(Amps::lit("-16"), Amps::lit("15")).expect("valid");
-        let mut fixed_r =
-            LinearHistogram::<8, Checked, u32, Amps>::new(fixed_bounds).expect("valid");
+        let mut fixed_r = LinearHistogram::<8, Checked, u32, Amps>::new(fixed_bounds);
         let mut fixed_p = LinearHistogram::<8, Checked, u32, Amps, _>::new(
             PrecomputedBounds::from_fixed_i16(fixed_bounds).expect("more values than bins"),
-        )
-        .expect("valid");
+        );
         assert_eq!(fixed_p.bounds(), fixed_bounds);
         for bits in i16::MIN..=i16::MAX {
             fixed_r.update(Amps::from_bits(bits)).expect("update");
@@ -1121,14 +1083,12 @@ mod precomputed_bounds_tests {
         let mut built_r = OnlineBuilder::<i16>::new()
             .extrema::<Checked, u32>()
             .linear_histogram::<4, Checked, u32>(small_bounds)
-            .expect("valid")
             .build();
         let mut built_p = OnlineBuilder::<i16>::new()
             .extrema::<Checked, u32>()
             .linear_histogram_with::<4, Checked, u32, _>(
                 PrecomputedBounds::<4, i16>::new(small_bounds).expect("more values than bins"),
             )
-            .expect("valid")
             .build();
         for sample in -10..10 {
             built_r.update(sample).expect("update");

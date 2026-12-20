@@ -296,8 +296,7 @@ mod tests {
 
         // Saturated view fails with `Overflow` even when a single bucket matches `samples`.
         let mut sat_hist =
-            LinearHistogram::<2, Saturating, u8, i16>::new(HistogramBounds::new(0_i16, 1).unwrap())
-                .unwrap();
+            LinearHistogram::<2, Saturating, u8, i16>::new(HistogramBounds::new(0_i16, 1).unwrap());
         for _ in 0..300 {
             sat_hist.update(0).unwrap();
         }
@@ -396,7 +395,7 @@ mod tests {
     #[test]
     fn tail_outlier_counts_bound_signed_unsigned_fixed_point_and_error_views() {
         let bounds = HistogramBounds::new(-20_i16, 19).unwrap();
-        let mut hist = LinearHistogram::<4, Checked, u32, i16>::new(bounds).unwrap();
+        let mut hist = LinearHistogram::<4, Checked, u32, i16>::new(bounds);
         let samples = [-30_i16, -20, -15, -5, 0, 5, 15, 19, 30];
         for s in samples {
             hist.update(s).unwrap();
@@ -517,8 +516,7 @@ mod tests {
         );
 
         let mut u8_hist =
-            LinearHistogram::<4, Checked, u16, u8>::new(HistogramBounds::new(0_u8, 255).unwrap())
-                .unwrap();
+            LinearHistogram::<4, Checked, u16, u8>::new(HistogramBounds::new(0_u8, 255).unwrap());
         for s in [0_u8, 64, 128, 192, 255] {
             u8_hist.update(s).unwrap();
         }
@@ -551,8 +549,7 @@ mod tests {
 
         let mut u32_hist = LinearHistogram::<4, Checked, u32, u32>::new(
             HistogramBounds::new(0_u32, u32::MAX).unwrap(),
-        )
-        .unwrap();
+        );
         for s in [0_u32, 100, u32::MAX] {
             u32_hist.update(s).unwrap();
         }
@@ -577,8 +574,7 @@ mod tests {
         );
 
         let mut i8_hist =
-            LinearHistogram::<4, Checked, u8, i8>::new(HistogramBounds::new(-64_i8, 63).unwrap())
-                .unwrap();
+            LinearHistogram::<4, Checked, u8, i8>::new(HistogramBounds::new(-64_i8, 63).unwrap());
         for s in [-100_i8, 0, 100] {
             i8_hist.update(s).unwrap();
         }
@@ -604,7 +600,7 @@ mod tests {
 
         // Signed and unsigned fixed-point words step by one raw LSB.
         let fp_bounds = HistogramBounds::new(I8F8::from_bits(-256), I8F8::from_bits(255)).unwrap();
-        let mut fp_hist = LinearHistogram::<4, Checked, u32, I8F8>::new(fp_bounds).unwrap();
+        let mut fp_hist = LinearHistogram::<4, Checked, u32, I8F8>::new(fp_bounds);
         for bits in [-300_i16, -100, 0, 100, 300] {
             fp_hist.update(I8F8::from_bits(bits)).unwrap();
         }
@@ -636,8 +632,7 @@ mod tests {
 
         let mut ufp_hist = LinearHistogram::<4, Checked, u16, U8F8>::new(
             HistogramBounds::new(U8F8::from_bits(0), U8F8::from_bits(u16::MAX)).unwrap(),
-        )
-        .unwrap();
+        );
         ufp_hist.update(U8F8::from_bits(0)).unwrap();
         ufp_hist.update(U8F8::from_bits(u16::MAX)).unwrap();
         let ufp_out = tail_outlier_counts(
@@ -668,8 +663,7 @@ mod tests {
 
         // Saturation and contract violations propagate cleanly.
         let mut sat_hist =
-            LinearHistogram::<2, Saturating, u8, i16>::new(HistogramBounds::new(0_i16, 1).unwrap())
-                .unwrap();
+            LinearHistogram::<2, Saturating, u8, i16>::new(HistogramBounds::new(0_i16, 1).unwrap());
         for _ in 0..300 {
             sat_hist.update(0).unwrap();
         }
@@ -696,10 +690,7 @@ mod tests {
                 Ok(b) => b,
                 Err(_) => panic!(),
             };
-            let mut hist = match LinearHistogram::<4, Checked, u32, i16>::new(bounds) {
-                Ok(h) => h,
-                Err(_) => panic!(),
-            };
+            let mut hist = LinearHistogram::<4, Checked, u32, i16>::new(bounds);
             let samples = [-25_i16, -15, -5, 5, 15, 25];
             let mut i = 0;
             while i < samples.len() {

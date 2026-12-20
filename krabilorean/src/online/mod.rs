@@ -49,7 +49,9 @@ pub use higher_moments::{
     higher_moment_power_sum_bits, higher_moments_descriptor,
 };
 pub use histogram::{HistogramSnapshot, LinearHistogram, linear_histogram_profile};
-pub use lag_correlation::{LagCorrelationSnapshot, LagCorrelations, lag_correlations_hold};
+pub use lag_correlation::{
+    LagCorrelationSnapshot, LagCorrelations, lag_correlations_descriptor, lag_correlations_hold,
+};
 pub use moments::{
     RawMomentsSnapshot, RunningMoments, population_variance_descriptor, raw_moments_descriptor,
     raw_moments_hold,
@@ -171,7 +173,7 @@ c0nst::c0nst! {
 ///
 /// let mut profile = OnlineBuilder::<i32>::new()
 ///     .extrema::<Checked, u32>()
-///     .linear_histogram::<4, Checked, u32>(HistogramBounds::new(-100_000, 99_999)?)?
+///     .linear_histogram::<4, Checked, u32>(HistogramBounds::new(-100_000, 99_999)?)
 ///     .build();
 /// profile.update(-70_000)?;
 /// profile.update(65_000)?;
@@ -478,22 +480,19 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
     >(
         self,
         bounds: B,
-    ) -> Result<OnlineBuilder<S, E, W, M, D, LinearHistogram<BINS, O, Count, S, B>, C, R>, Error>
+    ) -> OnlineBuilder<S, E, W, M, D, LinearHistogram<BINS, O, Count, S, B>, C, R>
     where
         S: HistogramWord,
     {
-        match LinearHistogram::new(bounds) {
-            Ok(histogram) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean: self.ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: self.ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: LinearHistogram::new(bounds),
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 
@@ -502,22 +501,19 @@ impl<S: SampleValue, E: Copy, W: Copy, M: Copy, D: Copy, C: Copy, R: Copy>
     pub const fn linear_histogram<const BINS: usize, O: OverflowPolicy, Count: CounterWord>(
         self,
         bounds: HistogramBounds<S>,
-    ) -> Result<OnlineBuilder<S, E, W, M, D, LinearHistogram<BINS, O, Count, S>, C, R>, Error>
+    ) -> OnlineBuilder<S, E, W, M, D, LinearHistogram<BINS, O, Count, S>, C, R>
     where
         S: HistogramWord,
     {
-        match LinearHistogram::new(bounds) {
-            Ok(histogram) => Ok(OnlineBuilder {
-                extrema: self.extrema,
-                ew_mean: self.ew_mean,
-                moments: self.moments,
-                difference: self.difference,
-                histogram,
-                crossings: self.crossings,
-                runs: self.runs,
-                word: PhantomData,
-            }),
-            Err(error) => Err(error),
+        OnlineBuilder {
+            extrema: self.extrema,
+            ew_mean: self.ew_mean,
+            moments: self.moments,
+            difference: self.difference,
+            histogram: LinearHistogram::new(bounds),
+            crossings: self.crossings,
+            runs: self.runs,
+            word: PhantomData,
         }
     }
 
@@ -1036,14 +1032,9 @@ mod tests {
             size_of::<Extrema<Checked, u32, i16>>()
         );
         assert_eq!(size_of::<OnlineProcessor<i16>>(), 0);
-    }
-
-    #[test]
-    fn builder_rejects_invalid_configurations() {
-        let bounds = HistogramBounds::<i16>::new(-10, 10).expect("valid");
         assert_eq!(
-            OnlineBuilder::<i16>::default().linear_histogram::<0, Checked, u32>(bounds),
-            Err(Error::InvalidConfiguration)
+            OnlineBuilder::<i16>::default().build(),
+            OnlineBuilder::<i16>::new().build()
         );
     }
 
@@ -1200,7 +1191,6 @@ mod tests {
             .moments::<Checked, u32>()
             .successive_difference::<Checked, u32>()
             .linear_histogram::<4, Checked, u32>(bounds)
-            .expect("valid")
             .threshold_crossings::<Checked, u32>(0)
             .threshold_runs::<Checked, u32>(0)
             .build_empty();
@@ -1341,15 +1331,11 @@ mod tests {
                 Ok(b) => b,
                 Err(_) => panic!("valid bounds"),
             };
-            let builder = match OnlineBuilder::<i16>::new()
+            let builder = OnlineBuilder::<i16>::new()
                 .extrema::<Checked, u32>()
                 .moments::<Checked, u32>()
                 .successive_difference::<Checked, u32>()
-                .linear_histogram::<4, Checked, u32>(bounds)
-            {
-                Ok(b) => b,
-                Err(_) => panic!("valid histogram"),
-            };
+                .linear_histogram::<4, Checked, u32>(bounds);
             let template = builder
                 .threshold_crossings::<Checked, u32>(0)
                 .threshold_runs::<Checked, u32>(0)

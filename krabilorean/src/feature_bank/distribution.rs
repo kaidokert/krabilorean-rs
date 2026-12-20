@@ -361,6 +361,11 @@ impl LinearClass {
 
 const _: () = assert!(size_of::<LinearClass>() <= 4);
 
+/// Whether `BINS` fits [`bins_are_valid`] and leaves room for the below/above class sentinels.
+const fn linear_class_bins_are_valid<const BINS: usize>() -> bool {
+    bins_are_valid::<BINS>() && BINS as u64 <= LinearClass::ABOVE as u64
+}
+
 /// Exact eviction-capable inclusive fixed-range linear histogram policy over `S` samples.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LinearHistogram<const BINS: usize, C, S, B = HistogramBounds<S>> {
@@ -371,16 +376,20 @@ pub struct LinearHistogram<const BINS: usize, C, S, B = HistogramBounds<S>> {
 impl<const BINS: usize, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
     LinearHistogram<BINS, C, S, B>
 {
-    /// Creates a policy with `1 <= BINS <= min(u32::MAX - 1, usize::MAX - 2)` and inclusive bounds.
-    pub const fn new(bounds: B) -> Result<Self, Error> {
+    /// Creates a policy with inclusive bounds; fails to compile unless
+    /// `1 <= BINS <= min(u32::MAX - 1, usize::MAX - 2)` and `B` matches `BINS`.
+    pub const fn new(bounds: B) -> Self {
         crate::histogram::admit_linear_bounds::<BINS, S, B>();
-        if !bins_are_valid::<BINS>() || BINS as u64 > LinearClass::ABOVE as u64 {
-            return Err(Error::InvalidConfiguration);
+        const {
+            assert!(
+                linear_class_bins_are_valid::<BINS>(),
+                "feature_bank LinearHistogram needs 1 <= BINS <= min(u32::MAX - 1, usize::MAX - 2)"
+            );
         }
-        Ok(Self {
+        Self {
             bounds,
             counter: PhantomData,
-        })
+        }
     }
 }
 
@@ -1280,22 +1289,16 @@ mod tests {
 
         assert_eq!(size_of::<LinearClass>(), 4);
         let bounds = HistogramBounds::new(-8_i16, 7).unwrap();
-        assert_eq!(
-            LinearHistogram::<0, u32, i16>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
+        assert!(!linear_class_bins_are_valid::<0>());
         const MAX_BINS: usize = if usize::MAX - 2 < u32::MAX as usize - 1 {
             usize::MAX - 2
         } else {
             u32::MAX as usize - 1
         };
-        assert!(LinearHistogram::<MAX_BINS, u32, i16>::new(bounds).is_ok());
-        assert_eq!(
-            LinearHistogram::<{ MAX_BINS + 1 }, u32, i16>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
+        assert!(linear_class_bins_are_valid::<MAX_BINS>());
+        assert!(!linear_class_bins_are_valid::<{ MAX_BINS + 1 }>());
 
-        let policy = LinearHistogram::<4, u8, i16>::new(bounds).unwrap();
+        let policy = LinearHistogram::<4, u8, i16>::new(bounds);
         assert_eq!(policy.bounds(), bounds);
         let mut dist = IncrementalDistribution::new(policy);
         let lreq = dist.requirements();
@@ -1321,9 +1324,9 @@ mod tests {
         assert_eq!(dist.snapshot().counts, &[1, 1, 2, 1]);
 
         // Mismatched bounds refuse merge transactionally.
-        let other = IncrementalDistribution::new(
-            LinearHistogram::<4, u8, i16>::new(HistogramBounds::new(0_i16, 15).unwrap()).unwrap(),
-        );
+        let other = IncrementalDistribution::new(LinearHistogram::<4, u8, i16>::new(
+            HistogramBounds::new(0_i16, 15).unwrap(),
+        ));
         let before = dist;
         assert_eq!(dist.merge(&other), Err(Error::InvalidConfiguration));
         assert_eq!(dist, before);
@@ -1362,16 +1365,13 @@ mod tests {
         );
 
         // Wider counter widths (`u16`, `u32`, `u64`) on stable.
-        let mut lin16 =
-            IncrementalDistribution::new(LinearHistogram::<4, u16, i16>::new(bounds).unwrap());
+        let mut lin16 = IncrementalDistribution::new(LinearHistogram::<4, u16, i16>::new(bounds));
         lin16.update(0).unwrap();
         assert_eq!(lin16.requirements().counter, Some("u16"));
-        let mut lin32 =
-            IncrementalDistribution::new(LinearHistogram::<4, u32, i16>::new(bounds).unwrap());
+        let mut lin32 = IncrementalDistribution::new(LinearHistogram::<4, u32, i16>::new(bounds));
         lin32.update(0).unwrap();
         assert_eq!(lin32.requirements().counter, Some("u32"));
-        let mut lin64 =
-            IncrementalDistribution::new(LinearHistogram::<4, u64, i16>::new(bounds).unwrap());
+        let mut lin64 = IncrementalDistribution::new(LinearHistogram::<4, u64, i16>::new(bounds));
         lin64.update(0).unwrap();
         assert_eq!(lin64.requirements().counter, Some("u64"));
 
@@ -1694,8 +1694,8 @@ mod tests {
         bounds: B,
     ) {
         let token = Internal::new();
-        let reference = LinearHistogram::<BINS, u8, S>::new(runtime).expect("valid");
-        let policy = LinearHistogram::<BINS, u8, S, B>::new(bounds).expect("valid");
+        let reference = LinearHistogram::<BINS, u8, S>::new(runtime);
+        let policy = LinearHistogram::<BINS, u8, S, B>::new(bounds);
         let mut expected = reference.empty_state(token);
         let mut actual = policy.empty_state(token);
         let mut refused = 0;
@@ -1779,8 +1779,8 @@ mod tests {
             ConstFixedBounds::<FixedI16<U8>, -4096, 4095>::NEW,
         );
 
-        let pre_hist = LinearHistogram::<32, u8, i16, _>::new(pre).unwrap();
-        let const_hist = LinearHistogram::<32, u8, i16, _>::new(ConstBounds::<0, 15_999>).unwrap();
+        let pre_hist = LinearHistogram::<32, u8, i16, _>::new(pre);
+        let const_hist = LinearHistogram::<32, u8, i16, _>::new(ConstBounds::<0, 15_999>);
         assert_eq!(pre_hist.bounds(), supply);
         assert_eq!(const_hist.bounds(), supply);
     }
@@ -1793,10 +1793,7 @@ mod tests {
                 Ok(b) => b,
                 Err(_) => panic!(),
             };
-            let lin_pol = match LinearHistogram::<4, u16, i16>::new(bounds) {
-                Ok(p) => p,
-                Err(_) => panic!(),
-            };
+            let lin_pol = LinearHistogram::<4, u16, i16>::new(bounds);
             let mut lin = IncrementalDistribution::new(lin_pol);
             if lin.update(-20).is_err() || lin.update(0).is_err() || lin.update(20).is_err() {
                 panic!();

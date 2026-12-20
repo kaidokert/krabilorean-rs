@@ -99,17 +99,20 @@ pub struct RollingLinearHistogram<const BINS: usize, C, S, B = HistogramBounds<S
 impl<const BINS: usize, C: CounterWord, S: HistogramWord, B: LinearBounds<S>>
     RollingLinearHistogram<BINS, C, S, B>
 {
-    /// Creates a linear distribution policy; fails to compile if `B` is mismatched with `BINS`,
-    /// or returns [`Error::InvalidConfiguration`] when `BINS` is invalid.
-    pub const fn new(bounds: B) -> Result<Self, Error> {
+    /// Creates a linear distribution policy; fails to compile unless [`bins_are_valid`] holds
+    /// and `B` matches `BINS`.
+    pub const fn new(bounds: B) -> Self {
         admit_linear_bounds::<BINS, S, B>();
-        if !bins_are_valid::<BINS>() {
-            return Err(Error::InvalidConfiguration);
-        }
-        Ok(Self {
+        const {
+            assert!(
+                bins_are_valid::<BINS>(),
+                "RollingLinearHistogram needs a valid BINS"
+            )
+        };
+        Self {
             bounds,
             counter: PhantomData,
-        })
+        }
     }
 }
 
@@ -532,8 +535,8 @@ mod tests {
         runtime_bounds: HistogramBounds<S>,
         bounds: B,
     ) {
-        let reference = RollingLinearHistogram::<BINS, u8, S>::new(runtime_bounds).expect("valid");
-        let policy = RollingLinearHistogram::<BINS, u8, S, B>::new(bounds).expect("valid");
+        let reference = RollingLinearHistogram::<BINS, u8, S>::new(runtime_bounds);
+        let policy = RollingLinearHistogram::<BINS, u8, S, B>::new(bounds);
         let mut expected = RollingLinearHistogram::<BINS, u8, S>::EMPTY_STATE;
         let mut actual = RollingLinearHistogram::<BINS, u8, S, B>::EMPTY_STATE;
         let all = samples::<BINS, S>(runtime_bounds);
@@ -627,9 +630,9 @@ mod tests {
             ConstFixedBounds::<FixedI16<U8>, -4096, 4095>::NEW,
         );
 
-        let rt = RollingLinearHistogram::<32, u8, i16>::new(supply).unwrap();
-        let pre = RollingLinearHistogram::<32, u8, i16, _>::new(pre_supply).unwrap();
-        let cst = RollingLinearHistogram::<32, u8, i16, _>::new(ConstBounds::<0, 15_999>).unwrap();
+        let rt = RollingLinearHistogram::<32, u8, i16>::new(supply);
+        let pre = RollingLinearHistogram::<32, u8, i16, _>::new(pre_supply);
+        let cst = RollingLinearHistogram::<32, u8, i16, _>::new(ConstBounds::<0, 15_999>);
         assert_eq!(rt.bounds(), supply);
         assert_eq!(pre.bounds(), supply);
         assert_eq!(cst.bounds(), supply);
@@ -782,7 +785,7 @@ mod tests {
         assert_eq!(c1, before);
 
         // Linear snapshot ExactDistributionQueries (exact quantile bounds + tail bounds) and cached mode tie-breaking.
-        let lin = RollingLinearHistogram::<4, u8, i16>::new(runtime(-10, 10)).unwrap();
+        let lin = RollingLinearHistogram::<4, u8, i16>::new(runtime(-10, 10));
         let mut lstate = RollingLinearHistogram::<4, u8, i16>::EMPTY_STATE;
         lin.evaluate(
             &SampleRun::from_slice(&horizon[..]),
@@ -849,10 +852,6 @@ mod tests {
         assert!(rolling_counter_holds(16, 256));
         assert!(rolling_counter_holds(64, usize::MAX));
 
-        assert_eq!(
-            RollingLinearHistogram::<0, u32, i16>::new(runtime(-1, 1)),
-            Err(Error::InvalidConfiguration)
-        );
         assert!(!super::power_of_two_buckets_are_valid::<0, i16>());
         assert!(!super::power_of_two_buckets_are_valid::<33, i16>());
 
@@ -939,10 +938,7 @@ mod tests {
                 Ok(b) => b,
                 Err(_) => panic!("valid"),
             };
-            let lin = match RollingLinearHistogram::<4, u8, i16>::new(bounds) {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let lin = RollingLinearHistogram::<4, u8, i16>::new(bounds);
             let mut lin_state = RollingLinearHistogram::<4, u8, i16>::EMPTY_STATE;
             assert!(
                 lin.evaluate(

@@ -45,7 +45,7 @@ c0nst::c0nst! {
     pub c0nst trait RetunePolicy:
         [c0nst] crate::sealed::RetunePolicy + Copy + Eq + core::fmt::Debug + 'static
     {
-        /// Whether the policy's const parameters are valid; [`RetunableHistogram::new`] rejects `false`.
+        /// Whether the policy's const parameters are valid; [`RetunableHistogram::new`] fails to compile on `false`.
         const VALID: bool;
 
         /// Static identity and parameters of this retuning policy.
@@ -374,7 +374,7 @@ const _: () = assert!(
 /// use krabilorean::policy::Checked;
 ///
 /// let initial = HistogramBounds::new(-10_i16, 10)?;
-/// let mut hist = RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(initial)?;
+/// let mut hist = RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(initial);
 /// for sample in [-20_i16, -5, 0, 5] {
 ///     hist.update(sample)?;
 /// }
@@ -416,13 +416,17 @@ pub(crate) struct RetunableHistogramMergeDelta<const BINS: usize, C: CounterWord
 impl<const BINS: usize, O, P: RetunePolicy, C: CounterWord, S: HistogramWord, B: RetunableBounds<S>>
     RetunableHistogram<BINS, O, P, C, S, B>
 {
-    /// Creates an empty epoch-0 histogram over `bounds`, or returns [`Error::InvalidConfiguration`] if `BINS` or `P` is invalid.
-    pub const fn new(bounds: B) -> Result<Self, Error> {
+    /// Creates an empty epoch-0 histogram over `bounds`; fails to compile unless
+    /// [`bins_are_valid`] and `P::VALID` hold and `B` matches `BINS`.
+    pub const fn new(bounds: B) -> Self {
         admit_linear_bounds::<BINS, S, B>();
-        if !bins_are_valid::<BINS>() || !P::VALID {
-            return Err(Error::InvalidConfiguration);
+        const {
+            assert!(
+                bins_are_valid::<BINS>() && P::VALID,
+                "RetunableHistogram needs a valid BINS and retune policy"
+            );
         }
-        Ok(Self {
+        Self {
             bounds,
             epoch: 0,
             counts: [C::ZERO; BINS],
@@ -431,7 +435,7 @@ impl<const BINS: usize, O, P: RetunePolicy, C: CounterWord, S: HistogramWord, B:
             active: None,
             quality: Quality::Complete,
             policy: PhantomData,
-        })
+        }
     }
 
     /// Returns the current epoch number.
@@ -970,8 +974,7 @@ mod tests {
             S::try_from_i64(initial.1 as i64).expect("hi"),
         )
         .expect("ordered");
-        let mut hist = RetunableHistogram::<BINS, Checked, P, u32, S>::new(initial_bounds)
-            .expect("valid histogram");
+        let mut hist = RetunableHistogram::<BINS, Checked, P, u32, S>::new(initial_bounds);
         assert_eq!(hist.epoch(), 0);
         assert_eq!(hist.bounds(), initial_bounds);
         assert_eq!(hist.snapshot().observed, None);
@@ -1013,8 +1016,7 @@ mod tests {
 
             // Partition-merge equivalence within the same epoch.
             for split in 0..=raw_samples.len() {
-                let mut left =
-                    RetunableHistogram::<BINS, Checked, P, u32, S>::new(hist.bounds()).unwrap();
+                let mut left = RetunableHistogram::<BINS, Checked, P, u32, S>::new(hist.bounds());
                 left.epoch = hist.epoch();
                 let mut right = left;
                 for &x in &raw_samples[..split] {
@@ -1202,17 +1204,10 @@ mod tests {
     #[test]
     fn configuration_validation_and_epoch_overflow_preserve_state() {
         let bounds = HistogramBounds::new(-2_i16, 2).expect("valid bounds");
-        assert_eq!(
-            RetunableHistogram::<0, Checked, ExpandOnly, u32, i16>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            RetunableHistogram::<4, Checked, HysteresisMargin<50, 20>, u32, i16>::new(bounds),
-            Err(Error::InvalidConfiguration)
-        );
+        assert!(!crate::histogram::bins_are_valid::<0>());
+        const { assert!(!<HysteresisMargin<50, 20> as RetunePolicy>::VALID) };
 
-        let mut histogram =
-            RetunableHistogram::<3, Checked, ExpandOnly, u32, i16>::new(bounds).expect("valid");
+        let mut histogram = RetunableHistogram::<3, Checked, ExpandOnly, u32, i16>::new(bounds);
         for sample in [-3_i16, 0, 3] {
             histogram.update(sample).expect("update");
         }
@@ -1246,8 +1241,7 @@ mod tests {
     #[test]
     fn checked_and_saturating_counters_and_u64_merges_behave_explicitly() {
         let bounds = HistogramBounds::new(-2_i16, 2).expect("valid bounds");
-        let mut checked =
-            RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(bounds).expect("valid");
+        let mut checked = RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(bounds);
         for _ in 0..255 {
             checked.update(0).expect("fits u8");
         }
@@ -1257,8 +1251,7 @@ mod tests {
         assert_eq!(checked.snapshot().quality, Quality::Complete);
 
         // Checked merge overflow leaves state untouched.
-        let mut older =
-            RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(bounds).expect("valid");
+        let mut older = RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(bounds);
         let mut newer = older;
         for _ in 0..200 {
             older.update(3).expect("above");
@@ -1269,20 +1262,17 @@ mod tests {
         assert_eq!(older, before_merge);
 
         // Empty-empty, bounds mismatch, and epoch mismatch merges.
-        let mut empty_a =
-            RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(bounds).expect("valid");
+        let mut empty_a = RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(bounds);
         let empty_b = empty_a;
         empty_a.merge(&empty_b).expect("empty+empty");
         assert_eq!(empty_a.snapshot().samples, 0);
 
         let other_bounds = HistogramBounds::new(-3_i16, 3).expect("valid");
-        let other =
-            RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(other_bounds).unwrap();
+        let other = RetunableHistogram::<3, Checked, ExpandOnly, u8, i16>::new(other_bounds);
         assert_eq!(empty_a.merge(&other), Err(Error::InvalidConfiguration));
 
         // Saturating u8 update + merge + epoch completion resets saturation.
-        let mut sat =
-            RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds).expect("valid");
+        let mut sat = RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds);
         for _ in 0..256 {
             sat.update(-3).expect("saturates");
         }
@@ -1290,8 +1280,7 @@ mod tests {
         assert_eq!((snap.samples, snap.below), (255, 255));
         assert!(snap.quality.is_saturated());
 
-        let mut sat_a =
-            RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds).expect("valid");
+        let mut sat_a = RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds);
         let mut sat_b = sat_a;
         for _ in 0..200 {
             sat_a.update(3).unwrap();
@@ -1302,8 +1291,7 @@ mod tests {
         assert!(sat_a.snapshot().quality.is_saturated());
 
         // Individual bucket counter saturates during merge (`200 + 200 -> 255`).
-        let mut sat_bin_a =
-            RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds).expect("valid");
+        let mut sat_bin_a = RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds);
         let mut sat_bin_b = sat_bin_a;
         for _ in 0..200 {
             sat_bin_a.update(0).unwrap();
@@ -1315,8 +1303,7 @@ mod tests {
         assert!(sat_bin_a.snapshot().quality.is_saturated());
 
         // Pre-saturated quality propagates through empty merges in both directions.
-        let mut empty_sat =
-            RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds).expect("valid");
+        let mut empty_sat = RetunableHistogram::<3, Saturating, ExpandOnly, u8, i16>::new(bounds);
         let mut sat_copy = sat;
         sat_copy.merge(&empty_sat).unwrap();
         assert!(sat_copy.snapshot().quality.is_saturated());
@@ -1330,8 +1317,7 @@ mod tests {
         assert_eq!(sat.snapshot().quality, Quality::Complete);
 
         // u64 counter past u32::MAX (update and merge).
-        let mut wide =
-            RetunableHistogram::<3, Checked, ExpandOnly, u64, i16>::new(bounds).expect("valid");
+        let mut wide = RetunableHistogram::<3, Checked, ExpandOnly, u64, i16>::new(bounds);
         wide.update(2).unwrap();
         wide.active = Some(super::ObservedEpoch {
             samples: core::num::NonZeroU64::new(u64::from(u32::MAX)).unwrap(),
@@ -1342,8 +1328,7 @@ mod tests {
         assert_eq!(wide.snapshot().samples, u64::from(u32::MAX) + 1);
         assert_eq!(wide.snapshot().counts[2], u64::from(u32::MAX) + 1);
 
-        let mut wide_rhs =
-            RetunableHistogram::<3, Checked, ExpandOnly, u64, i16>::new(bounds).expect("valid");
+        let mut wide_rhs = RetunableHistogram::<3, Checked, ExpandOnly, u64, i16>::new(bounds);
         wide_rhs.update(-2).unwrap();
         wide.merge(&wide_rhs).unwrap();
         let wide_snap = wide.snapshot();
@@ -1372,8 +1357,7 @@ mod tests {
             wide as i32,
         ];
         let bounds = HistogramBounds::new(0, narrow as i32).expect("valid bounds");
-        let mut histogram = RetunableHistogram::<BINS, Checked, ExpandOnly, u32, i32>::new(bounds)
-            .expect("valid histogram");
+        let mut histogram = RetunableHistogram::<BINS, Checked, ExpandOnly, u32, i32>::new(bounds);
         for last in [narrow, wide] {
             assert_eq!(histogram.bounds().upper(), last as i32);
             for sample in samples {
@@ -1399,8 +1383,8 @@ mod tests {
     ) -> PairH<O, P, C, S> {
         let precomputed = PrecomputedBounds::new(bounds).expect("span > BINS");
         (
-            RetunableHistogram::new(bounds).expect("valid"),
-            RetunableHistogram::new(precomputed).expect("valid"),
+            RetunableHistogram::new(bounds),
+            RetunableHistogram::new(precomputed),
         )
     }
 
@@ -1562,11 +1546,7 @@ mod tests {
                 Ok(b) => b,
                 Err(_) => panic!("valid"),
             };
-            let mut left = match RetunableHistogram::<4, Checked, ExpandOnly, u32, i16, _>::new(pre)
-            {
-                Ok(h) => h,
-                Err(_) => panic!("valid"),
-            };
+            let mut left = RetunableHistogram::<4, Checked, ExpandOnly, u32, i16, _>::new(pre);
             let mut right = left;
             if left.update(-10).is_err() || right.update(120).is_err() {
                 panic!("update");
