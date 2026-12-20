@@ -546,6 +546,27 @@ pub mod __compile_fail_doctests {
     //! let _ = LinearHistogram::<32, Checked, u32, i16, _>::new(precomputed);
     //! ```
     //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::online::LinearHistogram;
+    //! use krabilorean::policy::Checked;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = LinearHistogram::<0, Checked, u32, i16>::new(bounds);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! #[cfg(target_pointer_width = "64")]
+    //! {
+    //!     use krabilorean::histogram::HistogramBounds;
+    //!     use krabilorean::online::LinearHistogram;
+    //!     use krabilorean::policy::Checked;
+    //!     let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //!     let _ = LinearHistogram::<{ u32::MAX as usize + 1 }, Checked, u8, i16>::new(bounds);
+    //! }
+    //! #[cfg(not(target_pointer_width = "64"))]
+    //! const _: () = panic!("64-bit only");
+    //! ```
+    //!
     //! ```compile_fail
     //! use krabilorean::histogram::{HistogramBounds, PrecomputedBounds};
     //! use krabilorean::windowed::BasicProfile;
@@ -816,6 +837,37 @@ pub mod __compile_fail_doctests {
     //! }
     //! ```
     //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::online::{ExpandOnly, RetunableHistogram};
+    //! use krabilorean::policy::Checked;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = RetunableHistogram::<0, Checked, ExpandOnly, u32, i16>::new(bounds);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! #[cfg(target_pointer_width = "64")]
+    //! {
+    //!     use krabilorean::histogram::HistogramBounds;
+    //!     use krabilorean::online::{ExpandOnly, RetunableHistogram};
+    //!     use krabilorean::policy::Checked;
+    //!     let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //!     let _ = RetunableHistogram::<{ u32::MAX as usize + 1 }, Checked, ExpandOnly, u8, i16>::new(
+    //!         bounds,
+    //!     );
+    //! }
+    //! #[cfg(not(target_pointer_width = "64"))]
+    //! const _: () = panic!("64-bit only");
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::online::{HysteresisMargin, RetunableHistogram};
+    //! use krabilorean::policy::Checked;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = RetunableHistogram::<4, Checked, HysteresisMargin<50, 20>, u32, i16>::new(bounds);
+    //! ```
+    //!
     //! ```compile_fail,E0599
     //! use krabilorean::histogram::HistogramBounds;
     //! use krabilorean::online::{ExpandOnly, RetunePolicy};
@@ -829,7 +881,7 @@ pub mod __compile_fail_doctests {
     //! use krabilorean::policy::Checked;
     //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
     //! let mut proc = AdaptiveBuilder::<i16>::new()
-    //!     .histogram(LinearHistogram::<4, Checked, u32, _>::new(bounds).unwrap())
+    //!     .histogram(LinearHistogram::<4, Checked, u32, _>::new(bounds))
     //!     .build();
     //! let _ = proc.complete_histogram_epoch();
     //! ```
@@ -840,6 +892,25 @@ pub mod __compile_fail_doctests {
     //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
     //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("valid");
     //! let _ = RollingLinearHistogram::<32, u8, i16, _>::new(precomputed);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::histogram::HistogramBounds;
+    //! use krabilorean::rolling::distribution::RollingLinearHistogram;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = RollingLinearHistogram::<0, u32, i16>::new(bounds);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! #[cfg(target_pointer_width = "64")]
+    //! {
+    //!     use krabilorean::histogram::HistogramBounds;
+    //!     use krabilorean::rolling::distribution::RollingLinearHistogram;
+    //!     let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //!     let _ = RollingLinearHistogram::<{ u32::MAX as usize + 1 }, u8, i16>::new(bounds);
+    //! }
+    //! #[cfg(not(target_pointer_width = "64"))]
+    //! const _: () = panic!("64-bit only");
     //! ```
     //!
     //! ```compile_fail,E0080
@@ -1154,6 +1225,25 @@ pub mod __compile_fail_doctests {
     //! let bounds = HistogramBounds::from_i16(0, 999).expect("ordered");
     //! let precomputed = PrecomputedBounds::<16, i16>::from_i16(bounds).expect("valid");
     //! let _ = LinearHistogram::<32, u32, i16, _>::new(precomputed);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use krabilorean::feature_bank::distribution::LinearHistogram;
+    //! use krabilorean::histogram::HistogramBounds;
+    //! let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //! let _ = LinearHistogram::<0, u32, i16>::new(bounds);
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! #[cfg(target_pointer_width = "64")]
+    //! {
+    //!     use krabilorean::feature_bank::distribution::LinearHistogram;
+    //!     use krabilorean::histogram::HistogramBounds;
+    //!     let bounds = HistogramBounds::from_i16(0, 10).unwrap();
+    //!     let _ = LinearHistogram::<{ u32::MAX as usize }, u8, i16>::new(bounds);
+    //! }
+    //! #[cfg(not(target_pointer_width = "64"))]
+    //! const _: () = panic!("64-bit only");
     //! ```
     //!
     //! ```compile_fail,E0080

@@ -549,8 +549,7 @@ const fn raw_bounds_fit<S: HistogramWord>(lower: i64, upper: i64) -> bool {
 /// use krabilorean::policy::Checked;
 ///
 /// let mut histogram =
-///     LinearHistogram::<32, Checked, u32, i16, ConstBounds<-256, 255>>::new(ConstBounds)
-///         .expect("32 bins are valid");
+///     LinearHistogram::<32, Checked, u32, i16, ConstBounds<-256, 255>>::new(ConstBounds);
 /// histogram.update(-1).expect("no counter is full");
 /// assert_eq!(histogram.snapshot().counts[15], 1);
 /// ```
@@ -570,8 +569,7 @@ impl<const LOWER: i64, const UPPER: i64> crate::sealed::ConstBounds for ConstBou
 /// type Amps = FixedI16<U8>;
 /// // -16.0 ..= 16.0 - DELTA spans 2^13 raw values.
 /// type Range = krabilorean::const_fixed_bounds!(Amps, "-16", "15.99609375");
-/// let histogram = LinearHistogram::<8, Checked, u32, Amps, Range>::new(Range::NEW)
-///     .expect("8 bins are valid");
+/// let histogram = LinearHistogram::<8, Checked, u32, Amps, Range>::new(Range::NEW);
 /// assert_eq!(histogram.bounds().lower(), Amps::lit("-16"));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -642,7 +640,7 @@ macro_rules! const_fixed_bounds {
 ///         },
 ///         Err(_) => panic!("ordered bounds"),
 ///     };
-/// let mut supply = LinearHistogram::<32, Checked, u32, i16, _>::new(BOUNDS)?;
+/// let mut supply = LinearHistogram::<32, Checked, u32, i16, _>::new(BOUNDS);
 /// supply.update(4_100)?;
 /// assert_eq!(supply.snapshot().counts[8], 1);
 /// # Ok::<(), krabilorean::Error>(())

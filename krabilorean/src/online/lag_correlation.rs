@@ -5,10 +5,40 @@ use core::num::NonZeroUsize;
 
 use super::{MergeSlot, Slot};
 use crate::arithmetic::isqrt;
+use crate::metadata::{
+    Complexity, ComposedId, Descriptor, FieldShape, FieldUnit, History, KRABILOREAN_ADAPTIVE_V1,
+    Representation, word_id,
+};
 use crate::policy::{Accumulator, CounterWord, OverflowPolicy};
 use crate::sample::{MomentWord, SampleWord, SignedWord};
 use crate::sealed::{ProductSumOps, SquareSumOps, SumOps};
 use crate::{Error, Quality};
+
+word_id!(
+    LagCorrelationsId<S: SampleWord, C: CounterWord>,
+    "org.krabilorean/online/positive-lag-pearson",
+    [S::NAME, "-", C::NAME, "-q30"],
+    "v1"
+);
+
+/// Descriptor of cumulative signed-Q30 Pearson correlations of `S` samples at bounded positive
+/// lags, with pairs counted in `C`.
+pub const fn lag_correlations_descriptor<S: SignedWord, C: CounterWord>() -> Descriptor {
+    Descriptor {
+        id: ComposedId::<LagCorrelationsId<S, C>>::ID,
+        history: History::Cumulative,
+        representation: Representation::SignedQ {
+            fractional_bits: 30,
+        },
+        minimum_samples: 3,
+        complexity: Complexity::CapacitySquared,
+        provenance: KRABILOREAN_ADAPTIVE_V1,
+        unit: FieldUnit::Dimensionless,
+        shape: &FieldShape::Series {
+            axis: "positive-lag",
+        },
+    }
+}
 
 /// Cumulative paired moments and signed-Q30 Pearson correlation for one positive lag.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -189,9 +219,9 @@ impl<const LAGS: usize, O, C: CounterWord, S: SignedWord> LagCorrelations<LAGS, 
         }
     }
 
-    /// Returns the static semantic descriptor.
-    pub const fn descriptor(&self) -> crate::metadata::Descriptor {
-        crate::metadata::ADAPTIVE_LAG_CORRELATION
+    /// Returns the semantic descriptor for `S` samples and `C` pair counts.
+    pub const fn descriptor(&self) -> Descriptor {
+        const { lag_correlations_descriptor::<S, C>() }
     }
 
     /// Resets accumulated sample count, paired moments, and saturation quality.

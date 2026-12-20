@@ -4,9 +4,7 @@ use crate::Error;
 use crate::arithmetic::NearestTiesAway;
 use crate::distribution::Quantile;
 use crate::histogram::HistogramBounds;
-use crate::metadata::{
-    ADAPTIVE_LAG_CORRELATION, AdaptiveProfileDescriptor, Descriptor, adaptive_ordinal_drift,
-};
+use crate::metadata::{AdaptiveProfileDescriptor, Descriptor, adaptive_ordinal_drift};
 use crate::online::{
     AdaptiveBuilder, AdaptiveProcessor, AdaptiveSnapshot, CentroidHistogram, Disabled,
     EmptyOnlineProfile, EwVariance, ExactCategoricalTable, Extrema, HeavyHitters, HigherMomentWord,
@@ -15,7 +13,8 @@ use crate::online::{
     PowerOfTwoHistogram, RetunableHistogram, RetunePolicy, RunningMoments, SuccessiveDifference,
     ThresholdCrossings, ThresholdRuns, TransientConfig, TransientIndicator, TransientRulePolicy,
     adaptive_centroids_descriptor, ew_variance_descriptor, higher_moments_descriptor,
-    p2_quantile_descriptor, retunable_histogram_descriptor, transient_descriptor,
+    lag_correlations_descriptor, p2_quantile_descriptor, retunable_histogram_descriptor,
+    transient_descriptor,
 };
 use crate::policy::{Checked, OverflowPolicy};
 use crate::sample::{HistogramWord, MomentWord, SignedWord};
@@ -72,7 +71,7 @@ pub const fn servo_adaptive_profile<
         LagCorrelations::new(),
         OrdinalDrift::new(),
         crate::const_try!(TransientIndicator::new(transient)),
-        crate::const_try!(RetunableHistogram::new(histogram_bounds)),
+        RetunableHistogram::new(histogram_bounds),
         crate::const_try!(P2Quantile::new(quantile)),
         CentroidHistogram::new(),
     ))
@@ -111,7 +110,7 @@ pub const fn servo_adaptive_descriptor<
             adaptive_ordinal_drift::<u32>(LONG),
             transient_descriptor::<S, u32>(ALPHA_SHIFT),
             higher_moments_descriptor::<S, u32>(),
-            ADAPTIVE_LAG_CORRELATION,
+            lag_correlations_descriptor::<S, u32>(),
             retunable_histogram_descriptor::<S, u32>(),
             p2_quantile_descriptor::<S, u32>(),
             adaptive_centroids_descriptor::<S, u32>(),
@@ -495,29 +494,20 @@ impl<S: MomentWord + HistogramWord> FullMergeProfileConfig<S> {
     /// Builds an empty [`FullMergeProfile`] template for [`IntervalHistory::from_empty`](crate::interval::IntervalHistory::from_empty).
     pub const fn build_empty<const BINS: usize, O: OverflowPolicy>(
         self,
-    ) -> Result<EmptyOnlineProfile<FullMergeProfile<BINS, O, S>>, Error> {
-        match OnlineBuilder::<S>::new()
+    ) -> EmptyOnlineProfile<FullMergeProfile<BINS, O, S>> {
+        OnlineBuilder::<S>::new()
             .extrema::<O, u32>()
             .moments::<O, u32>()
             .successive_difference::<O, u32>()
             .linear_histogram::<BINS, O, u32>(self.histogram_bounds)
-        {
-            Ok(builder) => Ok(builder
-                .threshold_crossings::<O, u32>(self.threshold)
-                .threshold_runs::<O, u32>(self.threshold)
-                .build_empty()),
-            Err(error) => Err(error),
-        }
+            .threshold_crossings::<O, u32>(self.threshold)
+            .threshold_runs::<O, u32>(self.threshold)
+            .build_empty()
     }
 
     /// Builds an empty [`FullMergeProfile`].
-    pub const fn build<const BINS: usize, O: OverflowPolicy>(
-        self,
-    ) -> Result<FullMergeProfile<BINS, O, S>, Error> {
-        match self.build_empty::<BINS, O>() {
-            Ok(template) => Ok(template.into_profile()),
-            Err(error) => Err(error),
-        }
+    pub const fn build<const BINS: usize, O: OverflowPolicy>(self) -> FullMergeProfile<BINS, O, S> {
+        self.build_empty::<BINS, O>().into_profile()
     }
 }
 
@@ -646,7 +636,7 @@ pub const fn adaptive_profile<
         .lag_correlations(LagCorrelations::new())
         .ordinal_drift(OrdinalDrift::new())
         .transient(crate::const_try!(TransientIndicator::new(transient)))
-        .histogram(crate::const_try!(RetunableHistogram::new(histogram_bounds)))
+        .histogram(RetunableHistogram::new(histogram_bounds))
         .quantile(crate::const_try!(P2Quantile::new(quantile)))
         .centroids(CentroidHistogram::new())
         .build())
@@ -747,20 +737,16 @@ mod tests {
             (cfg.histogram_bounds(), cfg.threshold()),
             (bounds, threshold)
         );
-        let mut full: FullMergeProfile<4, Checked, S> = cfg.build().expect("valid");
+        let mut full: FullMergeProfile<4, Checked, S> = cfg.build();
         let mut full_manual = OnlineBuilder::<S>::new()
             .extrema::<Checked, u32>()
             .moments::<Checked, u32>()
             .successive_difference::<Checked, u32>()
             .linear_histogram::<4, Checked, u32>(bounds)
-            .expect("valid")
             .threshold_crossings::<Checked, u32>(threshold)
             .threshold_runs::<Checked, u32>(threshold)
             .build();
-        let mut full_left = cfg
-            .build_empty::<4, Checked>()
-            .expect("valid")
-            .into_profile();
+        let mut full_left = cfg.build_empty::<4, Checked>().into_profile();
         let mut full_right = full_left;
         for &s in &stream {
             assert_eq!(full.update(s), full_manual.update(s));
@@ -840,16 +826,8 @@ mod tests {
             Err(_) => panic!("valid"),
         };
         const CFG: FullMergeProfileConfig<i16> = FullMergeProfileConfig::new(BOUNDS, 0);
-        const BAD_FULL: Result<FullMergeProfile<0, Checked, i16>, Error> = CFG.build();
-
-        assert_eq!(BAD_FULL, Err(Error::InvalidConfiguration));
-        assert_eq!(CFG.build::<0, Checked>(), Err(Error::InvalidConfiguration));
-
-        const FULL_HIST: Result<IntervalHistory<FullMergeProfile<4, Checked, i16>, 2, u32>, Error> =
-            match CFG.build_empty() {
-                Ok(t) => Ok(IntervalHistory::from_empty(t)),
-                Err(e) => Err(e),
-            };
+        const FULL_HIST: IntervalHistory<FullMergeProfile<4, Checked, i16>, 2, u32> =
+            IntervalHistory::from_empty(CFG.build_empty());
         const POW_HIST: IntervalHistory<PowerOfTwoDistributionProfile<8, Checked, i16>, 2, u32> =
             IntervalHistory::from_empty(power_of_two_distribution_empty());
         const CAT_HIST: IntervalHistory<ExactCategoricalProfile<8, Checked, i16>, 2, u32> =
@@ -859,7 +837,7 @@ mod tests {
         const SHAPE_HIST: IntervalHistory<IntervalShapeProfile<3, 5, i16>, 2, u32> =
             IntervalHistory::from_empty(interval_shape_empty());
 
-        assert!(FULL_HIST.is_ok());
+        assert_eq!(FULL_HIST.status().completed_intervals, 0);
         assert_eq!(POW_HIST.status().completed_intervals, 0);
         assert_eq!(CAT_HIST.status().completed_intervals, 0);
         assert_eq!(HH_HIST.status().completed_intervals, 0);
@@ -999,7 +977,9 @@ mod tests {
                 TransientIndicator::<2, 16, _, NearestTiesAway, Checked, u32, S>::new(transient)
                     .unwrap(),
             )
-            .histogram(RetunableHistogram::<4, Checked, ExpandOnly, u32, S>::new(bounds).unwrap())
+            .histogram(RetunableHistogram::<4, Checked, ExpandOnly, u32, S>::new(
+                bounds,
+            ))
             .quantile(P2Quantile::<u32, S>::new(quantile).unwrap())
             .centroids(CentroidHistogram::<4, Checked, u32, S>::new())
             .build();
@@ -1082,16 +1062,6 @@ mod tests {
                 bounds_i8,
                 QUANTILE,
                 bad_transient,
-            ),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 0, 4, _, ExpandOnly, i16>(BOUNDS, QUANTILE, TRANSIENT),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            adaptive_profile::<2, 2, 2, 4, 4, 4, _, HysteresisMargin<50, 10>, i16>(
-                BOUNDS, QUANTILE, TRANSIENT,
             ),
             Err(Error::InvalidConfiguration)
         );
@@ -1181,12 +1151,6 @@ mod tests {
                 bounds_i8,
                 quantile,
                 bad_transient,
-            ),
-            Err(Error::InvalidConfiguration)
-        );
-        assert_eq!(
-            servo_adaptive_profile::<2, 2, 4, 2, 0, 4, PositiveDeviation, Checked, ExpandOnly, i16>(
-                bounds, quantile, transient
             ),
             Err(Error::InvalidConfiguration)
         );

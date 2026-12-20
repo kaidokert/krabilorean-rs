@@ -804,21 +804,9 @@ pub const fn adaptive_ew_variance(alpha_shift: u32) -> Descriptor {
 pub const ADAPTIVE_HIGHER_MOMENTS: Descriptor =
     crate::online::higher_moments_descriptor::<i16, u32>();
 
-/// Cumulative Pearson correlation for bounded positive lags.
-pub const ADAPTIVE_LAG_CORRELATION: Descriptor = Descriptor {
-    id: "org.krabilorean/online/positive-lag-pearson/q30/v1",
-    history: History::Cumulative,
-    representation: Representation::SignedQ {
-        fractional_bits: 30,
-    },
-    minimum_samples: 3,
-    complexity: Complexity::CapacitySquared,
-    provenance: KRABILOREAN_ADAPTIVE_V1,
-    unit: FieldUnit::Dimensionless,
-    shape: &FieldShape::Series {
-        axis: "positive-lag",
-    },
-};
+/// Cumulative Pearson correlation of `i16` samples for bounded positive lags, counted in `u32`.
+pub const ADAPTIVE_LAG_CORRELATION: Descriptor =
+    crate::online::lag_correlations_descriptor::<i16, u32>();
 
 word_id!(
     OrdinalDriftId<C: crate::policy::CounterWord>,
@@ -1556,6 +1544,14 @@ mod tests {
         );
         assert_eq!(ADAPTIVE_LAG_CORRELATION.minimum_samples, 3);
         assert_eq!(
+            ADAPTIVE_LAG_CORRELATION.id,
+            "org.krabilorean/online/positive-lag-pearson/i16-u32-q30/v1"
+        );
+        assert_eq!(
+            crate::online::lag_correlations_descriptor::<i32, u16>().id,
+            "org.krabilorean/online/positive-lag-pearson/i32-u16-q30/v1"
+        );
+        assert_eq!(
             adaptive_ordinal_drift::<u16>(16).id,
             "org.krabilorean/online/recent-ordinal-drift/signed-ratio-u16/v1"
         );
@@ -1732,6 +1728,10 @@ mod tests {
             ADAPTIVE_LAG_CORRELATION
         );
         assert_eq!(
+            LagCorrelations::<2, Checked, u16, i32>::new().descriptor(),
+            crate::online::lag_correlations_descriptor::<i32, u16>()
+        );
+        assert_eq!(
             OrdinalDrift::<4, 8, Checked, u16, i16>::new().descriptor(),
             adaptive_ordinal_drift::<u16>(8)
         );
@@ -1749,25 +1749,23 @@ mod tests {
         );
 
         let bounds = HistogramBounds::new(-10_i16, 10).unwrap();
-        let runtime_hist = LinearHistogram::<4, Checked, u32, i16>::new(bounds).unwrap();
+        let runtime_hist = LinearHistogram::<4, Checked, u32, i16>::new(bounds);
         assert_eq!(
             runtime_hist.descriptor().profile,
             linear_histogram_profile::<i16, u32>()
         );
         assert_eq!(runtime_hist.requirements().bucket_slots, 6);
         assert!(runtime_hist.requirements().exact);
-        let sat_hist = LinearHistogram::<4, Saturating, u32, i16>::new(bounds).unwrap();
+        let sat_hist = LinearHistogram::<4, Saturating, u32, i16>::new(bounds);
         assert!(!sat_hist.requirements().exact);
 
         let pre_bounds = PrecomputedBounds::<4, i16>::new(bounds).unwrap();
         let pre_hist =
-            LinearHistogram::<4, Checked, u32, i16, PrecomputedBounds<4, i16>>::new(pre_bounds)
-                .unwrap();
+            LinearHistogram::<4, Checked, u32, i16, PrecomputedBounds<4, i16>>::new(pre_bounds);
         assert_eq!(pre_hist.descriptor(), runtime_hist.descriptor());
 
         let const_hist =
-            LinearHistogram::<4, Checked, u32, i16, ConstBounds<-10, 10>>::new(ConstBounds)
-                .unwrap();
+            LinearHistogram::<4, Checked, u32, i16, ConstBounds<-10, 10>>::new(ConstBounds);
         assert_eq!(const_hist.descriptor(), runtime_hist.descriptor());
 
         let signed_pow2 = PowerOfTwoHistogram::<8, Checked, u32, i16>::new();
@@ -1841,8 +1839,7 @@ mod tests {
         assert_ne!(p2.descriptor(), p2_high.descriptor());
         assert_eq!(p2_high.descriptor().quantile, p90);
 
-        let mut retunable =
-            RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(bounds).unwrap();
+        let mut retunable = RetunableHistogram::<4, Checked, ExpandOnly, u32, i16>::new(bounds);
         assert_eq!(
             retunable.descriptor(),
             RetunableHistogramDescriptor {
@@ -1862,8 +1859,7 @@ mod tests {
         let pre_retunable =
             RetunableHistogram::<4, Checked, ExpandOnly, u32, i16, PrecomputedBounds<4, i16>>::new(
                 pre_bounds,
-            )
-            .unwrap();
+            );
         assert_eq!(
             pre_retunable.descriptor(),
             RetunableHistogramDescriptor {
@@ -1876,15 +1872,13 @@ mod tests {
             }
         );
 
-        let margin_retunable =
-            RetunableHistogram::<4, Checked, Margin<15>, u32, i16>::new(bounds).unwrap();
+        let margin_retunable = RetunableHistogram::<4, Checked, Margin<15>, u32, i16>::new(bounds);
         assert_eq!(
             margin_retunable.descriptor().retune_policy,
             RetunePolicyDescriptor::Margin { percent: 15 }
         );
         let hyst_retunable =
-            RetunableHistogram::<4, Checked, HysteresisMargin<10, 20>, u32, i16>::new(bounds)
-                .unwrap();
+            RetunableHistogram::<4, Checked, HysteresisMargin<10, 20>, u32, i16>::new(bounds);
         assert_eq!(
             hyst_retunable.descriptor().retune_policy,
             RetunePolicyDescriptor::HysteresisMargin {

@@ -2702,7 +2702,7 @@ mod tests {
         // All 6 `BankWord`s (`i8`, `u8`, `i16`, `u16`, `i32`, `u32`) with `LinearHistogram`.
         fn check_bank_word<S: BankWord>(lo: S, hi: S) {
             let bounds = HistogramBounds::new(lo, hi).unwrap();
-            let dist = LinearHistogram::<4, u16, S>::new(bounds).unwrap();
+            let dist = LinearHistogram::<4, u16, S>::new(bounds);
             let cfg = ChannelConfig {
                 channel_id: 1,
                 horizons: [4, 8],

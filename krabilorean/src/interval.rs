@@ -411,9 +411,7 @@ mod tests {
 
     fn full_profile() -> Profile {
         let bounds = HistogramBounds::new(LOWER, UPPER).expect("valid bounds");
-        FullMergeProfileConfig::new(bounds, THRESHOLD)
-            .build::<BINS, Checked>()
-            .expect("valid profile")
+        FullMergeProfileConfig::new(bounds, THRESHOLD).build::<BINS, Checked>()
     }
 
     fn oracle(samples: &[i16]) -> Oracle {

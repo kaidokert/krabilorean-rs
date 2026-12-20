@@ -720,9 +720,7 @@ mod tests {
 
     fn full_profile_with(lower: i16, upper: i16) -> FullProfile {
         let bounds = HistogramBounds::new(lower, upper).expect("valid bounds");
-        FullMergeProfileConfig::new(bounds, 3)
-            .build::<5, Checked>()
-            .expect("valid profile")
+        FullMergeProfileConfig::new(bounds, 3).build::<5, Checked>()
     }
 
     fn full_profile() -> FullProfile {
