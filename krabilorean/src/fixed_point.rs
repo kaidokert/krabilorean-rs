@@ -321,12 +321,13 @@ mod tests {
         ]
     }
 
+    /// `M` is the mean type, which a fixed-point word shares with its integer word.
     #[derive(Debug, PartialEq)]
-    struct RawState {
+    struct RawState<M> {
         extrema: (i64, i64),
         ew_mean: (i64, u32),
         ew_variance: (i64, u128, u32),
-        moments: (i128, u128, std::string::String, Option<UnsignedWideRatio>),
+        moments: (i128, u128, Option<M>, Option<UnsignedWideRatio>),
         successive: (u64, u32, i64, i64, Option<UnsignedRatio>),
         crossings: (u32, u32, u32),
         runs: (u32, u32, u32),
@@ -334,10 +335,9 @@ mod tests {
         power_of_two: (std::vec::Vec<u32>, std::vec::Vec<(i64, i64)>),
     }
 
-    fn raw_state<S>(samples: &[S], threshold: i64) -> RawState
+    fn raw_state<S>(samples: &[S], threshold: i64) -> RawState<S::Mean>
     where
         S: HistogramWord + MomentWord,
-        S::Mean: core::fmt::Debug,
     {
         let word = |raw: i64| S::try_from_i64(raw).expect("raw value in the word");
         let (min, max) = (S::MIN.to_i64(), S::MAX.to_i64());
@@ -384,7 +384,7 @@ mod tests {
             moments: (
                 moments.sum.into(),
                 moments.sum_of_squares.into(),
-                std::format!("{:?}", moments.mean()),
+                moments.mean(),
                 moments.population_variance(),
             ),
             successive: (
@@ -422,10 +422,8 @@ mod tests {
 
     fn any_bit_identity<F, I>(bits: u32, signed: bool)
     where
-        F: HistogramWord + MomentWord,
+        F: HistogramWord + MomentWord<Mean = I::Mean>,
         I: HistogramWord + MomentWord,
-        F::Mean: core::fmt::Debug,
-        I::Mean: core::fmt::Debug,
     {
         let threshold = if signed { 3 } else { (1 << (bits - 1)) + 3 };
         for (name, raw) in raw_sets_for(bits, signed) {

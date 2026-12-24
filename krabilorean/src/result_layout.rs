@@ -314,34 +314,51 @@ const _: () = {
     );
 };
 
-#[cfg(test)]
-mod tests {
-    #[cfg(any(target_pointer_width = "32", target_pointer_width = "64"))]
-    #[test]
-    fn narrow_windowed_layouts_stay_within_bounds() {
-        let sizes = [
-            size_of::<crate::windowed::WindowHistogram<'static, u8, i16>>(),
-            size_of::<crate::windowed::WindowSummary<u8, i16>>(),
-            size_of::<crate::windowed::WindowResult<'static, u8, i16>>(),
-            size_of::<crate::windowed::CompactResult<'static, u8, i16>>(),
-            size_of::<crate::windowed::diagnostic::DiagnosticValues<u8, i16>>(),
-            size_of::<crate::windowed::diagnostic::DiagnosticResult<'static, 8, u8, i16>>(),
-            size_of::<crate::windowed::diagnostic::TransitionStructure<u8>>(),
-            size_of::<crate::windowed::diagnostic::TransitionEdge<u8>>(),
-            size_of::<crate::windowed::diagnostic::LongStretches<u8>>(),
-            size_of::<crate::windowed::diagnostic::PnnChangeRate<u8>>(),
-            size_of::<crate::windowed::diagnostic::MotifEntropy<u8>>(),
-            size_of::<crate::feature_bank::diagnostic::DiagnosticCache<64, 8, 2, u8, i16>>(),
-        ];
-
-        #[cfg(target_pointer_width = "32")]
-        let max_bytes = [24, 80, 120, 104, 328, 352, 32, 3, 3, 32, 12, 744];
-
-        #[cfg(target_pointer_width = "64")]
-        let max_bytes = [32, 80, 136, 120, 328, 376, 32, 3, 3, 32, 12, 744];
-
-        for (actual, max) in sizes.into_iter().zip(max_bytes) {
-            assert!(actual <= max);
-        }
-    }
+// Windowed result sizes at `C = u8`, `S = i16` for 32-bit and 64-bit layout pins.
+#[cfg(any(
+    all(target_pointer_width = "32", not(target_arch = "avr")),
+    target_pointer_width = "64"
+))]
+const fn windowed_layouts() -> [usize; 12] {
+    use crate::windowed::diagnostic::{
+        DiagnosticResult, DiagnosticValues, LongStretches, MotifEntropy, PnnChangeRate,
+        TransitionEdge, TransitionStructure,
+    };
+    use crate::windowed::{CompactResult, WindowHistogram, WindowResult, WindowSummary};
+    [
+        size_of::<WindowHistogram<'static, u8, i16>>(),
+        size_of::<WindowSummary<u8, i16>>(),
+        size_of::<WindowResult<'static, u8, i16>>(),
+        size_of::<CompactResult<'static, u8, i16>>(),
+        size_of::<DiagnosticValues<u8, i16>>(),
+        size_of::<DiagnosticResult<'static, 8, u8, i16>>(),
+        size_of::<TransitionStructure<u8>>(),
+        size_of::<TransitionEdge<u8>>(),
+        size_of::<LongStretches<u8>>(),
+        size_of::<PnnChangeRate<u8>>(),
+        size_of::<MotifEntropy<u8>>(),
+        size_of::<crate::feature_bank::diagnostic::DiagnosticCache<64, 8, 2, u8, i16>>(),
+    ]
 }
+
+#[cfg(all(target_pointer_width = "32", not(target_arch = "avr")))]
+const _: () = {
+    let sizes = windowed_layouts();
+    let pinned = [24, 80, 120, 104, 328, 352, 32, 3, 3, 32, 12, 744];
+    let mut index = 0;
+    while index < sizes.len() {
+        assert!(sizes[index] == pinned[index]);
+        index += 1;
+    }
+};
+
+#[cfg(target_pointer_width = "64")]
+const _: () = {
+    let sizes = windowed_layouts();
+    let pinned = [32, 80, 136, 120, 328, 376, 32, 3, 3, 32, 12, 744];
+    let mut index = 0;
+    while index < sizes.len() {
+        assert!(sizes[index] == pinned[index]);
+        index += 1;
+    }
+};

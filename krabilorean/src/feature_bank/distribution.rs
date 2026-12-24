@@ -86,7 +86,7 @@ c0nst::c0nst! {
         fn same_policy(&self, other: &Self, internal: Internal) -> bool;
         #[doc(hidden)]
         #[allow(private_interfaces)]
-        fn classify(&self, sample: S, internal: Internal) -> Result<Self::Class, Error>;
+        fn classify(&self, sample: S, internal: Internal) -> Self::Class;
         #[doc(hidden)]
         #[allow(private_interfaces)]
         fn add(
@@ -194,7 +194,7 @@ c0nst::c0nst! {
             S: Copy,
         {
             let token = Internal::new();
-            let class = const_try!(self.policy.classify(sample, token));
+            let class = self.policy.classify(sample, token);
             self.policy.add(&mut self.state, class, token)
         }
 
@@ -212,8 +212,8 @@ c0nst::c0nst! {
                 return self.update(incoming);
             };
             let token = Internal::new();
-            let outgoing = const_try!(self.policy.classify(outgoing, token));
-            let incoming = const_try!(self.policy.classify(incoming, token));
+            let outgoing = self.policy.classify(outgoing, token);
+            let incoming = self.policy.classify(incoming, token);
             let mut state = self.state;
             const_try!(self.policy.remove(&mut state, outgoing, token));
             const_try!(self.policy.add(&mut state, incoming, token));
@@ -317,9 +317,7 @@ c0nst::c0nst! {
             true
         }
 
-        fn classify(&self, _sample: S, _: Internal) -> Result<Self::Class, Error> {
-            Ok(())
-        }
+        fn classify(&self, _sample: S, _: Internal) -> Self::Class {}
 
         fn add(&self, _state: &mut Self::State, _class: Self::Class, _: Internal) -> Result<(), Error> {
             Ok(())
@@ -524,12 +522,12 @@ c0nst::c0nst! {
             crate::sealed::LinearBounds::matches(&self.bounds, &other.bounds)
         }
 
-        fn classify(&self, sample: S, _: Internal) -> Result<Self::Class, Error> {
+        fn classify(&self, sample: S, _: Internal) -> Self::Class {
             match crate::sealed::LinearBounds::classify::<BINS>(&self.bounds, sample) {
-                HistogramClass::Below => Ok(LinearClass(LinearClass::BELOW)),
+                HistogramClass::Below => LinearClass(LinearClass::BELOW),
                 // `index < BINS <= LinearClass::ABOVE`, checked by `new`.
-                HistogramClass::Bin(index) => Ok(LinearClass(index.get() as u32)),
-                HistogramClass::Above => Ok(LinearClass(LinearClass::ABOVE)),
+                HistogramClass::Bin(index) => LinearClass(index.get() as u32),
+                HistogramClass::Above => LinearClass(LinearClass::ABOVE),
             }
         }
 
@@ -738,9 +736,9 @@ c0nst::c0nst! {
             true
         }
 
-        fn classify(&self, sample: S, _: Internal) -> Result<Self::Class, Error> {
+        fn classify(&self, sample: S, _: Internal) -> Self::Class {
             // Validated `N <= POWER_OF_TWO_CELLS <= 64 <= u8::MAX`, so the bucket index fits `u8`.
-            Ok(crate::online::PowerOfTwoHistogram::<N, Checked, C, S>::bucket_index(sample) as u8)
+            crate::online::PowerOfTwoHistogram::<N, Checked, C, S>::bucket_index(sample) as u8
         }
 
         fn add(
@@ -981,7 +979,7 @@ c0nst::c0nst! {
             true
         }
 
-        fn classify(&self, sample: S, _: Internal) -> Result<Self::Class, Error> {
+        fn classify(&self, sample: S, _: Internal) -> Self::Class {
             // `MIN` is a multiple of `2^SHIFT` (`SHIFT < S::BITS`), so `(x - MIN) >> SHIFT` equals
             // the distance between the two arithmetic-shifted words, both in `S::RAW_MIN..=S::RAW_MAX`.
             let token = Internal::new();
@@ -989,7 +987,7 @@ c0nst::c0nst! {
                 <S as crate::sealed::SampleWord>::from_raw_i64(sample.to_i64() >> SHIFT, token);
             let origin =
                 <S as crate::sealed::SampleWord>::from_raw_i64(S::MIN.to_i64() >> SHIFT, token);
-            Ok(floor.distance(origin))
+            floor.distance(origin)
         }
 
         fn add(
@@ -1661,8 +1659,8 @@ mod tests {
         let token = Internal::new();
         let sp_pol = SparseHistogram::<2, 0, u8, i16>::new();
         let mut st = sp_pol.empty_state(token);
-        let k0 = sp_pol.classify(0, token).unwrap();
-        let k1 = sp_pol.classify(1, token).unwrap();
+        let k0 = sp_pol.classify(0, token);
+        let k1 = sp_pol.classify(1, token);
         for _ in 0..255 {
             sp_pol.add(&mut st, k0, token).unwrap();
         }
@@ -1700,11 +1698,8 @@ mod tests {
         let mut actual = policy.empty_state(token);
         let mut refused = 0;
         for sample in samples::<BINS, S>(runtime) {
-            let class = policy.classify(sample, token).expect("classified");
-            assert_eq!(
-                class,
-                reference.classify(sample, token).expect("classified")
-            );
+            let class = policy.classify(sample, token);
+            assert_eq!(class, reference.classify(sample, token));
             let outcome = policy.add(&mut actual, class, token);
             assert_eq!(outcome, reference.add(&mut expected, class, token));
             if outcome == Err(Error::Overflow) {

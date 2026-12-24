@@ -1447,7 +1447,9 @@ const fn log2_q32_ratio(numerator: u64, denominator: u64) -> u64 {
             integer += 1;
         }
     }
-    // `NonZeroU128::new` avoids a `u128` constant add (AVR llvm#240185).
+    // When `numerator > denominator`, `shifted <= numerator < 2 * shifted`, so
+    // `(numerator as u128) << 63` fits `u128` and the quotient lies in `[2^63, 2^64)`: the `u64`
+    // cast below is exact. `NonZeroU128::new` avoids a `u128` constant add (AVR llvm#240185).
     let Some(divisor) = NonZeroU128::new(if numerator > denominator {
         shifted as u128
     } else {
@@ -2395,8 +2397,8 @@ c0nst::c0nst! {
 
         /// Evaluates all selected algorithms over one stable view using caller-owned `workspace`.
         ///
-        /// Returns [`Error::EmptyInput`] or [`Error::CapacityExceeded`] without modifying
-        /// `workspace`; on [`Error::ViewContractViolation`], `workspace` contents are unspecified.
+        /// Leaves `workspace` untouched on [`Error::EmptyInput`] / [`Error::CapacityExceeded`];
+        /// [`Error::ViewContractViolation`] leaves it unspecified, but later calls may reuse it.
         #[inline(never)]
         #[allow(clippy::type_complexity)]
         pub c0nst fn evaluate<V: [c0nst] SampleView<S> + ?Sized>(

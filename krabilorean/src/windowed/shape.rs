@@ -1228,11 +1228,15 @@ mod tests {
             vec![max],
             vec![min, max],
             vec![max, min],
+            vec![min, max, min],
             (0..N).map(|i| if i % 2 == 0 { min } else { max }).collect(),
             vec![mid; N],
             (0..16).map(|i| mid + (i % 5) as i128).collect(),
+            (0..N).map(|i| mid + (i % 2) as i128).collect(),
             ramp(N),
             ramp(N).into_iter().rev().collect(),
+            ramp(7),
+            ramp(255),
             impulse,
             regime,
             ties,
@@ -1263,7 +1267,7 @@ mod tests {
             let (min, max) = (i128::from(<$raw>::MIN), i128::from(<$raw>::MAX));
             let span = u32::try_from(max - min).unwrap();
             let middle = span / 3;
-            for threshold in [0, middle, span] {
+            for threshold in [0, 1, middle, span - 1, span] {
                 let profile = ShapeBuilder::<N, $word>::new()
                     .run_lengths()
                     .difference_threshold(threshold)
@@ -1286,10 +1290,30 @@ mod tests {
                         shape.run_lengths.longest_decreasing_transitions,
                         expected.longest_decreasing
                     );
-                    assert_eq!(shape.difference_threshold.differences, expected.differences);
-                    assert_eq!(shape.difference_threshold.exceeding, expected.exceeding);
-                    let sum: $cube = shape.time_reversal_asymmetry.sum_cubed_differences;
+                    assert_eq!(shape.run_lengths.quality, crate::Quality::Complete);
+                    let rate = shape.difference_threshold;
+                    assert_eq!(rate.threshold, threshold);
+                    assert_eq!(rate.differences, expected.differences);
+                    assert_eq!(rate.exceeding, expected.exceeding);
+                    match rate.rate {
+                        Some(ratio) => {
+                            assert_eq!(ratio.numerator, u64::from(expected.exceeding));
+                            assert_eq!(ratio.denominator.get(), u64::from(expected.differences));
+                        }
+                        None => assert_eq!(expected.differences, 0),
+                    }
+                    let cubes = shape.time_reversal_asymmetry;
+                    let sum: $cube = cubes.sum_cubed_differences;
                     assert_eq!(i128::from(sum), expected.sum_cubes);
+                    assert_eq!(cubes.differences, expected.differences);
+                    match cubes.mean_cubed_difference {
+                        Some(mean) => {
+                            assert_eq!(i128::from(mean.numerator), expected.sum_cubes);
+                            assert_eq!(mean.denominator.get(), expected.differences);
+                        }
+                        None => assert_eq!(expected.differences, 0),
+                    }
+                    assert_eq!(shape.data_range_modes.quality, crate::Quality::Complete);
                     for (m, want, bins) in [
                         (shape.data_range_modes.five, expected.five, 5),
                         (shape.data_range_modes.ten, expected.ten, 10),

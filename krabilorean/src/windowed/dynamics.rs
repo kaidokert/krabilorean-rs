@@ -446,7 +446,8 @@ c0nst::c0nst! {
 
         /// Evaluates Gaussian MI reusing a `window` matching this profile's `scale_plan()`.
         ///
-        /// Raw sample admission is enforced when `window` is constructed.
+        /// Raw sample admission is enforced when `window` is constructed. Leaves `workspace`
+        /// unchanged on every error.
         pub c0nst fn evaluate_with_artifact<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &self,
             window: BlockCenteredWindow32<'_, SIGNIFICAND_BITS, R, V, S>,
@@ -790,6 +791,8 @@ c0nst::c0nst! {
         >
     {
         /// Evaluates variance, periodicity, and Gaussian MI from one per-window block artifact.
+        ///
+        /// Leaves `workspace` unchanged on every error.
         #[inline(never)]
         pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &self,
@@ -940,6 +943,8 @@ c0nst::c0nst! {
     > BoundedRetainedCaptureProfile<MAX_LEN, LAGS, MIN_PERIOD, MAX_PERIOD, S>
     {
         /// Evaluates variance, periodicity, and Gaussian MI from one exact primitive-64 artifact.
+        ///
+        /// Leaves `workspace` unchanged on every error.
         #[inline(never)]
         pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &self,
@@ -1119,7 +1124,7 @@ c0nst::c0nst! {
         /// Evaluates variance, periodicity, and Gaussian MI from one exact native-centered artifact.
         ///
         /// Returns [`Error::PrecisionBudgetExceeded`] if any centered value falls outside
-        /// [`PersonalityWord::Operand`].
+        /// [`PersonalityWord::Operand`]. Leaves `workspace` unchanged on every error.
         #[inline(never)]
         pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &self,
@@ -1759,7 +1764,7 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
             }
             src = tail;
         }
-        evaluate_crossover(slice_prefix(&coordinates, count))
+        evaluate_crossover(crate::const_try!(slice_prefix(&coordinates, count)))
     }
 
     /// Fits a two-segment log-log crossover to usable rescaled-range points.
@@ -1796,15 +1801,15 @@ impl<const SCALES: usize> FluctuationCrossoverProfile<SCALES> {
             }
             src = tail;
         }
-        evaluate_crossover(slice_prefix(&coordinates, count))
+        evaluate_crossover(crate::const_try!(slice_prefix(&coordinates, count)))
     }
 }
 
-const fn slice_prefix<T>(slice: &[T], len: usize) -> &[T] {
-    // Avoids `split_at`'s panic path when `len <= slice.len()` is not proven by the optimizer.
+// Checked prefix slice avoiding `split_at`'s panic path.
+const fn slice_prefix<T>(slice: &[T], len: usize) -> Result<&[T], Error> {
     match slice.split_at_checked(len) {
-        Some((head, _)) => head,
-        None => slice,
+        Some((head, _)) => Ok(head),
+        None => Err(Error::InvalidConfiguration),
     }
 }
 
@@ -3610,9 +3615,10 @@ mod tests {
     }
 
     #[test]
-    fn slice_prefix_clamps_to_slice_len() {
+    fn slice_prefix_rejects_a_length_past_the_slice() {
         let data = [1_u8, 2, 3];
-        assert_eq!(slice_prefix(&data, 2), &[1, 2]);
-        assert_eq!(slice_prefix(&data, 5), &[1, 2, 3]);
+        assert_eq!(slice_prefix(&data, 2), Ok(&[1, 2][..]));
+        assert_eq!(slice_prefix(&data, 3), Ok(&[1, 2, 3][..]));
+        assert_eq!(slice_prefix(&data, 4), Err(Error::InvalidConfiguration));
     }
 }
