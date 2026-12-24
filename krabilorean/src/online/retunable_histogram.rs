@@ -1098,6 +1098,121 @@ mod tests {
         assert_eq!(after_reset.quality, Quality::Complete);
     }
 
+    fn random_stream(lo: i128, hi: i128, length: usize, seed: u64) -> Vec<i128> {
+        let mut state = seed;
+        let span = (hi - lo) as u128 + 1;
+        (0..length)
+            .map(|index| {
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                match index % 11 {
+                    0 => lo,
+                    1 => hi,
+                    2..=4 => lo + ((u128::from(state >> 11) % span) as i128) / 64,
+                    _ => lo + (u128::from(state >> 11) % span) as i128,
+                }
+            })
+            .collect()
+    }
+
+    /// Feeds `samples` as four equal epochs and checks each epoch's bins and next bounds against
+    /// the models; returns the bounds of every epoch.
+    fn random_epochs<S: HistogramWord, P: RetunePolicy>(
+        policy: PolicyModel,
+        initial: (i128, i128),
+        samples: &[i128],
+    ) -> Vec<(i128, i128)> {
+        const BINS: usize = 4;
+        let word_range = (i128::from(S::MIN.to_i64()), i128::from(S::MAX.to_i64()));
+        let bounds = HistogramBounds::new(
+            S::try_from_i64(initial.0 as i64).expect("lo"),
+            S::try_from_i64(initial.1 as i64).expect("hi"),
+        )
+        .expect("ordered");
+        let mut hist = RetunableHistogram::<BINS, Checked, P, u32, S>::new(bounds);
+        let mut current = initial;
+        let mut history = vec![initial];
+        for (epoch, chunk) in samples.chunks(samples.len() / 4).enumerate() {
+            for &x in chunk {
+                hist.update(S::try_from_i64(x as i64).expect("in word"))
+                    .expect("update");
+            }
+            let (counts, below, above, minimum, maximum) = oracle_epoch::<BINS>(current, chunk);
+            let snap = hist.snapshot();
+            assert_eq!(snap.epoch, epoch as u32);
+            assert_eq!(
+                (*snap.counts, snap.below, snap.above),
+                (counts, below, above)
+            );
+            let outcome = hist.complete_epoch().expect("non-empty epoch");
+            let observed = outcome.completed.observed;
+            assert_eq!(
+                (
+                    i128::from(observed.lower().to_i64()),
+                    i128::from(observed.upper().to_i64())
+                ),
+                (minimum, maximum)
+            );
+            let next = policy.next(current, (minimum, maximum), word_range);
+            assert_eq!(
+                (
+                    i128::from(outcome.next_bounds.lower().to_i64()),
+                    i128::from(outcome.next_bounds.upper().to_i64())
+                ),
+                next,
+                "epoch {epoch}"
+            );
+            assert_eq!(outcome.bounds_changed, next != current);
+            current = next;
+            history.push(next);
+        }
+        history
+    }
+
+    fn random_epochs_at_word<S: HistogramWord>() {
+        let (lo, hi) = (i128::from(S::MIN.to_i64()), i128::from(S::MAX.to_i64()));
+        let quarter = (hi - lo) / 4;
+        let initial = (lo + quarter, hi - quarter);
+        for seed in [3, 17] {
+            // The whole word, so margins reach its limits.
+            let wide = random_stream(lo, hi, 400, seed);
+            random_epochs::<S, ExpandOnly>(PolicyModel::Expand, initial, &wide);
+            random_epochs::<S, Margin<25>>(PolicyModel::Margin(25), initial, &wide);
+            random_epochs::<S, Margin<100>>(PolicyModel::Margin(100), initial, &wide);
+            random_epochs::<S, HysteresisMargin<10, 20>>(
+                PolicyModel::Hysteresis(10, 20),
+                initial,
+                &wide,
+            );
+            // A band inside the hysteresis inset, so hysteresis keeps its bounds.
+            let narrow = random_stream(initial.0 + quarter / 2, initial.1 - quarter / 2, 400, seed);
+            let kept = random_epochs::<S, HysteresisMargin<10, 20>>(
+                PolicyModel::Hysteresis(10, 20),
+                initial,
+                &narrow,
+            );
+            assert!(kept.windows(2).any(|pair| pair[0] == pair[1]), "{kept:?}");
+            random_epochs::<S, Margin<5>>(PolicyModel::Margin(5), initial, &narrow);
+        }
+    }
+
+    #[test]
+    fn random_epochs_match_the_models_at_every_word() {
+        random_epochs_at_word::<i8>();
+        random_epochs_at_word::<i16>();
+        random_epochs_at_word::<i32>();
+        random_epochs_at_word::<u8>();
+        random_epochs_at_word::<u16>();
+        random_epochs_at_word::<u32>();
+        random_epochs_at_word::<FixedI8<U4>>();
+        random_epochs_at_word::<FixedI16<U8>>();
+        random_epochs_at_word::<FixedI32<U16>>();
+        random_epochs_at_word::<FixedU8<U4>>();
+        random_epochs_at_word::<FixedU16<U8>>();
+        random_epochs_at_word::<FixedU32<U16>>();
+    }
+
     fn check_all_policies_at_word<S: HistogramWord>() {
         check_word_policy::<S, ExpandOnly>(PolicyModel::Expand);
         check_word_policy::<S, Margin<0>>(PolicyModel::Margin(0));
