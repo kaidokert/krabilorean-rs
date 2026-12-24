@@ -153,9 +153,8 @@ pub struct CaptureTrigger<
     variance: EwVariance<ALPHA_SHIFT, 16, R, O, C, W>,
     transient: TransientIndicator<ALPHA_SHIFT, 16, T, R, O, C, W>,
     ordinal: OrdinalDrift<SHORT, LONG, O, C, W>,
-    samples: C,
-    events: C,
-    active: bool,
+    // The sample count lives in `variance`, and the episode count and whether the last sample
+    // triggered live in `latest`.
     latest: Option<CaptureDecision<C>>,
 }
 
@@ -207,9 +206,6 @@ impl<
             variance,
             transient,
             ordinal,
-            samples: C::ZERO,
-            events: C::ZERO,
-            active: false,
             latest: None,
         })
     }
@@ -221,7 +217,7 @@ impl<
     {
         CaptureTriggerSnapshot {
             latest: self.latest,
-            samples: self.samples,
+            samples: self.variance.samples(),
             config: self.config(),
         }
     }
@@ -257,9 +253,6 @@ impl<
         self.variance.reset();
         self.transient.reset();
         self.ordinal.reset();
-        self.samples = C::ZERO;
-        self.events = C::ZERO;
-        self.active = false;
         self.latest = None;
     }
 }
@@ -322,12 +315,10 @@ c0nst::c0nst! {
                 Ok(()) => {}
                 Err(error) => return Err(error),
             }
-            let samples = match C::add::<O>(next.samples, C::ONE) {
-                Ok(samples) => samples,
-                Err(error) => return Err(error),
+            let (active, events) = match next.latest {
+                Some(latest) => (latest.triggered, latest.events),
+                None => (false, C::ZERO),
             };
-            next.samples = samples.value;
-            let mut saturated = samples.saturated;
 
             let ordinal = next.ordinal.snapshot();
             let ordinal_drift = match ordinal_balance_distance_q16(
@@ -344,20 +335,19 @@ c0nst::c0nst! {
             };
             let triggered =
                 reasons.elevated_variance || reasons.transient || reasons.ordinal_drift;
-            let continuing = triggered && next.active;
-            if triggered && !next.active {
-                let events = match C::add::<O>(next.events, C::ONE) {
-                    Ok(events) => events,
+            let continuing = triggered && active;
+            let (events, saturated) = if triggered && !active {
+                match C::add::<O>(events, C::ONE) {
+                    Ok(next_events) => (next_events.value, next_events.saturated),
                     Err(error) => return Err(error),
-                };
-                next.events = events.value;
-                saturated |= events.saturated;
-            }
-            next.active = triggered;
+                }
+            } else {
+                (events, false)
+            };
             let decision = CaptureDecision {
                 triggered,
                 reasons,
-                events: next.events,
+                events,
                 continuing,
                 quality: variance_quality
                     .combine(transient_quality)
@@ -545,21 +535,34 @@ mod tests {
         assert_eq!(fail_ordinal.update(10), Err(Error::Overflow));
         assert_eq!(fail_ordinal, snap_before);
 
-        let mut fail_samples = base;
-        fail_samples.samples = u8::MAX;
+        let mut fail_samples = Trigger::<_, Checked, u8>::new(active_cfg).unwrap();
+        for step in 0..255_u16 {
+            fail_samples.update((step % 11) as i16).unwrap();
+        }
+        assert_eq!(fail_samples.snapshot().samples, u8::MAX);
         let snap_before = fail_samples;
         assert_eq!(fail_samples.update(10), Err(Error::Overflow));
         assert_eq!(fail_samples, snap_before);
 
+        let quiet_at_the_event_bound = Some(CaptureDecision {
+            triggered: false,
+            reasons: CaptureReasons {
+                elevated_variance: false,
+                transient: false,
+                ordinal_drift: false,
+            },
+            events: u8::MAX,
+            continuing: false,
+            quality: Quality::Approximate,
+        });
         let mut fail_events = base;
-        fail_events.active = false;
-        fail_events.events = u8::MAX;
+        fail_events.latest = quiet_at_the_event_bound;
         let snap_before = fail_events;
         assert_eq!(fail_events.update(10), Err(Error::Overflow));
         assert_eq!(fail_events, snap_before);
 
         let mut sat = Trigger::<_, Saturating, u8>::new(active_cfg).unwrap();
-        sat.events = u8::MAX;
+        sat.latest = quiet_at_the_event_bound;
         for step in 0..260_u16 {
             let d = sat.update((step % 11) as i16).unwrap();
             if step > 255 {
