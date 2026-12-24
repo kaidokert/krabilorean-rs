@@ -206,9 +206,9 @@ pub struct CentroidHistogram<const CAPACITY: usize, O, C, S> {
     counts: [C; CAPACITY],
     occupied: usize,
     samples: C,
-    minimum: Option<S>,
-    maximum: Option<S>,
-    compressed: bool,
+    // Both extrema exist exactly when a sample has been accepted, so they share one `Option`.
+    // Compression is recorded only as the approximate flag of `quality`.
+    extrema: Option<(S, S)>,
     quality: Quality,
     policy: PhantomData<fn() -> O>,
 }
@@ -222,9 +222,7 @@ impl<const CAPACITY: usize, O, C: Clone, S: Clone> Clone for CentroidHistogram<C
             counts: self.counts.clone(),
             occupied: self.occupied,
             samples: self.samples.clone(),
-            minimum: self.minimum.clone(),
-            maximum: self.maximum.clone(),
-            compressed: self.compressed,
+            extrema: self.extrema.clone(),
             quality: self.quality,
             policy: PhantomData,
         }
@@ -237,9 +235,7 @@ pub(crate) struct CentroidHistogramDelta<const CAPACITY: usize, C, S> {
     counts: [C; CAPACITY],
     occupied: usize,
     samples: C,
-    minimum: Option<S>,
-    maximum: Option<S>,
-    compressed: bool,
+    extrema: Option<(S, S)>,
     quality: Quality,
 }
 
@@ -267,9 +263,7 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleWord> CentroidHistogram<
             counts: [C::ZERO; CAPACITY],
             occupied: 0,
             samples: C::ZERO,
-            minimum: None,
-            maximum: None,
-            compressed: false,
+            extrema: None,
             quality: Quality::Complete,
             policy: PhantomData,
         }
@@ -299,9 +293,7 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleWord> CentroidHistogram<
         self.counts = [C::ZERO; CAPACITY];
         self.occupied = 0;
         self.samples = C::ZERO;
-        self.minimum = None;
-        self.maximum = None;
-        self.compressed = false;
+        self.extrema = None;
         self.quality = Quality::Complete;
     }
 
@@ -312,8 +304,14 @@ impl<const CAPACITY: usize, O, C: CounterWord, S: SampleWord> CentroidHistogram<
             counts: &self.counts,
             occupied: self.occupied,
             samples: self.samples,
-            minimum: self.minimum,
-            maximum: self.maximum,
+            minimum: match self.extrema {
+                Some((minimum, _)) => Some(minimum),
+                None => None,
+            },
+            maximum: match self.extrema {
+                Some((_, maximum)) => Some(maximum),
+                None => None,
+            },
             quality: self.quality,
         }
     }
@@ -326,9 +324,7 @@ impl<const CAPACITY: usize, O, C: Copy, S: Copy> CentroidHistogram<CAPACITY, O, 
             counts: self.counts,
             occupied: self.occupied,
             samples: self.samples,
-            minimum: self.minimum,
-            maximum: self.maximum,
-            compressed: self.compressed,
+            extrema: self.extrema,
             quality: self.quality,
         }
     }
@@ -338,9 +334,7 @@ impl<const CAPACITY: usize, O, C: Copy, S: Copy> CentroidHistogram<CAPACITY, O, 
         self.counts = delta.counts;
         self.occupied = delta.occupied;
         self.samples = delta.samples;
-        self.minimum = delta.minimum;
-        self.maximum = delta.maximum;
-        self.compressed = delta.compressed;
+        self.extrema = delta.extrema;
         self.quality = delta.quality;
     }
 }
@@ -423,7 +417,7 @@ c0nst::c0nst! {
                     Err(error) => return Err(error),
                 };
                 saturated |= merge_saturated;
-                self.compressed = true;
+                self.quality = Quality::from_flags(true, self.quality.is_saturated());
             }
             let mut insertion = 0_usize;
             if let (Some((active_centers, _)), Some((active_counts, _))) = (
@@ -549,16 +543,25 @@ c0nst::c0nst! {
                 Ok(flag) => flag,
                 Err(error) => return Err(error),
             };
-            next.minimum = Some(match next.minimum {
-                Some(current) if sample.at_or_above(current) => current,
-                _ => sample,
+            next.extrema = Some(match next.extrema {
+                Some((minimum, maximum)) => (
+                    if sample.at_or_above(minimum) {
+                        minimum
+                    } else {
+                        sample
+                    },
+                    if maximum.at_or_above(sample) {
+                        maximum
+                    } else {
+                        sample
+                    },
+                ),
+                None => (sample, sample),
             });
-            next.maximum = Some(match next.maximum {
-                Some(current) if current.at_or_above(sample) => current,
-                _ => sample,
-            });
-            next.quality =
-                Quality::from_flags(next.compressed, self.quality.is_saturated() || saturated);
+            next.quality = Quality::from_flags(
+                next.quality.is_approximate(),
+                self.quality.is_saturated() || saturated,
+            );
             Ok(next.as_delta())
         }
 
@@ -579,7 +582,10 @@ c0nst::c0nst! {
                 return Err(Error::InvalidConfiguration);
             };
             let mut next = *self;
-            next.compressed |= newer.compressed;
+            next.quality = Quality::from_flags(
+                self.quality.is_approximate() || newer.quality.is_approximate(),
+                self.quality.is_saturated(),
+            );
             let mut saturated = self.quality.is_saturated() || newer.quality.is_saturated();
             let mut c_rest = newer_centers;
             let mut n_rest = newer_counts;
@@ -592,17 +598,23 @@ c0nst::c0nst! {
                 c_rest = c_tail;
                 n_rest = n_tail;
             }
-            next.minimum = match (self.minimum, newer.minimum) {
-                (Some(left), Some(right)) => Some(if right.at_or_above(left) { left } else { right }),
+            next.extrema = match (self.extrema, newer.extrema) {
+                (Some((left_min, left_max)), Some((right_min, right_max))) => Some((
+                    if right_min.at_or_above(left_min) {
+                        left_min
+                    } else {
+                        right_min
+                    },
+                    if left_max.at_or_above(right_max) {
+                        left_max
+                    } else {
+                        right_max
+                    },
+                )),
                 (Some(left), None) => Some(left),
                 (None, right) => right,
             };
-            next.maximum = match (self.maximum, newer.maximum) {
-                (Some(left), Some(right)) => Some(if left.at_or_above(right) { left } else { right }),
-                (Some(left), None) => Some(left),
-                (None, right) => right,
-            };
-            next.quality = Quality::from_flags(next.compressed, saturated);
+            next.quality = Quality::from_flags(next.quality.is_approximate(), saturated);
             Ok(next.as_delta())
         }
     }
@@ -809,8 +821,8 @@ mod tests {
 
     fn centroids_every_case<S: SampleWord>() {
         let (lo, hi) = (raw(S::MIN), raw(S::MAX));
-        for seed in [5, 23] {
-            let samples = stream(lo, hi, 180, seed);
+        for seed in [5, 23, 99] {
+            let samples = stream(lo, hi, 300, seed);
             let mut histogram = CentroidHistogram::<6, Checked, u32, S>::new();
             let mut model = CentroidModel::new(6);
             for &x in &samples {
@@ -925,8 +937,7 @@ mod tests {
         checked.counts[0] = u32::MAX;
         checked.occupied = 1;
         checked.samples = u32::MAX;
-        checked.minimum = Some(0);
-        checked.maximum = Some(0);
+        checked.extrema = Some((0, 0));
         let before = checked;
         assert_eq!(checked.update(0), Err(Error::Overflow));
         assert_eq!(checked, before);

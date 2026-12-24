@@ -292,37 +292,59 @@ const fn insert_warmup(markers: &mut [i64; 5], retained: u64, sample_q16: i64) {
 }
 
 c0nst::c0nst! {
+    /// The direction marker `MARKER` (1 to 3) moves in, if any.
     #[inline(always)]
-    #[allow(clippy::question_mark, clippy::too_many_arguments)]
-    c0nst fn step_marker<const NARROW: bool, C: [c0nst] CounterWord>(
+    c0nst fn marker_step<C: [c0nst] CounterWord, const MARKER: usize>(
         desired_denominator: u128,
         desired: u128,
-        lower_pos: C::NonZero,
-        pos: &mut C::NonZero,
-        upper_pos: C::NonZero,
-        lower_marker: i64,
-        marker: &mut i64,
-        upper_marker: i64,
-    ) -> Result<(), Error> {
+        positions: &[C::NonZero; 5],
+    ) -> Option<Step> {
+        let [p0, p1, p2, p3, p4] = *positions;
+        let (lower_pos, pos, upper_pos) = match MARKER {
+            1 => (p0, p1, p2),
+            2 => (p1, p2, p3),
+            _ => (p2, p3, p4),
+        };
         let p_low = C::nonzero_get(lower_pos).to_u64();
-        let p_cur = C::nonzero_get(*pos).to_u64();
+        let p_cur = C::nonzero_get(pos).to_u64();
         let p_high = C::nonzero_get(upper_pos).to_u64();
         // `desired < 2^97` and `p_cur * desired_denominator < 2^97`, so both fit `i128`.
         let actual_scaled = (p_cur as u128) * desired_denominator;
         let delta = (desired as i128) - (actual_scaled as i128);
         let threshold = desired_denominator as i128;
-        let spacing_up = p_high - p_cur;
-        let spacing_down = p_cur - p_low;
-        let step = if delta >= threshold && spacing_up > 1 {
-            Step::Up
-        } else if delta <= -threshold && spacing_down > 1 {
-            Step::Down
+        if delta >= threshold && p_high - p_cur > 1 {
+            Some(Step::Up)
+        } else if delta <= -threshold && p_cur - p_low > 1 {
+            Some(Step::Down)
         } else {
-            return Ok(());
+            None
+        }
+    }
+
+    /// Moves marker `MARKER` (1 to 3) one position in `step`'s direction, to its parabolic height
+    /// or, when that leaves the neighbours, its linear one.
+    #[cfg_attr(target_arch = "avr", inline(never))]
+    #[cfg_attr(not(target_arch = "avr"), inline(always))]
+    #[allow(clippy::question_mark)]
+    c0nst fn adjust_marker<const NARROW: bool, C: [c0nst] CounterWord, const MARKER: usize>(
+        markers: &mut [i64; 5],
+        positions: &mut [C::NonZero; 5],
+        step: Step,
+    ) -> Result<(), Error> {
+        // Out-of-line &mut workaround for AVR code-size and stack-arg bug (llvm#240184).
+        let [m0, m1, m2, m3, m4] = markers;
+        let [p0, p1, p2, p3, p4] = positions;
+        let (lower_marker, marker, upper_marker, lower_pos, pos, upper_pos) = match MARKER {
+            1 => (*m0, m1, *m2, *p0, p1, *p2),
+            2 => (*m1, m2, *m3, *p1, p2, *p3),
+            _ => (*m2, m3, *m4, *p2, p3, *p4),
         };
+        let p_low = C::nonzero_get(lower_pos).to_u64();
+        let p_cur = C::nonzero_get(*pos).to_u64();
+        let p_high = C::nonzero_get(upper_pos).to_u64();
         // `1 <= p_low < p_cur < p_high`, so both spacings are `>= 1`.
-        let above = NonZeroU64::MIN.saturating_add(spacing_up - 1);
-        let below = NonZeroU64::MIN.saturating_add(spacing_down - 1);
+        let above = NonZeroU64::MIN.saturating_add(p_high - p_cur - 1);
+        let below = NonZeroU64::MIN.saturating_add(p_cur - p_low - 1);
         let candidate = match parabolic::<NARROW>([lower_marker, *marker, upper_marker], below, above, step) {
             Ok(candidate) => candidate,
             Err(error) => return Err(error),
@@ -340,6 +362,19 @@ c0nst::c0nst! {
             Step::Down => <C as crate::sealed::CounterWord>::step_down_bounded(*pos),
         };
         Ok(())
+    }
+
+    #[inline(always)]
+    c0nst fn step_marker<const NARROW: bool, C: [c0nst] CounterWord, const MARKER: usize>(
+        desired_denominator: u128,
+        desired: u128,
+        markers: &mut [i64; 5],
+        positions: &mut [C::NonZero; 5],
+    ) -> Result<(), Error> {
+        match marker_step::<C, MARKER>(desired_denominator, desired, positions) {
+            Some(step) => adjust_marker::<NARROW, C, MARKER>(markers, positions, step),
+            None => Ok(()),
+        }
     }
 
     #[inline(always)]
@@ -368,7 +403,9 @@ c0nst::c0nst! {
         let rq = (retained as u128) * q;
         let d1 = desired_denominator + rq;
         let d2 = desired_denominator + 2 * rq;
-        let d3 = ((retained as u128) + 2) * d + rq;
+        // Add in `u64` with carry for AVR `u128` constant-add bug (llvm#240185).
+        let (low, carry) = retained.overflowing_add(2);
+        let d3 = ((low as u128) | ((carry as u128) << 64)) * d + rq;
 
         let [m0, m1, m2, m3, m4] = markers;
         let k = if sample_q16 < *m0 {
@@ -388,7 +425,7 @@ c0nst::c0nst! {
         };
 
         // `1 == p0 < p1 < p2 < p3 < p4 == samples < C::MAX`, so incrementing `(k + 1)..5` stays `<= C::MAX`.
-        let [p0, p1, p2, p3, p4] = positions;
+        let [_, p1, p2, p3, p4] = positions;
         if k == 0 {
             *p1 = <C as crate::sealed::CounterWord>::step_up_bounded(*p1);
         }
@@ -400,15 +437,15 @@ c0nst::c0nst! {
         }
         *p4 = <C as crate::sealed::CounterWord>::step_up_bounded(*p4);
 
-        match step_marker::<NARROW, C>(desired_denominator, d1, *p0, p1, *p2, *m0, m1, *m2) {
+        match step_marker::<NARROW, C, 1>(desired_denominator, d1, markers, positions) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        match step_marker::<NARROW, C>(desired_denominator, d2, *p1, p2, *p3, *m1, m2, *m3) {
+        match step_marker::<NARROW, C, 2>(desired_denominator, d2, markers, positions) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
-        match step_marker::<NARROW, C>(desired_denominator, d3, *p2, p3, *p4, *m2, m3, *m4) {
+        match step_marker::<NARROW, C, 3>(desired_denominator, d3, markers, positions) {
             Ok(()) => {}
             Err(error) => return Err(error),
         }
@@ -416,7 +453,8 @@ c0nst::c0nst! {
         Ok(())
     }
 
-    #[inline(never)]
+    #[cfg_attr(target_arch = "avr", inline(always))]
+    #[cfg_attr(not(target_arch = "avr"), inline(never))]
     #[allow(clippy::question_mark)]
     c0nst fn ingest_q16<C: [c0nst] CounterWord>(
         quantile: Quantile,
@@ -425,6 +463,7 @@ c0nst::c0nst! {
         positions: &mut [C::NonZero; 5],
         sample_q16: i64,
     ) -> Result<(), Error> {
+        // Out of line per counter word except on AVR (stack-arg bug llvm#240184).
         let mut next_samples = *samples;
         let mut next_markers = *markers_q16;
         let mut next_positions = *positions;
@@ -525,7 +564,7 @@ c0nst::c0nst! {
         #[allow(clippy::question_mark)]
         fn prepare(&self, sample: S) -> Result<Self::Delta, Error> {
             let mut next = *self;
-            match advance_q16::<false, C>(
+            match advance_q16::<true, C>(
                 next.quantile,
                 &mut next.samples,
                 &mut next.markers_q16,
@@ -690,27 +729,27 @@ mod tests {
                 .map(|i| min + span * i / (len - 1))
                 .collect::<Vec<_>>()
         };
-        let mut regime = vec![min + span / 10; 120];
-        regime.extend(vec![max - span / 10; 120]);
-        let mut impulse = vec![mid; 100];
-        impulse[40] = max;
-        impulse[70] = min;
+        let mut regime = vec![min + span / 10; 300];
+        regime.extend(vec![max - span / 10; 300]);
+        let mut impulse = vec![mid; 200];
+        impulse[100] = max;
+        impulse[150] = min;
         vec![
             vec![max, min, max, min, max],
             vec![min; 5],
             vec![max; 5],
             vec![min, min, max, max, mid],
             vec![max, mid, min],
-            (0..300)
+            (0..1000)
                 .map(|i| if i % 2 == 0 { min } else { max })
                 .collect(),
-            vec![mid; 150],
-            (0..150).map(|i| mid + i % 2).collect(),
-            ramp(200),
-            ramp(200).into_iter().rev().collect(),
+            vec![mid; 400],
+            (0..400).map(|i| mid + i % 2).collect(),
+            ramp(500),
+            ramp(500).into_iter().rev().collect(),
             regime,
             impulse,
-            random(400),
+            random(2000),
         ]
     }
 
@@ -838,6 +877,24 @@ mod tests {
             i16_snaps
         );
         assert_eq!(unreduced_q.numerator(), 1 << 30);
+    }
+
+    /// At a 32-bit word the parabolic products reach far past `i64`: alternating extremes put the
+    /// height differences near `2^48` with positions in the thousands.
+    #[test]
+    fn thirty_two_bit_extremes_stay_inside_the_wide_steps() {
+        let values: Vec<i128> = (0..20_000)
+            .map(|i| match i % 3 {
+                0 => i128::from(i32::MIN),
+                1 => i128::from(i32::MAX),
+                _ => i128::from(i32::MAX) - i128::from(i as u32 * 7919 % 1_000_000),
+            })
+            .collect();
+        let unsigned: Vec<i128> = values.iter().map(|x| x - i128::from(i32::MIN)).collect();
+        for quantile in QUANTILES {
+            check_word::<i32>(&values, quantile, |x| x as i32);
+            check_word::<u32>(&unsigned, quantile, |x| x as u32);
+        }
     }
 
     #[test]
@@ -1128,6 +1185,93 @@ mod tests {
         let before = m3_ovf;
         assert_eq!(m3_ovf.update(0), Err(Error::Overflow));
         assert_eq!(m3_ovf, before);
+    }
+
+    /// The slot's `prepare` takes the `i64` division whenever both operands fit; this replays every
+    /// stream, word and quantile through it and through the `i128`-only step, and also the
+    /// long-run states whose products leave `i64`.
+    #[test]
+    fn the_slot_step_matches_the_wide_only_step() {
+        fn wide_step<S: P2Word, C: CounterWord>(
+            mut wide: P2Quantile<C, S>,
+            sample: S,
+        ) -> Result<P2Quantile<C, S>, Error> {
+            super::advance_q16::<false, C>(
+                wide.quantile,
+                &mut wide.samples,
+                &mut wide.markers_q16,
+                &mut wide.positions,
+                sample.to_i64() << 16,
+            )
+            .map(|()| wide)
+        }
+        fn replay<S: P2Word, C: CounterWord>(
+            start: P2Quantile<C, S>,
+            samples: impl Iterator<Item = S>,
+        ) {
+            let (mut slot, mut wide) = (start, start);
+            for (index, sample) in samples.enumerate() {
+                let narrow = <P2Quantile<C, S> as Slot<S>>::prepare(&slot, sample);
+                match (narrow, wide_step(wide, sample)) {
+                    (Ok(delta), Ok(next)) => {
+                        <P2Quantile<C, S> as Slot<S>>::commit(&mut slot, delta);
+                        wide = next;
+                        assert_eq!(slot, wide, "sample {index}");
+                    }
+                    (Err(a), Err(b)) => assert_eq!(a, b, "sample {index}"),
+                    (a, b) => panic!("sample {index}: {:?} against {:?}", a.err(), b.err()),
+                }
+            }
+        }
+        macro_rules! run_word {
+            ($word:ty, $raw:ty, $from:expr) => {{
+                let (min, max) = (i128::from(<$raw>::MIN), i128::from(<$raw>::MAX));
+                let from: fn($raw) -> $word = $from;
+                for values in streams(min, max) {
+                    for (numerator, denominator) in QUANTILES {
+                        let quantile = Quantile::new(numerator, denominator).unwrap();
+                        let start = P2Quantile::<u32, $word>::new(quantile).unwrap();
+                        replay(
+                            start,
+                            values.iter().map(|&v| from(<$raw>::try_from(v).unwrap())),
+                        );
+                    }
+                }
+            }};
+        }
+        run_word!(i8, i8, |v| v);
+        run_word!(i16, i16, |v| v);
+        run_word!(i32, i32, |v| v);
+        run_word!(u8, u8, |v| v);
+        run_word!(u16, u16, |v| v);
+        run_word!(u32, u32, |v| v);
+        run_word!(FixedI8<U4>, i8, FixedI8::from_bits);
+        run_word!(FixedI16<U8>, i16, FixedI16::from_bits);
+        run_word!(FixedI32<U16>, i32, FixedI32::from_bits);
+        run_word!(FixedU8<U4>, u8, FixedU8::from_bits);
+        run_word!(FixedU16<U8>, u16, FixedU16::from_bits);
+        run_word!(FixedU32<U16>, u32, FixedU32::from_bits);
+
+        let extremes = [i32::MIN, i32::MAX, 0, i32::MAX - 7919, i32::MIN + 1];
+        for (numerator, denominator) in QUANTILES {
+            let start = long_run_word::<i32>(
+                numerator,
+                denominator,
+                u32::MAX - 64,
+                [-(1 << 31), -(1 << 20), 0, 1 << 20, (1 << 31) - 1],
+            );
+            replay(start, extremes.iter().copied().cycle().take(60));
+        }
+        for heights in [
+            [0, 1, 2, 3, 4],
+            [i64::from(i32::MIN), -1, 0, 1, i64::from(i32::MAX)],
+        ] {
+            let start = u64_median_at::<i32>(
+                [1, 1 << 40, 1 << 41, (1 << 42) - 1, 1 << 42],
+                heights.map(|h| h << 16),
+            );
+            replay(start, extremes.iter().copied().cycle().take(40));
+        }
     }
 
     #[test]

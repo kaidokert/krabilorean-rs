@@ -752,26 +752,22 @@ const fn wide_coefficients(
         return (None, None);
     }
 
-    let c3 = SignedWide::new(s3_negative, s3.wrapping_mul_u128(n2))
+    let c3 = SignedWide::new(s3_negative, mul_u128(s3, n2))
         .combine(
             SignedWide::new(
                 s1_negative,
-                U256::widening_mul(n.wrapping_mul(s1).wrapping_mul(3), sum_of_squares),
+                widening_mul(n.wrapping_mul(s1).wrapping_mul(3), sum_of_squares),
             ),
             false,
         )
         .combine(
-            SignedWide::new(
-                s1_negative,
-                U256::widening_mul(s1_2, s1).wrapping_mul_u128(2),
-            ),
+            SignedWide::new(s1_negative, mul_u128(widening_mul(s1_2, s1), 2)),
             true,
         );
 
     let root_q16 = isqrt(c2 << 32);
     let skew_magnitude = bounded_quotient(
-        c3.magnitude.wrapping_shl(32),
-        U256::widening_mul(c2, root_q16),
+        &mut [c3.magnitude.wrapping_shl(32), widening_mul(c2, root_q16)],
         32,
     ) as i32;
     let skewness = if c3.negative {
@@ -784,31 +780,59 @@ const fn wide_coefficients(
         return (Some(skewness), None);
     }
     let n3 = n2.wrapping_mul(n);
-    let c4 = SignedWide::new(false, sum_of_fourth_powers.wrapping_mul_u128(n3))
+    let c4 = SignedWide::new(false, mul_u128(sum_of_fourth_powers, n3))
         .combine(
             SignedWide::new(
                 s1_negative != s3_negative,
-                s3.wrapping_mul_u128(n2.wrapping_mul(s1).wrapping_mul(4)),
+                mul_u128(s3, n2.wrapping_mul(s1).wrapping_mul(4)),
             ),
             false,
         )
         .combine(
             SignedWide::new(
                 false,
-                U256::widening_mul(s1_2, sum_of_squares).wrapping_mul_u128(n.wrapping_mul(6)),
+                mul_u128(widening_mul(s1_2, sum_of_squares), n.wrapping_mul(6)),
             ),
             true,
         )
         .combine(
-            SignedWide::new(false, U256::widening_mul(s1_2, s1_2).wrapping_mul_u128(3)),
+            SignedWide::new(false, mul_u128(widening_mul(s1_2, s1_2), 3)),
             false,
         );
     let kurtosis_q16 = bounded_quotient(
-        c4.magnitude.wrapping_shl(16),
-        U256::widening_mul(c2, c2),
+        &mut [c4.magnitude.wrapping_shl(16), widening_mul(c2, c2)],
         32,
     ) as i32;
     (Some(skewness), Some(kurtosis_q16.wrapping_sub(3 << 16)))
+}
+
+/// `left * right` as a `U256`, through [`widening_mul_in_place`].
+#[inline(always)]
+const fn widening_mul(left: u128, right: u128) -> U256 {
+    let mut words = [left, right];
+    widening_mul_in_place(&mut words);
+    let [low, high] = words;
+    U256 { high, low }
+}
+
+/// `value * factor` modulo `2^256`, with the low word's product through [`widening_mul_in_place`].
+#[inline(always)]
+const fn mul_u128(value: U256, factor: u128) -> U256 {
+    let low = widening_mul(value.low, factor);
+    U256 {
+        high: value.high.wrapping_mul(factor).wrapping_add(low.high),
+        low: low.low,
+    }
+}
+
+/// Replaces `[left, right]` with the low and high words of `left * right`.
+#[cfg_attr(target_arch = "avr", inline(never))]
+#[cfg_attr(not(target_arch = "avr"), inline(always))]
+const fn widening_mul_in_place(words: &mut [u128; 2]) {
+    // Out-of-line &mut workaround for AVR code-size and stack-arg bug (llvm#240184).
+    let [left, right] = *words;
+    let product = U256::widening_mul(left, right);
+    *words = [product.low, product.high];
 }
 
 /// `floor(numerator * 2^16 / denominator)` for `numerator / denominator < 2^16`.
@@ -844,9 +868,9 @@ mod tests {
     use super::{
         HigherMomentWord, HigherMoments, HigherMomentsSnapshot, I256,
         MAX_PROVEN_HIGHER_MOMENT_SAMPLES, MergeSlot, SignedWide, Slot, U256, add_signed_wide,
-        add_wide, fourth_term_bits, higher_moment_power_sum_bits, ratio_uq16,
+        add_wide, fourth_term_bits, higher_moment_power_sum_bits, mul_u128, ratio_uq16,
         shifted_second_term_bits, shifted_third_term_bits, standardized_coefficients,
-        wide_coefficients,
+        wide_coefficients, widening_mul,
     };
     use crate::policy::{Checked, CounterWord, OverflowPolicy, Saturating};
     use crate::sample::SampleWord;
@@ -1177,7 +1201,7 @@ mod tests {
         let mid = min + span / 2;
         let mut random = Vec::new();
         let mut state = 0x9E37_79B9_7F4A_7C15_u64;
-        for _ in 0..32 {
+        for _ in 0..48 {
             state = state
                 .wrapping_mul(6_364_136_223_846_793_005)
                 .wrapping_add(1_442_695_040_888_963_407);
@@ -1186,39 +1210,39 @@ mod tests {
         vec![
             (
                 "alternating extremes",
-                (0..16)
+                (0..24)
                     .map(|i| if i % 2 == 0 { min } else { max })
                     .collect(),
             ),
             ("one impulse at maximum", {
-                let mut v = vec![min; 15];
+                let mut v = vec![min; 31];
                 v.push(max);
                 v
             }),
             ("one impulse at minimum", {
-                let mut v = vec![max; 15];
+                let mut v = vec![max; 31];
                 v.push(min);
                 v
             }),
-            ("constant maximum", vec![max; 7]),
-            ("constant minimum", vec![min; 7]),
+            ("constant maximum", vec![max; 9]),
+            ("constant minimum", vec![min; 9]),
             (
                 "near-constant at maximum",
-                (0..13).map(|i| max - i64::from(i % 3 == 0)).collect(),
+                (0..17).map(|i| max - i64::from(i % 3 == 0)).collect(),
             ),
             (
                 "near-constant at mid-range",
-                (0..13).map(|i| mid + i64::from(i % 5 == 0)).collect(),
+                (0..17).map(|i| mid + i64::from(i % 5 == 0)).collect(),
             ),
             (
                 "ramp over span",
-                (0..17).map(|i| min + span / 16 * i).collect(),
+                (0..33).map(|i| min + span / 32 * i).collect(),
             ),
             (
                 "regime change",
-                (0..20)
+                (0..32)
                     .map(|i| {
-                        if i < 12 {
+                        if i < 20 {
                             mid
                         } else {
                             max - i64::from(i % 2 == 1)
@@ -1315,6 +1339,30 @@ mod tests {
 
         run_policy::<S, Checked>(&values, &expected, larger, other);
         run_policy::<S, Saturating>(&values, &expected, larger, other);
+    }
+
+    #[test]
+    fn out_of_line_products_match_the_wide_type() {
+        let a = U256 {
+            high: 3,
+            low: u128::MAX,
+        };
+        assert_eq!(mul_u128(a, 6), a.checked_mul_u128(6).unwrap());
+        assert_eq!(
+            mul_u128(U256::MAX, 2),
+            U256 {
+                high: u128::MAX,
+                low: u128::MAX - 1,
+            }
+        );
+        for (left, right) in [
+            (0, u128::MAX),
+            (u128::MAX, u128::MAX),
+            (1 << 64, 1 << 64),
+            (3, 5),
+        ] {
+            assert_eq!(widening_mul(left, right), U256::widening_mul(left, right));
+        }
     }
 
     #[test]

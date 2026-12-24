@@ -124,15 +124,6 @@ impl U256 {
         }
     }
 
-    #[inline]
-    pub(crate) const fn wrapping_mul_u128(self, factor: u128) -> Self {
-        let low = Self::widening_mul(self.low, factor);
-        Self {
-            high: self.high.wrapping_mul(factor).wrapping_add(low.high),
-            low: low.low,
-        }
-    }
-
     /// `self << shift` modulo `2^256` for `shift < 128`.
     #[inline]
     pub(crate) const fn wrapping_shl(self, shift: u32) -> Self {
@@ -278,10 +269,13 @@ impl From<i128> for I256 {
     }
 }
 
-/// `floor(numerator / denominator)` for `denominator != 0`, `bits <= 64`, and quotient `< 2^bits`.
-#[inline]
-pub(crate) const fn bounded_quotient(numerator: U256, denominator: U256, bits: u32) -> u64 {
-    let mut remainder = numerator;
+/// Replaces `[numerator, denominator]` (`denominator != 0`, `bits <= 64`, quotient `< 2^bits`) with
+/// `[remainder, denominator]` and returns `floor(numerator / denominator)`.
+#[cfg_attr(target_arch = "avr", inline(never))]
+#[cfg_attr(not(target_arch = "avr"), inline)]
+pub(crate) const fn bounded_quotient(operands: &mut [U256; 2], bits: u32) -> u64 {
+    // Out-of-line &mut workaround for AVR code-size and stack-arg bug (llvm#240184).
+    let [remainder, denominator] = operands;
     let mut quotient = 0_u64;
     let mut step = bits;
     while step > 0 {
@@ -289,7 +283,7 @@ pub(crate) const fn bounded_quotient(numerator: U256, denominator: U256, bits: u
         if let Some(part) = denominator.shl_exact(step)
             && let Some(rest) = remainder.checked_sub(part)
         {
-            remainder = rest;
+            *remainder = rest;
             quotient |= 1_u64.wrapping_shl(step);
         }
     }
@@ -457,20 +451,35 @@ mod tests {
 
     #[test]
     fn bounded_quotient_floors_up_to_requested_bits() {
+        fn quotient(numerator: U256, denominator: U256, bits: u32) -> (u64, U256) {
+            let mut operands = [numerator, denominator];
+            let quotient = bounded_quotient(&mut operands, bits);
+            assert_eq!(operands[1], denominator);
+            (quotient, operands[0])
+        }
         let ten = U256::from_u128(10);
-        assert_eq!(bounded_quotient(U256::from_u128(99), ten, 32), 9);
-        assert_eq!(bounded_quotient(U256::from_u128(100), ten, 32), 10);
         assert_eq!(
-            bounded_quotient(U256::from_u128((10 << 32) - 1), ten, 32),
-            u64::from(u32::MAX)
+            quotient(U256::from_u128(99), ten, 32),
+            (9, U256::from_u128(9))
+        );
+        assert_eq!(quotient(U256::from_u128(100), ten, 32), (10, U256::ZERO));
+        assert_eq!(
+            quotient(U256::from_u128((10 << 32) - 1), ten, 32),
+            (u64::from(u32::MAX), U256::from_u128(9))
         );
         let huge = U256 {
             high: 1 << 100,
             low: 7,
         };
-        assert_eq!(bounded_quotient(huge, huge, 32), 1);
-        assert_eq!(bounded_quotient(U256::from_u128(5), huge, 32), 0);
-        assert_eq!(bounded_quotient(U256::from_u128(5), ten, 0), 0);
+        assert_eq!(quotient(huge, huge, 32), (1, U256::ZERO));
+        assert_eq!(
+            quotient(U256::from_u128(5), huge, 32),
+            (0, U256::from_u128(5))
+        );
+        assert_eq!(
+            quotient(U256::from_u128(5), ten, 0),
+            (0, U256::from_u128(5))
+        );
     }
 
     #[test]
@@ -488,18 +497,10 @@ mod tests {
             }),
             U256 { high: 2, low: 0 }
         );
-        assert_eq!(a.wrapping_mul_u128(6), a.checked_mul_u128(6).unwrap());
         assert_eq!(a.wrapping_shl(5), a.shl_exact(5).unwrap());
         assert_eq!(a.wrapping_shl(0), a);
         assert_eq!(U256::MAX.wrapping_add(one), U256::ZERO);
         assert_eq!(U256::ZERO.wrapping_sub(one), U256::MAX);
-        assert_eq!(
-            U256::MAX.wrapping_mul_u128(2),
-            U256 {
-                high: u128::MAX,
-                low: u128::MAX - 1,
-            }
-        );
         assert_eq!(
             U256 {
                 high: 1 << 127,

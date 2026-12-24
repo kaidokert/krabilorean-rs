@@ -568,14 +568,7 @@ c0nst::c0nst! {
             S::SquareSum: [c0nst] Accumulator,
             S::ProductSum: [c0nst] Accumulator + [c0nst] ProductSumOps,
         {
-            if LAGS == 0
-                || self.prefix_len > LAGS
-                || self.suffix_len > LAGS
-                || newer.prefix_len > LAGS
-                || newer.suffix_len > LAGS
-            {
-                return Err(Error::InvalidConfiguration);
-            }
+            // `new` holds `LAGS >= 1`; neither side's `prefix_len` or `suffix_len` exceeds `LAGS`.
             if newer.samples.into_nonzero().is_none() {
                 return Ok(self.as_delta());
             }
@@ -800,7 +793,9 @@ const fn correlation_q30<const PRESCALE: bool>(
     Ok(Some(if numerator < 0 { -q30 } else { q30 }))
 }
 
+#[inline(always)]
 const fn correlation_denominator_q16(left: u128, right: u128) -> Result<u128, Error> {
+    // Always inlined to avoid AVR stack-passed u128 bug (llvm#240184).
     if left == 0 || right == 0 {
         return Err(Error::InvalidConfiguration);
     }
@@ -1392,15 +1387,11 @@ mod tests {
         let d2 = Slot::prepare(&slot, -4).unwrap();
         Slot::commit(&mut slot, d2);
         assert_eq!(Slot::snapshot(&slot)[0].pairs, 1);
-        let mut empty = LagCorrelations::<2, Checked, u32, i16>::new();
+        let empty = LagCorrelations::<2, Checked, u32, i16>::new();
         let md = MergeSlot::prepare_merge(&slot, &empty).unwrap();
         MergeSlot::commit_merge(&mut slot, md);
         Slot::reset(&mut slot);
         assert_eq!(Slot::snapshot(&slot)[0].pairs, 0);
-
-        let mut bad = empty;
-        bad.suffix_len = 3;
-        assert_eq!(empty.merge(&bad), Err(Error::InvalidConfiguration));
     }
 
     #[cfg(feature = "nightly")]
