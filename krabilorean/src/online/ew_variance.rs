@@ -187,6 +187,15 @@ impl<const ALPHA_SHIFT: u32, const FRACTIONAL_BITS: u32, R, O, C: CounterWord, S
         ew_variance_format_descriptor::<S, C>(ALPHA_SHIFT, FRACTIONAL_BITS)
     }
 
+    /// Accepted sample count, zero before the first sample.
+    #[cfg(feature = "capture")]
+    pub(crate) const fn samples(&self) -> C
+    where
+        C: Copy,
+    {
+        self.samples
+    }
+
     /// Clears all weighted state.
     pub const fn reset(&mut self) {
         self.samples = C::ZERO;

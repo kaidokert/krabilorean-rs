@@ -125,6 +125,18 @@ enum Phase {
     Cooling { spent_at: u32 },
 }
 
+/// A gate with no clock is always open, so the clock and phase share one value and the unclocked
+/// state takes a spare tag of `Phase`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum State {
+    Unclocked,
+    Clocked { clock: u32, phase: Phase },
+}
+
+const _: () = assert!(
+    core::mem::size_of::<State>() == core::mem::size_of::<Phase>() + core::mem::size_of::<u32>()
+);
+
 /// Constant-time minimum-spacing gate over caller-supplied wrapping `u32` ticks.
 ///
 /// Adopts the first `now` as open, accepts forward steps in `0..=MAX_TIME_STEP_TICKS`, and
@@ -133,8 +145,7 @@ enum Phase {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TimeGate<C> {
     config: TimeGateConfig,
-    clock: Option<u32>,
-    phase: Phase,
+    state: State,
     counters: GateCounters<C>,
 }
 
@@ -143,8 +154,7 @@ impl<C: CounterWord> TimeGate<C> {
     pub const fn new(config: TimeGateConfig) -> Self {
         Self {
             config,
-            clock: None,
-            phase: Phase::Open,
+            state: State::Unclocked,
             counters: GateCounters::ZERO,
         }
     }
@@ -153,11 +163,10 @@ impl<C: CounterWord> TimeGate<C> {
     /// [`Self::abort`].
     pub fn begin(&mut self, now: u32) -> Result<GateDecision, GateError> {
         let phase = self.phase_at(now)?;
-        self.clock = Some(now);
-        self.phase = phase;
+        self.set(now, phase);
         let decision = self.decide(now);
         if decision == GateDecision::Granted {
-            self.phase = Phase::Pending;
+            self.set(now, Phase::Pending);
         }
         Ok(decision)
     }
@@ -166,22 +175,25 @@ impl<C: CounterWord> TimeGate<C> {
     ///
     /// If this fails with [`GateError::TimeWentBackward`] the attempt stays pending.
     pub fn commit(&mut self, now: u32) -> Result<(), GateError> {
-        if self.phase != Phase::Pending {
+        if !self.is_pending() {
             return Err(GateError::NoPendingAttempt);
         }
         self.phase_at(now)?;
-        self.clock = Some(now);
-        self.phase = Phase::Cooling { spent_at: now };
+        self.set(now, Phase::Cooling { spent_at: now });
         increment(&mut self.counters.committed, &mut self.counters.quality);
         Ok(())
     }
 
     /// Releases the permit from [`Self::begin`] unspent; takes no timestamp.
     pub fn abort(&mut self) -> Result<(), GateError> {
-        if self.phase != Phase::Pending {
+        let State::Clocked {
+            clock,
+            phase: Phase::Pending,
+        } = self.state
+        else {
             return Err(GateError::NoPendingAttempt);
-        }
-        self.phase = Phase::Open;
+        };
+        self.set(clock, Phase::Open);
         increment(&mut self.counters.aborted, &mut self.counters.quality);
         Ok(())
     }
@@ -189,11 +201,10 @@ impl<C: CounterWord> TimeGate<C> {
     /// Requests a permit and, if granted, spends it now whatever the attempt's outcome.
     pub fn try_spend(&mut self, now: u32) -> Result<GateDecision, GateError> {
         let phase = self.phase_at(now)?;
-        self.clock = Some(now);
-        self.phase = phase;
+        self.set(now, phase);
         let decision = self.decide(now);
         if decision == GateDecision::Granted {
-            self.phase = Phase::Cooling { spent_at: now };
+            self.set(now, Phase::Cooling { spent_at: now });
             increment(&mut self.counters.committed, &mut self.counters.quality);
         }
         Ok(decision)
@@ -202,8 +213,7 @@ impl<C: CounterWord> TimeGate<C> {
     /// Advances the gate to `now` without requesting anything or changing any counter.
     pub fn observe(&mut self, now: u32) -> Result<GateStatus, GateError> {
         let phase = self.phase_at(now)?;
-        self.clock = Some(now);
-        self.phase = phase;
+        self.set(now, phase);
         Ok(match phase {
             Phase::Open => GateStatus::Open,
             Phase::Pending => GateStatus::Pending,
@@ -216,10 +226,11 @@ impl<C: CounterWord> TimeGate<C> {
     /// Replaces the gate's clock after a discontinuity; restarts any active cooldown from `now`
     /// while preserving `Open` or `Pending` phases.
     pub fn resync(&mut self, now: u32) {
-        self.clock = Some(now);
-        if let Phase::Cooling { .. } = self.phase {
-            self.phase = Phase::Cooling { spent_at: now };
-        }
+        let phase = match self.phase() {
+            Phase::Cooling { .. } => Phase::Cooling { spent_at: now },
+            phase => phase,
+        };
+        self.set(now, phase);
         increment(&mut self.counters.resyncs, &mut self.counters.quality);
     }
 
@@ -240,19 +251,36 @@ impl<C: CounterWord> TimeGate<C> {
 
     /// Whether an attempt awaits [`Self::commit`] or [`Self::abort`].
     pub const fn is_pending(&self) -> bool {
-        matches!(self.phase, Phase::Pending)
+        matches!(
+            self.state,
+            State::Clocked {
+                phase: Phase::Pending,
+                ..
+            }
+        )
+    }
+
+    const fn phase(&self) -> Phase {
+        match self.state {
+            State::Unclocked => Phase::Open,
+            State::Clocked { phase, .. } => phase,
+        }
+    }
+
+    const fn set(&mut self, clock: u32, phase: Phase) {
+        self.state = State::Clocked { clock, phase };
     }
 
     /// The phase at `now`, with an expired cooldown retired. Retiring it at the first time past its
     /// deadline keeps its elapsed time below one wrap: it is under the interval before that time,
     /// and the step to that time is at most `MAX_TIME_STEP_TICKS`.
     fn phase_at(&self, now: u32) -> Result<Phase, GateError> {
-        if let Some(clock) = self.clock
+        if let State::Clocked { clock, .. } = self.state
             && now.wrapping_sub(clock) > MAX_TIME_STEP_TICKS
         {
             return Err(GateError::TimeWentBackward { clock, now });
         }
-        Ok(match self.phase {
+        Ok(match self.phase() {
             Phase::Cooling { spent_at }
                 if now.wrapping_sub(spent_at) >= self.config.interval_ticks() =>
             {
@@ -264,8 +292,9 @@ impl<C: CounterWord> TimeGate<C> {
 
     /// Counts and returns the answer to a request in the current phase.
     fn decide(&mut self, now: u32) -> GateDecision {
+        let phase = self.phase();
         let quality = &mut self.counters.quality;
-        match self.phase {
+        match phase {
             Phase::Open => {
                 increment(&mut self.counters.granted, quality);
                 GateDecision::Granted
