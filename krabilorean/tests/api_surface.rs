@@ -764,7 +764,9 @@ mod windowed_families {
     fn dynamics<S: PersonalityWord + WindowWord>() {
         let samples = RAW.map(word::<S>);
         let moved = shifted(samples);
-        assert_eq!(gaussian_mi_bits(&samples), gaussian_mi_bits(&moved));
+        let base_mi = gaussian_mi_bits(&samples);
+        assert!(base_mi.iter().any(Option::is_some));
+        assert_eq!(base_mi, gaussian_mi_bits(&moved));
         let embedding = DelayEmbeddingProfile::<16, S>::new(1).expect("delay");
         let mut workspace = DelayEmbeddingWorkspace::new();
         let mut moved_workspace = DelayEmbeddingWorkspace::new();

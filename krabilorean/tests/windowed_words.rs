@@ -567,19 +567,19 @@ mod personality {
     }
 
     /// The 16-bit block-scaled window: exact sum, and energy and every lag product within their
-    /// published error bounds. Returns whether the window was admitted.
-    fn check_block_16<S: PersonalityWord>(samples: &[S]) -> bool {
+    /// published error bounds. Returns the checked lag count when admitted.
+    fn check_block_16<S: PersonalityWord>(samples: &[S]) -> Option<usize> {
         let exact = oracle(samples);
         let magnitude = u32::try_from(exact.magnitude).unwrap();
         let window = BlockScaled32::<16, NearestTiesAway>::centered_window(samples, magnitude);
         if !admitted_32::<S>(&exact, samples.len()) {
             assert_eq!(window.err(), Some(Error::InvalidConfiguration));
-            return false;
+            return None;
         }
         // The scale plan may still refuse an envelope whose products leave no headroom;
         // compare only admitted artifacts.
         let Ok(window) = window else {
-            return false;
+            return None;
         };
         let artifact = window.artifact();
         assert_eq!(i128::from(artifact.sum()), exact.sum);
@@ -589,6 +589,7 @@ mod personality {
             (exact.energy - represented).unsigned_abs(),
             energy.absolute_error,
         );
+        let mut checked_lags = 0_usize;
         for lag in 1..samples.len() {
             let Ok(result) = window.correlation(positive_lag(lag)) else {
                 continue;
@@ -599,16 +600,22 @@ mod personality {
                 (lag_product(&exact.centered, lag) - represented).unsigned_abs(),
                 result.centered_product.absolute_error,
             );
+            checked_lags += 1;
         }
-        true
+        Some(checked_lags)
     }
 
     fn check_word<S: PersonalityWord>() {
-        let admitted = windows::<S>()
-            .iter()
-            .filter(|samples| check_block_16(samples))
-            .count();
+        let mut admitted = 0_usize;
+        let mut checked_lags = 0_usize;
+        for samples in windows::<S>() {
+            if let Some(lags) = check_block_16(&samples) {
+                admitted += 1;
+                checked_lags += lags;
+            }
+        }
         assert!(admitted > 0);
+        assert!(checked_lags > 0);
     }
 
     #[test]

@@ -399,7 +399,9 @@ mod feature_bank {
                                     .expect("non-empty");
                                 let mut sorted = expected.clone();
                                 sorted.sort_unstable();
-                                let at_rank = sorted[estimate.rank as usize];
+                                let expected_rank = (expected.len() - 1) / 2;
+                                assert_eq!(estimate.rank as usize, expected_rank, "{context}");
+                                let at_rank = sorted[expected_rank];
                                 assert_eq!(
                                     (wide(estimate.values.lower()), wide(estimate.values.upper())),
                                     rank_bounds(rank_key(at_rank)),
