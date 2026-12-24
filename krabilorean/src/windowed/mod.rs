@@ -478,7 +478,10 @@ c0nst::c0nst! {
         B: LinearBounds<S>,
     > BasicProfile<MAX_LEN, BINS, LAGS, C, S, B>
     {
-        /// Evaluates a complete stable sample view using only caller-owned workspace.
+        /// Evaluates a complete stable sample view using caller-owned `workspace`.
+        ///
+        /// Leaves `workspace` untouched on [`Error::EmptyInput`] / [`Error::CapacityExceeded`];
+        /// later errors leave it unspecified, but subsequent evaluations may reuse it.
         #[allow(clippy::question_mark)]
         pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &self,

@@ -108,7 +108,8 @@ impl<T: Copy> Cached<T> {
         }
     }
 
-    // Always `Some` (`Option::insert` is non-`const`); lets callers evaluate in place.
+    // Stores `value` and returns it for evaluation in place, which keeps a second copy of a
+    // horizon's state off the stack. Always `Some`; `Option::insert` is not `const`.
     pub(crate) const fn store(&mut self, value: T, revision: u64, samples: u64) -> Option<&mut T> {
         self.value = Some(value);
         self.evaluated_at_revision = revision;

@@ -354,7 +354,7 @@ c0nst::c0nst! {
             let token = Internal::new();
             profile.reset();
             let intervals = IntervalHistory::new(profile);
-            let class = const_try!(distribution.classify(S::ZERO, token));
+            let class = distribution.classify(S::ZERO, token);
             let distribution_state = distribution.empty_state(token);
             let quantile = Q::empty(token);
             Ok(Self {
@@ -568,7 +568,7 @@ c0nst::c0nst! {
             let revision = const_try!(opt_overflow(prospective.revision.checked_add(1)));
             let samples_seen = const_try!(opt_overflow(prospective.samples_seen.checked_add(1)));
             let target = prospective.ring.next_write();
-            let incoming_class = const_try!(self.distribution.classify(sample, token));
+            let incoming_class = self.distribution.classify(sample, token);
 
             let mut outgoing = [None; HORIZONS];
             let mut h = 0_usize;

@@ -6,6 +6,7 @@ use crate::histogram::{
     HistogramBounds, HistogramClass, HistogramMode, LinearBounds, PrecomputedBounds,
     admit_linear_bounds, bins_are_valid,
 };
+use crate::index::IndexBelow;
 use crate::online::categorical::{KeySlot, locate_slot, shift_insert};
 use crate::online::{
     ExactCategoricalSnapshot, HistogramSnapshot, PowerOfTwoHistogramSnapshot,
@@ -345,9 +346,8 @@ c0nst::c0nst! {
             while let Some(sample) = cursor.next() {
                 // `new()` enforces `1 <= N <= S::POWER_OF_TWO_CELLS`, so `bucket < N`.
                 let bucket = (sample.power_of_two_cell() * N) / S::POWER_OF_TWO_CELLS;
-                if let Some((_, [slot, ..])) = prospective.counts.split_at_mut_checked(bucket) {
-                    *slot = slot.saturating_add(C::ONE);
-                }
+                let slot = IndexBelow::<N>::clamped(bucket).slot_mut(&mut prospective.counts);
+                *slot = slot.saturating_add(C::ONE);
             }
             *state = prospective;
             Ok(())

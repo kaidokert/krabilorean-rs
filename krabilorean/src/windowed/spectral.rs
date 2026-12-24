@@ -766,8 +766,8 @@ c0nst::c0nst! {
     {
         /// Evaluates an exact-length sample view using caller-owned scratch `workspace`.
         ///
-        /// Returns [`Error::InvalidConfiguration`] without modifying `workspace` when
-        /// `samples.len() != N`; on [`Error::ViewContractViolation`], `workspace` contents are unspecified.
+        /// Leaves `workspace` untouched when `samples.len() != N`;
+        /// [`Error::ViewContractViolation`] leaves it unspecified, but later calls may reuse it.
         #[inline(never)]
         #[allow(clippy::question_mark)]
         pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
