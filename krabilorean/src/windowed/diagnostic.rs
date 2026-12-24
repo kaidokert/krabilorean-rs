@@ -10,8 +10,8 @@ use core::num::{NonZeroU8, NonZeroU16, NonZeroU32, NonZeroU64};
 
 use crate::arithmetic::{SignedRatio, UnsignedRatio, log2_q16_u32};
 use crate::metadata::{
-    Complexity, Descriptor, DiagnosticProfileDescriptor, FieldShape, FieldUnit, History,
-    KRABILOREAN_DIAGNOSTIC_V1, Representation,
+    Complexity, ComposedId, Descriptor, DiagnosticProfileDescriptor, FieldShape, FieldUnit,
+    History, KRABILOREAN_DIAGNOSTIC_V1, Representation, word_id,
 };
 use crate::policy::CounterWord;
 use crate::sample::SampleWord;
@@ -85,7 +85,11 @@ pub struct DiagnosticIds {
 }
 
 c0nst::c0nst! {
-    /// Sealed 8- and 16-bit integer sample word admitted by [`DiagnosticProfile`].
+    /// Sealed 8- and 16-bit integer or fixed-point sample word admitted by [`DiagnosticProfile`].
+    ///
+    /// A fixed-point word is analysed on its raw bits, so its differences, forecast errors and
+    /// time-reversal statistic are in raw `2^-FRACTIONAL_BITS` units, as each descriptor's
+    /// representation records.
     pub c0nst trait DiagnosticWord:
         [c0nst] SampleWord + [c0nst] crate::sealed::DiagnosticWord
     {
@@ -169,12 +173,92 @@ diagnostic_word!(
     u16 => offset_u16;
 );
 
+word_id!(
+    DiagnosticForecastErrorId<S: SampleWord>,
+    "org.krabilorean/window/diagnostic/local-linear-forecast-error",
+    [S::NAME],
+    "v1"
+);
+word_id!(
+    DiagnosticPnnRateId<S: SampleWord>,
+    "org.krabilorean/window/diagnostic/pnn-strict-change-rate",
+    [S::NAME],
+    "v1"
+);
+word_id!(
+    DiagnosticLongStretchesId<S: SampleWord>,
+    "org.krabilorean/window/diagnostic/long-stretches",
+    ["strict-", S::NAME],
+    "v1"
+);
+word_id!(
+    DiagnosticTimeReversalId<S: SampleWord>,
+    "org.krabilorean/window/diagnostic/time-reversal",
+    ["mean-cubed-lag1-", S::NAME],
+    "v1"
+);
+word_id!(
+    DiagnosticOutlierTimingId<S: SampleWord>,
+    "org.krabilorean/window/diagnostic/outlier-timing",
+    ["strict-threshold-", S::NAME],
+    "v1"
+);
+
+macro_rules! fixed_diagnostic_word {
+    ($($fixed:ident, $bits:ty, $leq:ident, $offset:expr;)*) => {$(
+        c0nst::c0nst! {
+            c0nst impl<Frac: const_fixed::types::extra::$leq> DiagnosticWord
+                for const_fixed::$fixed<Frac>
+            {
+            }
+
+            c0nst impl<Frac: const_fixed::types::extra::$leq> crate::sealed::DiagnosticWord
+                for const_fixed::$fixed<Frac>
+            {
+                const DIAGNOSTIC_IDS: DiagnosticIds = DiagnosticIds {
+                    local_forecast_error: ComposedId::<DiagnosticForecastErrorId<Self>>::ID,
+                    pnn_change_rate: ComposedId::<DiagnosticPnnRateId<Self>>::ID,
+                    long_stretches: ComposedId::<DiagnosticLongStretchesId<Self>>::ID,
+                    time_reversal: ComposedId::<DiagnosticTimeReversalId<Self>>::ID,
+                    outlier_timing: ComposedId::<DiagnosticOutlierTimingId<Self>>::ID,
+                };
+                const ZERO_DIFFERENCE: <Self as SampleWord>::Difference = 0;
+
+                #[inline(always)]
+                fn domain_offset(self, _: crate::sealed::Internal) -> u32 {
+                    $offset(self.to_bits())
+                }
+
+                #[inline(always)]
+                fn difference_i32(
+                    difference: <Self as SampleWord>::Difference,
+                    _: crate::sealed::Internal,
+                ) -> i32 {
+                    difference as i32
+                }
+            }
+        }
+
+        const _: () = assert!(diagnostic_word_admits(<$bits>::BITS));
+    )*};
+}
+
+fixed_diagnostic_word!(
+    FixedI8, i8, LeEqU8, offset_i8;
+    FixedI16, i16, LeEqU16, offset_i16;
+    FixedU8, u8, LeEqU8, offset_u8;
+    FixedU16, u16, LeEqU16, offset_u16;
+);
+
 /// Semantic descriptor of [`LocalForecastError`] over `S`.
 pub const fn diagnostic_local_forecast_error_descriptor<S: DiagnosticWord>() -> Descriptor {
     Descriptor {
         id: <S as crate::sealed::DiagnosticWord>::DIAGNOSTIC_IDS.local_forecast_error,
         history: History::RectangularWindow,
-        representation: Representation::UnsignedRatio,
+        // The squared component carries twice these fractional bits.
+        representation: const {
+            Representation::UnsignedRatio.scaled(<S as SampleWord>::FRACTIONAL_BITS)
+        },
         minimum_samples: 3,
         complexity: Complexity::LinearInSamples,
         provenance: KRABILOREAN_DIAGNOSTIC_V1,
@@ -220,7 +304,9 @@ pub const fn diagnostic_time_reversal_descriptor<S: DiagnosticWord>() -> Descrip
     Descriptor {
         id: <S as crate::sealed::DiagnosticWord>::DIAGNOSTIC_IDS.time_reversal,
         history: History::RectangularWindow,
-        representation: Representation::SignedRatio,
+        representation: const {
+            Representation::SignedRatio.scaled(<S as SampleWord>::FRACTIONAL_BITS.saturating_mul(3))
+        },
         minimum_samples: 2,
         complexity: Complexity::LinearInSamples,
         provenance: KRABILOREAN_DIAGNOSTIC_V1,
@@ -1025,6 +1111,7 @@ c0nst::c0nst! {
         ///
         /// Returns [`Error::EmptyInput`] or [`Error::CapacityExceeded`] without modifying
         /// `workspace`; on [`Error::ViewContractViolation`], `workspace` contents are unspecified.
+        /// The next evaluation does not depend on those contents, so the same `workspace` can be reused.
         #[inline(never)]
         pub c0nst fn evaluate<'a, V: [c0nst] SampleView<S> + ?Sized>(
             &self,
@@ -1479,11 +1566,13 @@ mod tests {
         diagnostic_word_admits, unsigned_ratio_as,
     };
     use crate::arithmetic::UnsignedRatio;
-    use crate::metadata::DIAGNOSTIC_FIELDS;
+    use crate::metadata::{DIAGNOSTIC_FIELDS, Representation};
     use crate::policy::CounterWord;
     use crate::sample::SampleWord;
     use crate::view::SampleView;
     use crate::{Error, Quality};
+    use const_fixed::types::extra::{U0, U3, U4, U5, U8, U12, U16};
+    use const_fixed::{FixedI8, FixedI16, FixedU8, FixedU16};
 
     const fn ratio(numerator: u64, denominator: u64) -> UnsignedRatio {
         UnsignedRatio {
@@ -2075,6 +2164,139 @@ mod tests {
         run_word::<u16, i16>();
         run_word::<u32, i16>();
         run_word::<u64, i16>();
+        run_word::<u8, FixedI8<U4>>();
+        run_word::<u8, FixedI16<U8>>();
+        run_word::<u8, FixedU8<U8>>();
+        run_word::<u16, FixedU16<U0>>();
+        run_word::<u32, FixedI16<U16>>();
+    }
+
+    #[test]
+    fn fixed_point_words_match_their_integer_words_bit_for_bit() {
+        fn run<I: DiagnosticWord, F: DiagnosticWord>() {
+            let span = (I::MAX.to_i64() - I::MIN.to_i64()) as u32;
+            let low = I::MIN.to_i64() + i64::from(span / 4);
+            let high = I::MAX.to_i64() - i64::from(span / 4);
+            let int_profile = DiagnosticProfile::<64, 8, u16, I>::new(
+                DiagnosticConfig::new(
+                    span / 8,
+                    2,
+                    I::try_from_i64(low).unwrap(),
+                    I::try_from_i64(high).unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let fixed_profile = DiagnosticProfile::<64, 8, u16, F>::new(
+                DiagnosticConfig::new(
+                    span / 8,
+                    2,
+                    F::try_from_i64(low).unwrap(),
+                    F::try_from_i64(high).unwrap(),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let mut state = 0x9E37_79B9_u32;
+            for len in [1_usize, 2, 3, 7, 33, 64] {
+                let raw: std::vec::Vec<i64> = (0..len)
+                    .map(|_| {
+                        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                        I::MIN.to_i64() + i64::from(state >> 8) % (i64::from(span) + 1)
+                    })
+                    .collect();
+                let ints: std::vec::Vec<I> =
+                    raw.iter().map(|&x| I::try_from_i64(x).unwrap()).collect();
+                let fixeds: std::vec::Vec<F> =
+                    raw.iter().map(|&x| F::try_from_i64(x).unwrap()).collect();
+                let mut int_workspace = DiagnosticWorkspace::new();
+                let mut fixed_workspace = DiagnosticWorkspace::new();
+                let int_result = int_profile.evaluate(&ints[..], &mut int_workspace);
+                let fixed_result = fixed_profile.evaluate(&fixeds[..], &mut fixed_workspace);
+                match (int_result, fixed_result) {
+                    (Ok(a), Ok(b)) => {
+                        let (a, b) = (a.values(), b.values());
+                        assert_eq!(a.samples, b.samples, "len {len}");
+                        assert_eq!(a.local_forecast_error, b.local_forecast_error, "len {len}");
+                        assert_eq!(a.pnn_change_rate, b.pnn_change_rate, "len {len}");
+                        assert_eq!(a.long_stretches, b.long_stretches, "len {len}");
+                        assert_eq!(
+                            a.time_reversal_asymmetry, b.time_reversal_asymmetry,
+                            "len {len}"
+                        );
+                        assert_eq!(a.motif_entropy, b.motif_entropy, "len {len}");
+                        assert_eq!(
+                            a.lagged_mutual_information, b.lagged_mutual_information,
+                            "len {len}"
+                        );
+                        assert_eq!(a.transition_structure, b.transition_structure, "len {len}");
+                        let (x, y) = (a.outlier_timings, b.outlier_timings);
+                        assert_eq!(
+                            (x.negative_threshold.to_i64(), x.positive_threshold.to_i64()),
+                            (y.negative_threshold.to_i64(), y.positive_threshold.to_i64()),
+                            "len {len}"
+                        );
+                        assert_eq!(
+                            (x.negative, x.positive),
+                            (y.negative, y.positive),
+                            "len {len}"
+                        );
+                        assert_eq!(x.quality, y.quality, "len {len}");
+                    }
+                    (Err(a), Err(b)) => assert_eq!(a, b, "len {len}"),
+                    (a, b) => panic!("len {len}: {:?} against {:?}", a.err(), b.err()),
+                }
+            }
+        }
+        run::<i8, FixedI8<U3>>();
+        run::<i16, FixedI16<U12>>();
+        run::<u8, FixedU8<U8>>();
+        run::<u16, FixedU16<U5>>();
+    }
+
+    #[test]
+    fn fixed_point_descriptors_carry_the_word_and_its_scale() {
+        let fields = diagnostic_fields::<FixedI16<U8>>();
+        assert_eq!(
+            fields[0].id,
+            "org.krabilorean/window/diagnostic/local-linear-forecast-error/i16q8/v1"
+        );
+        assert_eq!(
+            fields[0].representation,
+            Representation::UnsignedRatioQ { fractional_bits: 8 }
+        );
+        assert_eq!(
+            fields[1].id,
+            "org.krabilorean/window/diagnostic/pnn-strict-change-rate/i16q8/v1"
+        );
+        assert_eq!(fields[1].representation, Representation::UnsignedRatio);
+        assert_eq!(
+            fields[2].id,
+            "org.krabilorean/window/diagnostic/long-stretches/strict-i16q8/v1"
+        );
+        assert_eq!(
+            fields[3].id,
+            "org.krabilorean/window/diagnostic/time-reversal/mean-cubed-lag1-i16q8/v1"
+        );
+        assert_eq!(
+            fields[3].representation,
+            Representation::SignedRatioQ {
+                fractional_bits: 24
+            }
+        );
+        assert_eq!(
+            diagnostic_fields::<FixedU16<U16>>()[7].id,
+            "org.krabilorean/window/diagnostic/outlier-timing/strict-threshold-u16q16/v1"
+        );
+        assert_eq!(
+            diagnostic_fields::<FixedU8<U0>>()[0].id,
+            "org.krabilorean/window/diagnostic/local-linear-forecast-error/u8q0/v1"
+        );
+        assert_eq!(
+            diagnostic_fields::<FixedU8<U0>>()[0].representation,
+            Representation::UnsignedRatio
+        );
+        assert_eq!(diagnostic_fields::<i16>(), DIAGNOSTIC_FIELDS);
     }
 
     #[test]
