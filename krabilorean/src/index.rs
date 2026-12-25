@@ -6,7 +6,8 @@ pub(crate) struct IndexBelow<const N: usize>(usize);
 
 impl<const N: usize> IndexBelow<N> {
     /// First slot (`0`).
-    // Unchecked so generic constructors can reject `N == 0` at runtime; every method const-asserts `N > 0`.
+    // Not `clamped`, which rejects `N == 0` at compile time, so generic code can name the first slot
+    // of a dimension it validates separately. Every method still const-asserts `N > 0`.
     pub(crate) const ZERO: Self = Self(0);
 
     /// Clamps `index` into `0..N` (identity when `index < N`).

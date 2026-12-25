@@ -1403,6 +1403,66 @@ pub mod __compile_fail_doctests {
     //! );
     //! ```
     //!
+    //! ```compile_fail,E0080
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::feature_bank::derived::TailOutlierThresholds;
+    //! use krabilorean::feature_bank::distribution::NoDistribution;
+    //! use krabilorean::feature_bank::periodicity::NoPeriodicity;
+    //! use krabilorean::feature_bank::quantile::NoQuantiles;
+    //! use krabilorean::feature_bank::runtime::{ChannelConfig, FeatureBank};
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::core_merge_profile;
+    //! let one = NonZeroU32::MIN;
+    //! let config = ChannelConfig {
+    //!     channel_id: 1,
+    //!     horizons: [8],
+    //!     frame_every: one,
+    //!     interval_every: one,
+    //!     rolling_every: one,
+    //!     periodicity_every: one,
+    //!     rolling_threshold: 0_i16,
+    //!     selected_lags: [],
+    //!     tail_outliers: TailOutlierThresholds::new(-2, -1, 1, 2).unwrap(),
+    //! };
+    //! let mut storage = [[0_i16; 0]; 1];
+    //! let _ = FeatureBank::<_, _, 1, 0, 1, 1, 0, NoQuantiles, NoPeriodicity, i16>::new(
+    //!     &mut storage,
+    //!     [core_merge_profile::<Checked, i16>()],
+    //!     NoDistribution::<u32>::new(),
+    //!     [config],
+    //! );
+    //! ```
+    //!
+    //! ```compile_fail,E0080
+    //! use core::num::NonZeroU32;
+    //! use krabilorean::feature_bank::derived::TailOutlierThresholds;
+    //! use krabilorean::feature_bank::distribution::NoDistribution;
+    //! use krabilorean::feature_bank::periodicity::NoPeriodicity;
+    //! use krabilorean::feature_bank::quantile::NoQuantiles;
+    //! use krabilorean::feature_bank::runtime::{ChannelConfig, FeatureBank};
+    //! use krabilorean::policy::Checked;
+    //! use krabilorean::profiles::core_merge_profile;
+    //! let one = NonZeroU32::MIN;
+    //! let config = ChannelConfig {
+    //!     channel_id: 1,
+    //!     horizons: [8],
+    //!     frame_every: one,
+    //!     interval_every: one,
+    //!     rolling_every: one,
+    //!     periodicity_every: one,
+    //!     rolling_threshold: 0_i16,
+    //!     selected_lags: [],
+    //!     tail_outliers: TailOutlierThresholds::new(-2, -1, 1, 2).unwrap(),
+    //! };
+    //! let mut storage = [[0_i16; 257]; 1];
+    //! let _ = FeatureBank::<_, _, 1, 257, 1, 1, 0, NoQuantiles, NoPeriodicity, i16>::new(
+    //!     &mut storage,
+    //!     [core_merge_profile::<Checked, i16>()],
+    //!     NoDistribution::<u32>::new(),
+    //!     [config],
+    //! );
+    //! ```
+    //!
     //! ```compile_fail,E0277
     //! use krabilorean::feature_bank::diagnostic::DiagnosticCache;
     //! let _ = core::mem::size_of::<DiagnosticCache<16, 8, 1, u8, i32>>();
