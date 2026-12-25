@@ -1,0 +1,56 @@
+/* Figure presentation */
+main img[src$=".svg"] {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    margin: 1.25rem auto;
+    border-radius: 12px;
+}
+
+/* Example gallery cards */
+.example-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 1rem;
+    margin: 1.5rem 0;
+}
+
+.example-card {
+    display: flex;
+    flex-direction: column;
+    gap: 0.45rem;
+    padding: 1rem 1.15rem;
+    border: 1px solid var(--table-border-color);
+    border-radius: 10px;
+    background: var(--sidebar-bg);
+    text-decoration: none;
+    color: inherit;
+    transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.example-card:hover {
+    border-color: var(--links);
+    transform: translateY(-2px);
+    text-decoration: none;
+}
+
+.example-card .card-tag {
+    font-size: 0.75rem;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--links);
+}
+
+.example-card .card-title {
+    font-size: 1.05rem;
+    font-weight: 700;
+    color: var(--fg);
+}
+
+.example-card .card-desc {
+    font-size: 0.9rem;
+    line-height: 1.45;
+    color: var(--fg);
+    opacity: 0.88;
+}

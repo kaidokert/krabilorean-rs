@@ -1,0 +1,17 @@
+[book]
+title = "KrabiLorean"
+description = "Field guide and examples for krabilorean, a no_std bounded time-series statistics crate."
+authors = ["kaidokert"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/kaidokert/krabilorean-rs"
+edit-url-template = "https://github.com/kaidokert/krabilorean-rs/edit/main/book/{path}"
+additional-css = ["theme/custom.css"]
+site-url = "/krabilorean-rs/"
+
+[output.html.search]
+enable = true
