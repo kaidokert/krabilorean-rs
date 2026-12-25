@@ -1,0 +1,44 @@
+# Online Streaming, Composition, and Merging
+
+Every online estimator takes one sample at a time in bounded space. Compose multiple estimators into one pass with [`OnlineBuilder`](https://docs.rs/krabilorean/latest/krabilorean/online/struct.OnlineBuilder.html), and combine independent streams with [`MergeableOnline`](https://docs.rs/krabilorean/latest/krabilorean/online/trait.MergeableOnline.html).
+
+## Compose into one pass
+
+```rust
+use krabilorean::{online::OnlineBuilder, policy::Checked};
+
+let mut proc = OnlineBuilder::<i16>::new()
+    .extrema::<Checked, u32>()
+    .moments::<Checked, u32>()
+    .build();
+
+for x in [1, 3, 5, 3] {
+    proc.update(x).unwrap();
+}
+
+let snap = proc.snapshot();
+assert_eq!(snap.extrema.unwrap().maximum, 5);
+assert_eq!(snap.moments.unwrap().sum, 12);
+```
+
+## Merge two streams
+
+```rust
+use krabilorean::online::{MergeableOnline, RunningMoments};
+use krabilorean::policy::Checked;
+
+let mut a = RunningMoments::<Checked, u32, i16>::new();
+let mut b = RunningMoments::<Checked, u32, i16>::new();
+for x in [1, 3] { a.update(x).unwrap(); }
+for x in [5, 3] { b.update(x).unwrap(); }
+
+a.merge(&b).unwrap();
+assert_eq!(a.snapshot().unwrap().sum, 12);
+```
+
+## Intervals and strata
+
+- **`IntervalHistory`** rotates a mergeable processor across fixed or caller-triggered boundaries and retains the last `N` completed intervals.
+- **`Stratified`** maintains independent mergeable processors per group ID or key range (e.g., operating modes or phase bins).
+
+[Online](https://docs.rs/krabilorean/latest/krabilorean/online/index.html) · [Intervals](https://docs.rs/krabilorean/latest/krabilorean/interval/index.html) · [Stratified](https://docs.rs/krabilorean/latest/krabilorean/stratified/index.html)

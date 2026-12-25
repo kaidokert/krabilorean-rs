@@ -34,6 +34,8 @@ assert_eq!(snap.above, 1);
 
 For more, see [crate reference docs](https://docs.rs/krabilorean) and [the examples](https://github.com/kaidokert/krabilorean-rs/tree/main/krabilorean/examples).
 
+Feature design takes inspiration from [TSFEL](https://github.com/fraunhoferportugal/tsfel), [OnlineStats.jl](https://github.com/joshday/OnlineStats.jl), and [aeon](https://www.aeon-toolkit.org).
+
 ## License
 
 Apache 2.0; see [`LICENSE`](LICENSE) for details.
