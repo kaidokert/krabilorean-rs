@@ -83,9 +83,8 @@ for x, y in p:
 save('runs', '3 in a row above 2')
 
 start('Lag correlation')
-p = signal(samples[:13], 104, 11)
+p = signal(samples[:12], 104, 11)
 q = signal(samples[4:], 175, 11)
-p = p[:12]
 for a, b in zip(p, q):
     line([a, b], pale, 3, '4 5')
 trace(p)

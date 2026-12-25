@@ -6,7 +6,7 @@ Run locally:
 cargo run -p krabilorean --example static_escalation
 ```
 
-- Evaluates a multi-signal aggregate (three directional `TransientIndicator` detectors, three `OwnedCaptureEngine`s, a `CompactProfile`, and one shared `CompactWorkspace`) inside a `static` initializer.
+- Builds a multi-signal aggregate (three directional `TransientIndicator` detectors, three `OwnedCaptureEngine`s, a `CompactProfile`, and one shared `CompactWorkspace`) inside a `static` initializer.
 - Rejects invalid configuration dimensions at compile time via `const { ... }`.
 - Analyzes completed capture banks in place with the shared windowed workspace.
 

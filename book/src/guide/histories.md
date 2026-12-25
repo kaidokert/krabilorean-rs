@@ -2,7 +2,7 @@
 
 | Question | Model | Notes |
 |---|---|---|
-| What happened since reset? | [Online](https://docs.rs/krabilorean/latest/krabilorean/online/index.html) / [Profiles](https://docs.rs/krabilorean/latest/krabilorean/profiles/index.html) | O(1) update, bounded sufficient state. |
+| What happened since reset? | [Online](https://docs.rs/krabilorean/latest/krabilorean/online/index.html) / [Profiles](https://docs.rs/krabilorean/latest/krabilorean/profiles/index.html) | Bounded per-sample update and sufficient state. |
 | What happened in the last *N* samples? | [Rolling](https://docs.rs/krabilorean/latest/krabilorean/rolling/index.html) | One ring shared across horizons; eager or deferred evaluation. |
 | What happened in recent completed cycles? | [IntervalHistory](https://docs.rs/krabilorean/latest/krabilorean/interval/index.html) | Rotates mergeable summaries at caller-chosen boundaries. |
 | How do operating modes compare? | [Stratified](https://docs.rs/krabilorean/latest/krabilorean/stratified/index.html) | Separate accumulators per group ID or key band. |

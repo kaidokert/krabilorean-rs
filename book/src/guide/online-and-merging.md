@@ -1,6 +1,6 @@
 # Online Streaming, Composition, and Merging
 
-Every online estimator takes one sample at a time in bounded space. Compose multiple estimators into one pass with [`OnlineBuilder`](https://docs.rs/krabilorean/latest/krabilorean/online/struct.OnlineBuilder.html), and combine independent streams with [`MergeableOnline`](https://docs.rs/krabilorean/latest/krabilorean/online/trait.MergeableOnline.html).
+Every online estimator takes one sample at a time in bounded space. Compose multiple estimators into one pass with [`OnlineBuilder`](https://docs.rs/krabilorean/latest/krabilorean/online/struct.OnlineBuilder.html), and append consecutive segments in order with [`MergeableOnline`](https://docs.rs/krabilorean/latest/krabilorean/online/trait.MergeableOnline.html) (order-sensitive estimators like crossings and runs require consecutive segments in chronological order).
 
 ## Compose into one pass
 
@@ -24,8 +24,7 @@ assert_eq!(snap.moments.unwrap().sum, 12);
 ## Merge two streams
 
 ```rust
-use krabilorean::online::{MergeableOnline, RunningMoments};
-use krabilorean::policy::Checked;
+use krabilorean::{online::RunningMoments, policy::Checked};
 
 let mut a = RunningMoments::<Checked, u32, i16>::new();
 let mut b = RunningMoments::<Checked, u32, i16>::new();

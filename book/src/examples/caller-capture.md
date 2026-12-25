@@ -25,7 +25,7 @@ let held = capture.oldest().ok_or("no capture is ready")?;
 let before = held.pre_trigger().frames();
 let after = held.post_trigger().frames();
 let trip = *held.trigger_frame().ok_or("no trigger frame")?;
-capture.release_oldest();
+assert!(capture.release_oldest());
 ```
 
 [Full source (`caller_trigger_capture.rs`)](https://github.com/kaidokert/krabilorean-rs/blob/main/krabilorean/examples/caller_trigger_capture.rs)

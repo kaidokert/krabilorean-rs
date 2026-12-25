@@ -7,7 +7,7 @@ main img[src$=".svg"] {
     border-radius: 12px;
 }
 
-/* aeon-style example gallery cards */
+/* Example gallery cards */
 .example-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));

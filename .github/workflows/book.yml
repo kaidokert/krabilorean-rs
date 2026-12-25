@@ -5,37 +5,72 @@ on:
     branches: [main]
     paths:
       - 'book/**'
+      - 'krabilorean/src/**'
       - '.github/workflows/book.yml'
   pull_request:
     branches: [main]
     paths:
       - 'book/**'
+      - 'krabilorean/src/**'
       - '.github/workflows/book.yml'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
-  group: book-gh-pages
-  cancel-in-progress: false
+  group: book-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build-and-deploy:
+  build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: book-doctests
+
+      - name: Test book Rust snippets
+        run: |
+          cargo build -p krabilorean
+          for md in book/src/introduction.md book/src/guide/*.md; do
+            rustdoc --edition 2024 -C panic=abort --test "$md" \
+              -L target/debug/deps \
+              --extern krabilorean=target/debug/libkrabilorean.rlib
+          done
 
       - name: Install mdBook
         uses: peaceiris/actions-mdbook@v2
         with:
-          mdbook-version: 'latest'
+          mdbook-version: '0.5.4'
+
+      - name: Build book
+        run: mdbook build book
+
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install mdBook
+        uses: peaceiris/actions-mdbook@v2
+        with:
+          mdbook-version: '0.5.4'
 
       - name: Build book
         run: mdbook build book
 
       - name: Deploy to gh-pages
-        if: github.event_name != 'pull_request'
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}

@@ -2,7 +2,7 @@
 
 ![Two highlighted stretches each contain three samples above two](../figures/runs.svg)
 
-At threshold `2`, the first nine readings cross up twice and down twice; each high run lasts 3 samples. A reading equal to the threshold ends a high run.
+At threshold `2`, the first nine readings cross up twice and down twice; each high run lasts 3 samples. A reading equal to the threshold ends a high run (crossings treat equality as the high side).
 
 - **Successive differences** — total and mean absolute step size (`2` here), plus strict pNN-style change rate.
 - **Crossings and runs** — rising/falling crossings, initial/current/longest high runs, longest stretch above window mean, and longest decreasing run.

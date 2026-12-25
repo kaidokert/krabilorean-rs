@@ -6,7 +6,7 @@ Runnable examples in [`krabilorean/examples/`](https://github.com/kaidokert/krab
   <a class="example-card" href="adc-voltage.html">
     <span class="card-tag">Fixed-Point · Online</span>
     <span class="card-title">Calibrated ADC Voltage</span>
-    <span class="card-desc">Feed <code>U8F24</code> volts directly into extrema, undervoltage crossings, 0.1 V histogram bands, and RMS reference noise.</span>
+    <span class="card-desc">Feed <code>U8F24</code> volts directly into extrema, undervoltage crossings, 0.1 V histogram bands, and reference standard deviation.</span>
   </a>
   <a class="example-card" href="caller-capture.html">
     <span class="card-tag">Capture</span>
