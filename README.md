@@ -6,7 +6,7 @@
 
 Online and windowed time-series statistics and feature extraction (`no_std`, no heap, suitable for embedded systems).
 
-Most algorithms accept integer samples (`i8`/`u8` through `i32`/`u32`), fixed-point via [`const-fixed`](https://crates.io/crates/const-fixed), and floating-point via `float::Finite<T>`.
+Most algorithms accept integer samples (`i8`/`u8` through `i32`/`u32`), fixed-point via [`const-fixed`](https://crates.io/crates/const-fixed), and floating-point via `float::Finite<T>` for order-only estimators.
 
 - **Online:** extrema, running moments, EWMA/EW variance, linear and power-of-two histograms, categorical/heavy-hitter counts, quantiles, threshold crossings and runs, transients, and lag correlations.
 - **Windowed & rolling:** exact rolling windows, shape and diagnostic features, autocorrelation, spectral (DFT/FFT), fractal, and dynamics features.
