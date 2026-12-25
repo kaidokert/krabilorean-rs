@@ -112,8 +112,12 @@ fn run() -> Result<Report, Error> {
 }
 
 fn main() {
-    let Ok(report) = run() else {
-        std::process::exit(1)
+    let report = match run() {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
     };
     println!("cell voltage, U8F24 volts:");
     println!("  range: {:.4} ..= {:.4} V", report.minimum, report.maximum);
@@ -144,7 +148,7 @@ mod tests {
         // sag at t = 800: 4.15 - 0.72 - 0.25 = 3.18 V, give or take the noise.
         assert!((report.maximum.to_num::<f64>() - 4.15).abs() < 0.02);
         assert!((report.minimum.to_num::<f64>() - 3.18).abs() < 0.02);
-        assert!(report.undervoltage_entries >= 1);
+        assert_eq!(report.undervoltage_entries, 5);
         assert_eq!(
             report.bands.iter().map(|band| band.2).sum::<u32>() + report.below + report.above,
             1000

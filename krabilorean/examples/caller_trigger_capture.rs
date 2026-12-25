@@ -40,7 +40,8 @@ fn run() -> Result<(), &'static str> {
     println!("before the trip: {before:?}");
     println!("trip interval: {trip}");
     println!("after the trip: {after:?}");
-    if before.len() != 8 || after.len() != 8 || trip != 2_600 {
+    let all: Vec<u16> = intervals().collect();
+    if before != &all[32..40] || after != &all[41..49] || trip != 2_600 {
         return Err("the capture does not hold 8 + 1 + 8 intervals around the trip");
     }
 
