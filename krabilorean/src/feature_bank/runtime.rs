@@ -489,15 +489,17 @@ c0nst::c0nst! {
                     !T::ENABLED || periodicity_word_admits(S::BITS),
                     "exact periodicity is proven for 8- and 16-bit words only"
                 );
+                assert!(
+                    CAPACITY > 0 && CAPACITY <= crate::rolling::MAX_PROVEN_ROLLING_SAMPLES,
+                    "feature bank needs 1 <= CAPACITY <= MAX_PROVEN_ROLLING_SAMPLES"
+                );
             }
             let ([first_profile, ..], [first_config, ..]) =
                 (profiles.as_slice(), configs.as_slice())
             else {
                 return Err(Error::InvalidConfiguration);
             };
-            if CAPACITY == 0
-                || CAPACITY > crate::rolling::MAX_PROVEN_ROLLING_SAMPLES
-                || !crate::rolling::distribution::rolling_counter_holds(D::Counter::BITS, CAPACITY)
+            if !crate::rolling::distribution::rolling_counter_holds(D::Counter::BITS, CAPACITY)
                 || HORIZONS == 0
                 || (T::ENABLED
                     && (T::MIN_PERIOD == 0
@@ -1422,7 +1424,8 @@ struct ProspectiveSuffix<'view, 'storage, const CAPACITY: usize, S> {
 impl<'storage, const CAPACITY: usize, S: Copy> ProspectiveSuffix<'_, 'storage, CAPACITY, S> {
     const fn run(&self) -> SampleRun<'storage, S> {
         let source = self.source;
-        // Every update retains at least the incoming sample and every horizon >= 1, so `len >= 1`.
+        // Every update retains at least the incoming sample and every horizon >= 1, so
+        // `1 <= len <= CAPACITY` and `older < CAPACITY`.
         let older = self.len - 1;
         SampleRun::from_proven_ring(
             source.storage,
@@ -2397,29 +2400,7 @@ mod tests {
             4
         );
 
-        // Static and runtime config validation rejections (including `CAPACITY > 256`).
-        let mut cap257 = [[0_i16; 257]; 1];
-        assert_eq!(
-            FeatureBank::<
-                Profile<i16>,
-                NoDistribution<u32>,
-                1,
-                257,
-                1,
-                1,
-                1,
-                NoQuantiles,
-                NoPeriodicity,
-                i16,
-            >::new(
-                &mut cap257,
-                [core_merge_profile()],
-                NoDistribution::new(),
-                [min_cfg(4, 1)],
-            )
-            .map(|_| ()),
-            Err(Error::InvalidConfiguration)
-        );
+        // Static and runtime config validation rejections.
         let mut zero_ch: [[i16; 8]; 0] = [];
         assert_eq!(
             FeatureBank::<
@@ -2434,28 +2415,6 @@ mod tests {
                 NoPeriodicity,
                 i16,
             >::new(&mut zero_ch, [], NoDistribution::new(), [])
-            .map(|_| ()),
-            Err(Error::InvalidConfiguration)
-        );
-        let mut zero_cap = [[0_i16; 0]; 1];
-        assert_eq!(
-            FeatureBank::<
-                Profile<i16>,
-                NoDistribution<u32>,
-                1,
-                0,
-                1,
-                1,
-                1,
-                NoQuantiles,
-                NoPeriodicity,
-                i16,
-            >::new(
-                &mut zero_cap,
-                [core_merge_profile()],
-                NoDistribution::new(),
-                [min_cfg(4, 0)],
-            )
             .map(|_| ()),
             Err(Error::InvalidConfiguration)
         );

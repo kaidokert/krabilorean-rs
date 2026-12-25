@@ -305,10 +305,6 @@ c0nst::c0nst! {
         S::Centered: [c0nst] WindowLane<Unsigned = S::SquareSum>,
         S::Sum: [c0nst] SumOps<S::SquareSum, S::Mean>,
     {
-        let len = samples.len();
-        if len > MAX_PROVEN_ROLLING_SAMPLES {
-            return Err(Error::CapacityExceeded);
-        }
         if let Err(error) =
             distribution.evaluate(&samples, &mut state.distribution, crate::sealed::Internal::new())
         {
@@ -609,15 +605,6 @@ mod tests {
         // Horizons above MAX_PROVEN_ROLLING_SAMPLES are rejected with CapacityExceeded.
         assert_eq!(
             work::<i16, NoDistribution, 1>(MAX_PROVEN_ROLLING_SAMPLES + 1, &[0]),
-            Err(Error::CapacityExceeded)
-        );
-    }
-
-    #[test]
-    fn horizons_above_the_proven_bound_return_capacity_exceeded() {
-        let too_long = [0_i16; MAX_PROVEN_ROLLING_SAMPLES + 1];
-        assert_eq!(
-            evaluate(0, &NoDistribution, &[0], SampleRun::from_slice(&too_long)),
             Err(Error::CapacityExceeded)
         );
     }

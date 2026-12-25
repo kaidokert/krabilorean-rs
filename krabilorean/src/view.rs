@@ -3,6 +3,7 @@
 use core::marker::PhantomData;
 
 use crate::Error;
+use crate::rolling::MAX_PROVEN_ROLLING_SAMPLES;
 
 c0nst::c0nst! {
     /// Stable indexed view of `S` samples: [`Self::len`] and in-range [`Self::sample`] values must
@@ -66,16 +67,26 @@ pub(crate) struct SampleRun<'a, S> {
 }
 
 impl<'a, S: Copy> SampleRun<'a, S> {
-    /// Builds a run from a caller-proven ring subrange (`start + len <= storage.len()`, `oldest < storage.len()` or both `0`).
-    pub(crate) const fn from_proven_ring(
-        storage: &'a [S],
+    /// Builds a run from a caller-proven ring subrange: `start + len <= CAPACITY`,
+    /// `oldest < CAPACITY`, and `len < CAPACITY` when `last` is present.
+    ///
+    /// With `CAPACITY` bounded at compile time, these keep every run within
+    /// [`MAX_PROVEN_ROLLING_SAMPLES`] samples, which the rolling arithmetic relies on instead of
+    /// checking the length.
+    pub(crate) const fn from_proven_ring<const CAPACITY: usize>(
+        storage: &'a [S; CAPACITY],
         oldest: usize,
         start: usize,
         len: usize,
         last: Option<S>,
     ) -> Self {
-        let capacity = storage.len();
-        let until_wrap = capacity - oldest;
+        const {
+            assert!(
+                CAPACITY > 0 && CAPACITY <= MAX_PROVEN_ROLLING_SAMPLES,
+                "sample runs need 1 <= CAPACITY <= MAX_PROVEN_ROLLING_SAMPLES"
+            )
+        };
+        let until_wrap = CAPACITY - oldest;
         let physical = if start < until_wrap {
             oldest + start
         } else {
@@ -91,7 +102,8 @@ impl<'a, S: Copy> SampleRun<'a, S> {
         }
     }
 
-    /// Run over one contiguous slice.
+    /// Run over one contiguous slice, of any length so tests can reach the distributions' own
+    /// counter-width checks.
     #[cfg(test)]
     pub(crate) const fn from_slice(samples: &'a [S]) -> Self {
         Self {
@@ -291,6 +303,9 @@ mod tests {
             for start in 0..=5 {
                 for len in 0..=(5 - start) {
                     for last in [None, Some(9_u8)] {
+                        if last.is_some() && len == 5 {
+                            continue;
+                        }
                         let run = SampleRun::from_proven_ring(&storage, oldest, start, len, last);
                         let mut expected: std::vec::Vec<u8> = (0..len)
                             .map(|i| storage[(oldest + start + i) % 5])
@@ -302,10 +317,6 @@ mod tests {
                 }
             }
         }
-        assert_eq!(
-            SampleRun::from_proven_ring(&[0_u8; 0], 0, 0, 0, None).len(),
-            0
-        );
     }
 
     #[test]

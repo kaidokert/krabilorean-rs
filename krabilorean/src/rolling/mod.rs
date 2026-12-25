@@ -482,7 +482,8 @@ impl<'a, const CAPACITY: usize, const HORIZONS: usize, C: CounterWord, S: Copy>
         } else {
             after_len
         };
-        // `configured >= 1` and `after_len >= 1`, so `len >= 1` and `retained_from_old <= self.retained_len`.
+        // `configured >= 1` and `1 <= after_len <= CAPACITY`, so `1 <= len <= CAPACITY`, giving
+        // `retained_from_old < CAPACITY` and `retained_from_old <= self.retained_len`.
         let retained_from_old = len - 1;
         let oldest = if self.retained_len == CAPACITY {
             self.next_write.get()
