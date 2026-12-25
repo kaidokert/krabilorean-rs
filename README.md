@@ -1,5 +1,7 @@
 # krabilorean-rs
 
+[![crate](https://img.shields.io/crates/v/krabilorean.svg)](https://crates.io/crates/krabilorean)
+[![documentation](https://docs.rs/krabilorean/badge.svg)](https://docs.rs/krabilorean/)
 [![Rust](https://github.com/kaidokert/krabilorean-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/kaidokert/krabilorean-rs/actions/workflows/rust.yml)
 [![Coverage Status](https://coveralls.io/repos/github/kaidokert/krabilorean-rs/badge.svg?branch=main)](https://coveralls.io/github/kaidokert/krabilorean-rs?branch=main)
 
