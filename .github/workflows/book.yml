@@ -38,11 +38,12 @@ jobs:
 
       - name: Test book Rust snippets
         run: |
-          cargo build -p krabilorean
+          cargo build --lib -p krabilorean
           for md in book/src/introduction.md book/src/guide/*.md; do
             rustdoc --edition 2024 -C panic=abort --test "$md" \
-              -L target/debug/deps \
-              --extern krabilorean=target/debug/libkrabilorean.rlib
+              -L "$PWD/target/debug" \
+              -L dependency="$PWD/target/debug/deps" \
+              --extern "krabilorean=$PWD/target/debug/libkrabilorean.rlib"
           done
 
       - name: Install mdBook
