@@ -37,14 +37,7 @@ jobs:
           key: book-doctests
 
       - name: Test book Rust snippets
-        run: |
-          cargo build --lib -p krabilorean
-          for md in book/src/introduction.md book/src/guide/*.md; do
-            rustdoc --edition 2024 -C panic=abort --test "$md" \
-              -L "$PWD/target/debug" \
-              -L dependency="$PWD/target/debug/deps" \
-              --extern "krabilorean=$PWD/target/debug/libkrabilorean.rlib"
-          done
+        run: cargo test --manifest-path book/Cargo.toml --doc
 
       - name: Install mdBook
         uses: peaceiris/actions-mdbook@v2

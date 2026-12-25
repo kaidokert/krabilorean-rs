@@ -1,0 +1,13 @@
+[package]
+name = "krabilorean-book-doctests"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "doctests.rs"
+
+[dependencies]
+krabilorean = { path = "../krabilorean" }
+
+[workspace]
