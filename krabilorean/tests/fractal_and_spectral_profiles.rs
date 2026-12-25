@@ -1103,8 +1103,8 @@ mod broken_views {
             let profile = $profile;
             let mut reference = FractalWorkspace::new();
             let expected = profile.evaluate(&GOOD[..], &mut reference).expect("window");
-            let mut used = FractalWorkspace::new();
             for broken in 0..OTHER.len() {
+                let mut used = FractalWorkspace::new();
                 for round in ["fresh", "after a good window"] {
                     assert_eq!(
                         profile.evaluate(&BrokenView::at(&OTHER, broken), &mut used),

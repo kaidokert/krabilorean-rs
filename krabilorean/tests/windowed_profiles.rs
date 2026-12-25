@@ -100,6 +100,7 @@ mod compact {
             );
         } else {
             let values = result.autocorrelation.values_q30.unwrap();
+            assert_eq!(values.len(), lags.len());
             // Center using exact rational arithmetic independently in i128; Q30 truncates to zero.
             let centered: Vec<_> = samples.iter().map(|&x| i128::from(x) * n - sum).collect();
             let energy: i128 = centered.iter().map(|x| x * x).sum();
@@ -118,9 +119,18 @@ mod compact {
         let mut basic_workspace = Workspace::new();
         let basic = basic.evaluate(samples, &mut basic_workspace).unwrap();
         assert_eq!(basic.summary, s);
-        if let Autocorrelation::Defined(basic) = basic.autocorrelation {
-            for (&lag, &value) in lags.iter().zip(result.autocorrelation.values_q30.unwrap()) {
-                assert_eq!(value, basic.values_q30[usize::from(lag)]);
+        match (basic.autocorrelation, result.autocorrelation.values_q30) {
+            (Autocorrelation::Defined(basic), Ok(values)) => {
+                assert_eq!(values.len(), lags.len());
+                for (&lag, &value) in lags.iter().zip(values) {
+                    assert_eq!(value, basic.values_q30[usize::from(lag)]);
+                }
+            }
+            (Autocorrelation::Undefined(basic_reason), Err(compact_reason)) => {
+                assert_eq!(basic_reason, compact_reason);
+            }
+            (basic_ac, compact_ac) => {
+                panic!("autocorrelation mismatch: basic={basic_ac:?}, compact={compact_ac:?}");
             }
         }
     }
