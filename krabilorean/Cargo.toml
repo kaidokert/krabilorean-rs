@@ -30,3 +30,15 @@ required-features = ["capture"]
 [[test]]
 name = "capture_pipelines"
 required-features = ["capture"]
+
+[[example]]
+name = "caller_trigger_capture"
+required-features = ["capture"]
+
+[[example]]
+name = "static_escalation"
+required-features = ["capture"]
+
+[[example]]
+name = "time_gates"
+required-features = ["capture"]
