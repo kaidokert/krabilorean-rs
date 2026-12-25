@@ -6,12 +6,17 @@ rust-version = "1.93"
 license = "Apache-2.0"
 authors = ["kaidokert <kaidokert@gmail.com>"]
 description = """
-Bounded, allocation-free time-series statistics and feature extraction for no_std Rust
+Embedded friendly time-series statistics and feature extraction
 """
 readme = "../README.md"
 keywords = ["no-std", "time-series", "statistics", "signal", "no-heap"]
 categories = ["science", "mathematics", "embedded", "no-std", "no-std::no-alloc"]
 repository = "https://github.com/kaidokert/krabilorean-rs"
+documentation = "https://docs.rs/krabilorean"
+
+[package.metadata.docs.rs]
+features = ["capture"]
+all-features = false
 
 [features]
 default = ["capture"]
