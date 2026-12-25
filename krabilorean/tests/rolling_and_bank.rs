@@ -407,7 +407,25 @@ mod rolling {
         assert_eq!(snapshot.counts, &expected);
         assert_eq!(snapshot.below, below);
         assert_eq!(snapshot.above, above);
-        assert!(snapshot.mode().expect("reconciled").is_some());
+        let all_buckets = [
+            below,
+            expected[0],
+            expected[1],
+            expected[2],
+            expected[3],
+            above,
+        ];
+        let mut expected_mode: Option<(usize, u32)> = None;
+        for (index, &count) in all_buckets.iter().enumerate() {
+            if count > 0 && expected_mode.is_none_or(|(_, best)| count > best) {
+                expected_mode = Some((index, count));
+            }
+        }
+        let actual_mode = snapshot
+            .mode()
+            .expect("reconciled")
+            .map(|mode| (mode.index, mode.count.get()));
+        assert_eq!(actual_mode, expected_mode);
     }
 
     #[test]
@@ -809,7 +827,9 @@ mod bank_distributions {
                 .unwrap();
             let mut sorted: Vec<_> = oracle.iter().copied().collect();
             sorted.sort_unstable();
-            let exact = sorted[median.rank as usize];
+            let expected_rank = (sorted.len() - 1) / 2;
+            assert_eq!(median.rank as usize, expected_rank);
+            let exact = sorted[expected_rank];
             assert!(median.values.lower() <= exact && exact <= median.values.upper());
         }
     }
@@ -1042,15 +1062,13 @@ mod rank_features {
 
             let mut sorted: Vec<_> = oracle.iter().copied().collect();
             sorted.sort_unstable();
-            for quantile in [
-                Quantile::new(0, 1).unwrap(),
-                Quantile::new(1, 4).unwrap(),
-                Quantile::new(1, 2).unwrap(),
-                Quantile::new(9, 10).unwrap(),
-                Quantile::new(1, 1).unwrap(),
-            ] {
+            for (numerator, denominator) in [(0, 1), (1, 4), (1, 2), (9, 10), (1, 1)] {
+                let quantile = Quantile::new(numerator, denominator).unwrap();
                 let estimate = sketch.snapshot().estimate(quantile).unwrap().unwrap();
-                let exact = sorted[estimate.rank as usize];
+                let expected_rank =
+                    ((sorted.len() - 1) * (numerator as usize)) / (denominator as usize);
+                assert_eq!(estimate.rank as usize, expected_rank);
+                let exact = sorted[expected_rank];
                 assert!(estimate.values.lower() <= exact && exact <= estimate.values.upper());
                 assert_eq!(estimate.quality, Quality::Approximate);
                 assert!(

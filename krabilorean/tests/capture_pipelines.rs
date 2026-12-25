@@ -1925,8 +1925,11 @@ mod trigger_thresholds {
         let mut trigger =
             CaptureTrigger::<2, 3, 8, _, NearestTiesAway, Checked, u32, i16>::new(config)
                 .expect("trigger");
+        for value in [0, 0, 0, 0] {
+            assert!(!trigger.update(value).expect("decision").triggered);
+        }
         let mut saw_trigger = false;
-        for value in [0, 0, 0, 0, 50, 50] {
+        for value in [50, 50] {
             saw_trigger |= trigger.update(value).expect("decision").triggered;
         }
         assert!(saw_trigger);

@@ -20,14 +20,16 @@ mod trigger {
         CaptureTriggerConfig::new(u128::MAX, u32::MAX, transient)
     }
 
-    /// With quiet thresholds no event is counted, so the saturated quality comes from the sample
-    /// count alone.
+    /// With quiet thresholds and a constant signal no event is counted, so the saturated quality
+    /// comes from the sample count alone.
     #[test]
     fn a_saturated_u8_trigger_reports_it_in_quality() {
         let mut trigger = Trigger::<Saturating, u8>::new(quiet()).expect("trigger");
         let mut latest = None;
-        for step in 0..300 {
-            latest = Some(trigger.update((step % 7) as i16).expect("update"));
+        for _ in 0..300 {
+            let decision = trigger.update(0).expect("update");
+            assert!(!decision.triggered);
+            latest = Some(decision);
         }
         assert_eq!(trigger.snapshot().samples, u8::MAX);
         assert!(latest.expect("decided").quality.is_saturated());
