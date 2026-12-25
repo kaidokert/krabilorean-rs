@@ -58,10 +58,12 @@ def svg(s, w=400, h=260):
     return f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" stroke-linejoin="round" stroke-linecap="round">{s}</svg>'
 
 
-def save(name, caption):
+def save(name, caption, in_overview=True):
     label(200, 235, caption)
-    cards.append(''.join(parts))
-    (out / (name + '.svg')).write_text(svg(cards[-1]), encoding='utf-8')
+    panel = ''.join(parts)
+    if in_overview:
+        cards.append(panel)
+    (out / (name + '.svg')).write_text(svg(panel), encoding='utf-8')
 
 
 start('Mean')
@@ -69,6 +71,16 @@ trace(signal(samples[:8]))
 line([(25, 140), (375, 140)], red, 3, '7 7')
 label(200, 83, 'average level', 17, teal)
 save('mean', '24 ÷ 8 = 3')
+
+start('Distribution')
+for x, val, count, col in [(110, '1', 1, teal), (200, '3', 2, red), (290, '5', 1, teal)]:
+    h = count * 46
+    box(x - 28, 178 - h, 56, h, col, 8)
+    label(x, 170 - h, str(count), 18, ink)
+    label(x, 202, val, 18, ink)
+line([(54, 179), (346, 179)], ink, 2)
+label(200, 66, 'mode', 17, red)
+save('distributions', 'One 1, two 3s, one 5', in_overview=False)
 
 start('Threshold runs')
 p = signal(samples[:9])

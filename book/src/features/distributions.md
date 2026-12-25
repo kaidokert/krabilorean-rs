@@ -1,5 +1,7 @@
 # 2. Distributions and Quantiles
 
+![One 1, two 3s, and one 5 form a bar chart with mode 3](../figures/distributions.svg)
+
 One cycle of **1, 3, 5, 3** has one `1`, two `3`s, and one `5` (mode `3`). Shuffling destroys the rhythm while leaving the distribution identical.
 
 - **Histograms** — fixed linear buckets (with explicit `below`/`above` counts) or power-of-two buckets; retunable histograms change bounds between epochs; centroid histograms summarize clusters with weighted centers.
