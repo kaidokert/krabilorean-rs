@@ -12,6 +12,11 @@ readme = "../README.md"
 keywords = ["no-std", "time-series", "statistics", "signal", "no-heap"]
 categories = ["science", "mathematics", "embedded", "no-std", "no-std::no-alloc"]
 repository = "https://github.com/kaidokert/krabilorean-rs"
+documentation = "https://docs.rs/krabilorean"
+
+[package.metadata.docs.rs]
+features = ["capture"]
+all-features = false
 
 [features]
 default = ["capture"]
