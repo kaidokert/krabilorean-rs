@@ -8,7 +8,7 @@
 
         <!-- Custom HTML head -->
 
-        <meta name="description" content="Field guide and examples for krabilorean, a no_std bounded time-series statistics crate.">
+        <meta name="description" content="Field guide and examples for krabilorean: streaming statistics and time-series feature extraction">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
@@ -36,10 +36,10 @@
             const path_to_root = "../";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-b27fa279.js";
+            window.path_to_searchindex_js = "../searchindex-866b0fb9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-b23cbd68.js"></script>
+        <script src="../toc-d8f132cf.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -195,6 +195,7 @@
 </tbody>
 </table>
 </div>
+<p>Raw <code>f32</code> and <code>f64</code> allow <code>NaN</code> and infinities, which break total ordering (<code>Ord</code>) and equality (<code>Eq</code>). <code>Finite&lt;T&gt;</code> rejects <code>NaN</code> and <code>±infinity</code> once at the boundary and canonicalizes <code>-0.0</code> to <code>+0.0</code>, so estimators stay panic-free and deterministic. Across integer, fixed-point, and <code>Finite&lt;T&gt;</code> inputs, features operate on raw-scale samples rather than z-normalizing each window, preserving physical magnitude and operating range.</p>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
 </span><span class="boring">fn main() {
 </span>use krabilorean::float::Finite;
@@ -215,17 +216,19 @@ assert_eq!((snap.minimum.get(), snap.maximum.get()), (9.6, 10.2));
 <li><strong><code>Checked</code></strong> — computes prospective state first; returns <code>Err(Error::Overflow)</code> and leaves state bit-identical on failure.</li>
 <li><strong><code>Saturating</code></strong> — clamps at the counter/accumulator limit and sets <code>Quality::Saturated</code> in snapshots (some derived outputs, such as skewness, become <code>None</code> once saturated).</li>
 </ul>
+<h2 id="quality"><a class="header" href="#quality">Quality</a></h2>
+<p><code>Quality</code> tracks saturation and bounded approximation as two independent flags: <code>Complete</code>, <code>Saturated</code>, <code>Approximate</code>, or <code>ApproximateSaturated</code>. A result from block-scaled arithmetic or a rank sketch can be <code>Approximate</code> without saturating, or <code>ApproximateSaturated</code> if both occur.</p>
 <p><a href="https://docs.rs/krabilorean/latest/krabilorean/sample/index.html">Sample traits</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/float/index.html">Float wrapper</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/policy/index.html">Policies</a></p>
 
                     </main>
 
                     <nav class="nav-wrapper" aria-label="Page navigation">
                         <!-- Mobile navigation buttons -->
-                            <a rel="prev" href="../introduction.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                            <a rel="prev" href="../features/dynamics.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../guide/online-and-merging.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../engineering/personalities.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -235,11 +238,11 @@ assert_eq!((snap.minimum.get(), snap.maximum.get()), (9.6, 10.2));
             </div>
 
             <nav class="nav-wide-wrapper" aria-label="Page navigation">
-                    <a rel="prev" href="../introduction.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                    <a rel="prev" href="../features/dynamics.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../guide/online-and-merging.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../engineering/personalities.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

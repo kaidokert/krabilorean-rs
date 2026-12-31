@@ -9,7 +9,7 @@
 
         <!-- Custom HTML head -->
 
-        <meta name="description" content="Field guide and examples for krabilorean, a no_std bounded time-series statistics crate.">
+        <meta name="description" content="Field guide and examples for krabilorean: streaming statistics and time-series feature extraction">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
@@ -37,10 +37,10 @@
             const path_to_root = "";
             const default_light_theme = "light";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-b27fa279.js";
+            window.path_to_searchindex_js = "searchindex-866b0fb9.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="toc-b23cbd68.js"></script>
+        <script src="toc-d8f132cf.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -180,66 +180,98 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="krabilorean"><a class="header" href="#krabilorean">KrabiLorean</a></h1>
-<p>A sensor reports <strong>1, 3, 5, 3</strong> over and over. Its average is 3. A sensor stuck at 3 has the same average. Which features tell them apart?</p>
-<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/overview.svg" alt="Six ways to read a repeating signal, from its mean to paths at different scales"><span class="img-wrapper"><img src="figures/overview.svg" alt="Six ways to read a repeating signal, from its mean to paths at different scales"></span></label></p>
-<p><code>krabilorean</code> computes online and windowed time-series statistics with bounded storage, <code>no_std</code>, and no heap allocation.</p>
-<h2 id="quick-start"><a class="header" href="#quick-start">Quick start</a></h2>
-<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
-</span><span class="boring">fn main() {
-</span>use krabilorean::{histogram::HistogramBounds, online::LinearHistogram, policy::Checked};
-
-let bounds = HistogramBounds::new(0_u16, 4095).unwrap();
-let mut hist = LinearHistogram::&lt;8, Checked, u32, _&gt;::new(bounds);
-
-for sample in [500, 1200, 1250, 4095, 5000] {
-    hist.update(sample).unwrap();
-}
-
-let snap = hist.snapshot();
-assert_eq!(snap.counts, &amp;[1, 0, 2, 0, 0, 0, 0, 1]);
-assert_eq!(snap.above, 1);
-<span class="boring">}</span></code></pre>
-<ul>
-<li><a href="https://docs.rs/krabilorean">API reference (docs.rs)</a></li>
-<li><a href="#examples-gallery">Examples gallery</a></li>
-<li><a href="#1-level-and-spread">Feature field guide</a></li>
-</ul>
-<div style="break-before: page; page-break-before: always;"></div>
-<h1 id="sample-types-and-policies"><a class="header" href="#sample-types-and-policies">Sample Types and Policies</a></h1>
-<h2 id="sample-types"><a class="header" href="#sample-types">Sample types</a></h2>
+<p>A 10 kHz motor-current channel produces 864 million 16-bit readings per day (~1.7 GB raw). <code>krabilorean</code> computes online and windowed time-series features where measurements arrive — <code>no_std</code>, no heap allocation, statically bounded memory.</p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/three-sensors.svg" alt="Three sensors with the same mean: stuck, oscillating, and rising"><span class="img-wrapper"><img src="figures/three-sensors.svg" alt="Three sensors with the same mean: stuck, oscillating, and rising"></span></label></p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Type</th><th>Trait</th><th>Supported families</th></tr>
+<tr><th>Sensor</th><th>Samples</th><th style="text-align: right">Mean</th><th style="text-align: right">Variance</th><th style="text-align: right">Total absolute change</th></tr>
 </thead>
 <tbody>
-<tr><td><code>i8</code>, <code>u8</code>, <code>i16</code>, <code>u16</code>, <code>i32</code>, <code>u32</code></td><td><code>SampleWord</code></td><td>Arithmetic, histogram, rolling, and windowed families (check profile bounds; e.g. <code>SpectralProfile</code> accepts 8- and 16-bit integers)</td></tr>
-<tr><td><code>const_fixed::FixedI8/16/32</code>, <code>FixedU8/16/32</code></td><td><code>SampleWord</code></td><td>Arithmetic, histogram, rolling, and windowed families (subject to each profile’s word bounds)</td></tr>
-<tr><td><code>float::Finite&lt;f32&gt;</code>, <code>Finite&lt;f64&gt;</code></td><td><code>SampleValue</code></td><td>Order/equality estimators (<code>Extrema</code>, crossings, runs, categorical, heavy hitters, ordinal drift) and <code>CaptureEngine</code> frames</td></tr>
+<tr><td>A</td><td><code>3, 3, 3, 3, 3, 3, 3, 3</code></td><td style="text-align: right">3</td><td style="text-align: right">0</td><td style="text-align: right"><strong>0</strong></td></tr>
+<tr><td>B</td><td><code>1, 3, 5, 3, 1, 3, 5, 3</code></td><td style="text-align: right">3</td><td style="text-align: right">2</td><td style="text-align: right"><strong>14</strong></td></tr>
+<tr><td>C</td><td><code>1, 1, 3, 3, 3, 3, 5, 5</code></td><td style="text-align: right">3</td><td style="text-align: right">2</td><td style="text-align: right"><strong>4</strong></td></tr>
 </tbody>
 </table>
 </div>
+<p>All three share the same mean. B and C also have the same variance and histogram; only sample order differs. Summing absolute differences between consecutive readings separates all three in one pass (<code>0</code>, <code>14</code>, and <code>4</code>) without retaining history.</p>
+<h2 id="feature-map"><a class="header" href="#feature-map">Feature map</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Question</th><th>Start with</th></tr>
+</thead>
+<tbody>
+<tr><td>What is normal?</td><td><a href="#1-level-and-spread">1. Level and Spread</a></td></tr>
+<tr><td>How often do extremes occur?</td><td><a href="#2-distributions-and-quantiles">2. Distributions and Quantiles</a></td></tr>
+<tr><td>Is it drifting, crossing, or spiking?</td><td><a href="#3-changes-crossings-and-runs">3. Changes, Crossings, and Runs</a></td></tr>
+<tr><td>Does it repeat?</td><td><a href="#4-periodicity-and-lag-correlation">4. Periodicity and Lag Correlation</a></td></tr>
+<tr><td>How predictable is the pattern?</td><td><a href="#5-short-patterns-and-motifs">5. Short Patterns and Motifs</a></td></tr>
+<tr><td>At which frequencies?</td><td><a href="#6-spectral-power">6. Spectral Power</a></td></tr>
+<tr><td>Does roughness change across scales?</td><td><a href="#7-scale-and-fractal-features">7. Scale and Fractal Features</a></td></tr>
+<tr><td>What does its state-space path look like?</td><td><a href="#8-dynamics-and-state-space">8. Dynamics and State Space</a></td></tr>
+<tr><td>What happened around a fault?</td><td><a href="#hardware-trip-capture-banks">Hardware-Trip Capture Banks</a></td></tr>
+</tbody>
+</table>
+</div>
+<h2 id="what-the-caller-chooses"><a class="header" href="#what-the-caller-chooses">What the caller chooses</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Axis</th><th>Examples</th><th>Reference</th></tr>
+</thead>
+<tbody>
+<tr><td><strong>Feature</strong></td><td>Moments, histograms, crossings, spectrum, dynamics</td><td><a href="#1-level-and-spread">Feature Field Guide</a></td></tr>
+<tr><td><strong>History</strong></td><td>Since reset, last <em>N</em> samples, completed cycles, triggered bank</td><td><a href="#choosing-a-history-model">Choosing a History Model</a></td></tr>
+<tr><td><strong>Cadence</strong></td><td>Every sample, periodic, on demand, on trigger</td><td><a href="#multi-channel-feature-banks">Multi-Channel Feature Banks</a></td></tr>
+<tr><td><strong>Arithmetic &amp; policy</strong></td><td>Sample word, overflow policy, and arithmetic personality (<code>feature_bank</code> periodicity and <code>windowed::dynamics</code>)</td><td><a href="#sample-types-and-policies">Engineering Guide</a></td></tr>
+</tbody>
+</table>
+</div>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/architecture.svg" alt="Crate dataflow from samples through online, rolling, windowed, and capture modules to snapshots"><span class="img-wrapper"><img src="figures/architecture.svg" alt="Crate dataflow from samples through online, rolling, windowed, and capture modules to snapshots"></span></label></p>
+<h2 id="quick-start"><a class="header" href="#quick-start">Quick start</a></h2>
 <pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
 </span><span class="boring">fn main() {
-</span>use krabilorean::float::Finite;
-use krabilorean::online::Extrema;
-use krabilorean::policy::Checked;
+</span>use krabilorean::policy::Checked;
+use krabilorean::profiles::core_merge_profile;
 
-let mut extrema = Extrema::&lt;Checked, u32, Finite&lt;f32&gt;&gt;::new();
-for raw in [9.7_f32, 9.9, f32::NAN, 9.6, 10.2] {
-    if let Some(sample) = Finite::new(raw) {
-        extrema.update(sample).unwrap();
-    }
+let mut stats = core_merge_profile::&lt;Checked, i16&gt;();
+for sample in [1, 3, 5, 3, 1, 3, 5, 3] {
+    stats.update(sample).unwrap();
 }
-let snap = extrema.snapshot().unwrap();
-assert_eq!((snap.minimum.get(), snap.maximum.get()), (9.6, 10.2));
+
+let snap = stats.snapshot();
+let extrema = snap.extrema.unwrap();
+let moments = snap.moments.unwrap();
+assert_eq!((extrema.minimum, extrema.maximum), (1, 5));
+assert_eq!((moments.samples.get(), moments.sum), (8, 24));
+assert_eq!(snap.difference.unwrap().absolute_sum, 14);
 <span class="boring">}</span></code></pre>
-<h2 id="overflow-policies"><a class="header" href="#overflow-policies">Overflow policies</a></h2>
+<p>Six views of sensor B:</p>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/overview.svg" alt="Six ways to read a repeating signal, from its mean to paths at different scales"><span class="img-wrapper"><img src="figures/overview.svg" alt="Six ways to read a repeating signal, from its mean to paths at different scales"></span></label></p>
 <ul>
-<li><strong><code>Checked</code></strong> — computes prospective state first; returns <code>Err(Error::Overflow)</code> and leaves state bit-identical on failure.</li>
-<li><strong><code>Saturating</code></strong> — clamps at the counter/accumulator limit and sets <code>Quality::Saturated</code> in snapshots (some derived outputs, such as skewness, become <code>None</code> once saturated).</li>
+<li><a href="https://docs.rs/krabilorean">API reference (docs.rs)</a></li>
+<li><a href="#examples-gallery">Examples gallery</a></li>
 </ul>
-<p><a href="https://docs.rs/krabilorean/latest/krabilorean/sample/index.html">Sample traits</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/float/index.html">Float wrapper</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/policy/index.html">Policies</a></p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="choosing-a-history-model"><a class="header" href="#choosing-a-history-model">Choosing a History Model</a></h1>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Question</th><th>Model</th><th>Notes</th></tr>
+</thead>
+<tbody>
+<tr><td>What happened since reset?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/online/index.html">Online</a> / <a href="https://docs.rs/krabilorean/latest/krabilorean/profiles/index.html">Profiles</a></td><td>Bounded per-sample update and sufficient state.</td></tr>
+<tr><td>What happened in the last <em>N</em> samples?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/rolling/index.html">Rolling</a></td><td>One ring shared across horizons; eager or deferred evaluation.</td></tr>
+<tr><td>What happened in recent completed cycles?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/interval/index.html">IntervalHistory</a></td><td>Rotates mergeable summaries at caller-chosen boundaries.</td></tr>
+<tr><td>How do operating modes compare?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/stratified/index.html">Stratified</a></td><td>Separate accumulators per group ID or key band.</td></tr>
+<tr><td>What is in this stable buffer?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/windowed/index.html">Windowed</a></td><td>Exact characterization over a caller-owned <code>SampleView</code> + workspace.</td></tr>
+<tr><td>How do I coordinate multiple channels?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/feature_bank/index.html">FeatureBank</a></td><td>Coordinates histories and cached windowed features across channels.</td></tr>
+<tr><td>How do I freeze samples around an event?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/capture/index.html">Capture</a></td><td>Bounded pre/post-trigger banks, detectors, and <code>TimeGate</code> cooldowns (<code>capture</code> feature).</td></tr>
+</tbody>
+</table>
+</div>
+<p>Check each profile’s workspace requirements, <code>Quality</code>, and undefined states before acting on an output — an unavailable estimate is distinct from zero.</p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="online-streaming-composition-and-merging"><a class="header" href="#online-streaming-composition-and-merging">Online Streaming, Composition, and Merging</a></h1>
 <p>Every online estimator takes one sample at a time in bounded space. Compose multiple estimators into one pass with <a href="https://docs.rs/krabilorean/latest/krabilorean/online/struct.OnlineBuilder.html"><code>OnlineBuilder</code></a>, and append consecutive segments in order with <a href="https://docs.rs/krabilorean/latest/krabilorean/online/trait.MergeableOnline.html"><code>MergeableOnline</code></a> (order-sensitive estimators like crossings and runs require consecutive segments in chronological order).</p>
@@ -274,6 +306,7 @@ for x in [5, 3] { b.update(x).unwrap(); }
 a.merge(&amp;b).unwrap();
 assert_eq!(a.snapshot().unwrap().sum, 12);
 <span class="boring">}</span></code></pre>
+<p>Exponentially weighted, transient, ordinal-drift, and P² processors depend on arrival order, so they do not merge. An <code>AdaptiveProcessor</code> is mergeable only when all of its slots are, so <code>ServoAdaptiveProfile</code>, which contains them, cannot be placed in <code>IntervalHistory</code>.</p>
 <h2 id="intervals-and-strata"><a class="header" href="#intervals-and-strata">Intervals and strata</a></h2>
 <ul>
 <li><strong><code>IntervalHistory</code></strong> rotates a mergeable processor across fixed or caller-triggered boundaries and retains the last <code>N</code> completed intervals.</li>
@@ -281,24 +314,68 @@ assert_eq!(a.snapshot().unwrap().sum, 12);
 </ul>
 <p><a href="https://docs.rs/krabilorean/latest/krabilorean/online/index.html">Online</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/interval/index.html">Intervals</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/stratified/index.html">Stratified</a></p>
 <div style="break-before: page; page-break-before: always;"></div>
-<h1 id="choosing-a-history-model"><a class="header" href="#choosing-a-history-model">Choosing a History Model</a></h1>
+<h1 id="multi-channel-feature-banks"><a class="header" href="#multi-channel-feature-banks">Multi-Channel Feature Banks</a></h1>
+<p><code>FeatureBank</code> coordinates multiple channels over caller-owned ring storage (<code>[[S; CAPACITY]; CHANNELS]</code>), running cheap online updates every sample while caching slower rolling and periodic evaluations at per-channel cadences.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Question</th><th>Model</th><th>Notes</th></tr>
+<tr><th>Feature tier</th><th>Typical cadence</th><th>Mechanism</th></tr>
 </thead>
 <tbody>
-<tr><td>What happened since reset?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/online/index.html">Online</a> / <a href="https://docs.rs/krabilorean/latest/krabilorean/profiles/index.html">Profiles</a></td><td>Bounded per-sample update and sufficient state.</td></tr>
-<tr><td>What happened in the last <em>N</em> samples?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/rolling/index.html">Rolling</a></td><td>One ring shared across horizons; eager or deferred evaluation.</td></tr>
-<tr><td>What happened in recent completed cycles?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/interval/index.html">IntervalHistory</a></td><td>Rotates mergeable summaries at caller-chosen boundaries.</td></tr>
-<tr><td>How do operating modes compare?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/stratified/index.html">Stratified</a></td><td>Separate accumulators per group ID or key band.</td></tr>
-<tr><td>What is in this stable buffer?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/windowed/index.html">Windowed</a></td><td>Exact characterization over a caller-owned <code>SampleView</code> + workspace.</td></tr>
-<tr><td>How do I coordinate multiple channels?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/feature_bank/index.html">FeatureBank</a></td><td>Coordinates histories and cached windowed features across channels.</td></tr>
-<tr><td>How do I freeze samples around an event?</td><td><a href="https://docs.rs/krabilorean/latest/krabilorean/capture/index.html">Capture</a></td><td>Bounded pre/post-trigger banks, detectors, and <code>TimeGate</code> cooldowns (<code>capture</code> feature).</td></tr>
+<tr><td>Extrema and moments (plus any other configured online features)</td><td>Every sample</td><td>Online profile update</td></tr>
+<tr><td>Rolling trend, crossings, and selected lags</td><td>Every <em>K</em> samples (<code>rolling_every</code>)</td><td>Shared ring, cached <code>Fresh&lt;T&gt;</code> / <code>Cached&lt;T&gt;</code></td></tr>
+<tr><td>Periodicity</td><td>Every <em>M</em> samples (<code>periodicity_every</code>)</td><td>Cached windowed reduction (<code>periodicity_every</code> must be a multiple of <code>rolling_every</code>)</td></tr>
+<tr><td>Completed cycle summaries</td><td>Every <em>C</em> samples (<code>interval_every</code>)</td><td><code>IntervalHistory</code> rotation</td></tr>
+<tr><td>Waveform preservation</td><td>On trigger</td><td>External <code>capture</code> bank</td></tr>
 </tbody>
 </table>
 </div>
-<p>Check each profile’s workspace requirements, <code>Quality</code>, and undefined states before acting on an output — an unavailable estimate is distinct from zero.</p>
+<p><code>FeatureBank::new</code> validates that <code>periodicity_every</code> is an integer multiple of <code>rolling_every</code> so periodicity reuses the rolling scalars just evaluated. Each channel tracks its own revision and configuration epoch. Cached outputs carry freshness metadata so downstream logic knows which sample revision produced a value. Changing channel settings at runtime via <code>BankReconfiguration</code> advances the channel’s configuration epoch and invalidates stale cached results explicitly.</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use core::num::NonZeroU32;
+use krabilorean::feature_bank::derived::TailOutlierThresholds;
+use krabilorean::feature_bank::distribution::NoDistribution;
+use krabilorean::feature_bank::periodicity::NoPeriodicity;
+use krabilorean::feature_bank::quantile::NoQuantiles;
+use krabilorean::feature_bank::runtime::{ChannelConfig, FeatureBank};
+use krabilorean::policy::Checked;
+use krabilorean::profiles::core_merge_profile;
+
+let one = NonZeroU32::MIN;
+let cfg = ChannelConfig {
+    channel_id: 1,
+    horizons: [8],
+    frame_every: one,
+    interval_every: NonZeroU32::new(4).unwrap(),
+    rolling_every: NonZeroU32::new(2).unwrap(),
+    periodicity_every: NonZeroU32::new(4).unwrap(),
+    rolling_threshold: 2_i16,
+    selected_lags: [],
+    tail_outliers: TailOutlierThresholds::new(-2, -1, 1, 2).unwrap(),
+};
+
+let mut storage = [[0_i16; 8]; 1];
+let mut bank = FeatureBank::&lt;_, _, 1, 8, 1, 1, 0, NoQuantiles, NoPeriodicity, i16&gt;::new(
+    &amp;mut storage,
+    [core_merge_profile::&lt;Checked, i16&gt;()],
+    NoDistribution::&lt;u32&gt;::new(),
+    [cfg],
+)
+.unwrap();
+
+for (i, sample) in [1_i16, 3, 5, 3].into_iter().enumerate() {
+    let frame = bank.update(0, sample).unwrap().unwrap();
+    let expected_age = match i + 1 {
+        1 =&gt; None,
+        2 | 4 =&gt; Some(0), // freshly evaluated at rolling_every = 2
+        3 =&gt; Some(1),     // cached from sample 2
+        _ =&gt; unreachable!(),
+    };
+    assert_eq!(frame.rolling_scalars(0).map(|f| f.age_samples), expected_age);
+}
+<span class="boring">}</span></code></pre>
+<p><a href="https://docs.rs/krabilorean/latest/krabilorean/feature_bank/index.html">FeatureBank API</a></p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="1-level-and-spread"><a class="header" href="#1-level-and-spread">1. Level and Spread</a></h1>
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/mean.svg" alt="Two cycles balance around a mean of three"><span class="img-wrapper"><img src="figures/mean.svg" alt="Two cycles balance around a mean of three"></span></label></p>
@@ -314,7 +391,8 @@ assert_eq!(a.snapshot().unwrap().sum, 12);
 <p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/distributions.svg" alt="One 1, two 3s, and one 5 form a bar chart with mode 3"><span class="img-wrapper"><img src="figures/distributions.svg" alt="One 1, two 3s, and one 5 form a bar chart with mode 3"></span></label></p>
 <p>One cycle of <strong>1, 3, 5, 3</strong> has one <code>1</code>, two <code>3</code>s, and one <code>5</code> (mode <code>3</code>). Shuffling destroys the rhythm while leaving the distribution identical.</p>
 <ul>
-<li><strong>Histograms</strong> — fixed linear buckets (with explicit <code>below</code>/<code>above</code> counts) or power-of-two buckets; retunable histograms change bounds between epochs; centroid histograms summarize clusters with weighted centers.</li>
+<li><strong>Histograms</strong> — fixed linear buckets (with explicit <code>below</code>/<code>above</code> counts) or power-of-two buckets; retunable histograms change bounds between epochs; centroid histograms summarize clusters with weighted centers. <code>feature_bank::distribution::SparseHistogram</code> provides a sparse option inside a <code>FeatureBank</code> when a wide domain has few occupied bins.</li>
+<li><strong>Observed-range modes</strong> — <code>DataRangeModes</code> bins a window into 5 or 10 equal intervals across its own observed <code>[min, max]</code> range to locate modal concentration.</li>
 <li><strong>Categories and heavy hitters</strong> — exact table when distinct keys fit; heavy hitters track frequent candidates with a count error bound and guaranteed-mode flag.</li>
 <li><strong>Quantiles</strong> — P² estimates a single quantile with five markers; the feature bank’s rank sketch returns an interval, midpoint, and error bound.</li>
 <li><strong>Derived summaries</strong> — occupancy, mode, entropy in bits, and conservative tail/outlier bounds.</li>
@@ -368,10 +446,150 @@ assert_eq!(a.snapshot().unwrap().sum, 12);
 <ul>
 <li><strong>Katz &amp; Petrosian dimensions</strong> — path length vs maximum displacement (Katz); sign changes in successive differences (Petrosian).</li>
 <li><strong>DFA &amp; Rescaled range (R/S)</strong> — fluctuation growth after local detrending, and range-to-std Hurst scaling across block sizes.</li>
+<li><strong>Fluctuation crossover</strong> — <code>FluctuationCrossoverProfile</code> fits two separate scaling slopes (short-scale vs. long-scale) and reports the crossover scale where behavior changes (e.g., high-frequency sensor noise giving way to slow thermal drift).</li>
 <li><strong>Sample entropy</strong> — natural log ratio (in nats) of matching templates that still match when extended by one sample.</li>
 </ul>
 <p>Inspect usable scales, match counts, and undefined results before interpreting short-window estimates.</p>
-<p><a href="https://docs.rs/krabilorean/latest/krabilorean/windowed/fractal/index.html">Fractal analysis</a></p>
+<p><a href="https://docs.rs/krabilorean/latest/krabilorean/windowed/fractal/index.html">Fractal analysis</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/windowed/dynamics/struct.FluctuationCrossoverProfile.html">Fluctuation crossover</a></p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="8-dynamics-and-state-space"><a class="header" href="#8-dynamics-and-state-space">8. Dynamics and State Space</a></h1>
+<p><label class="checkbox-label"><input class="checkbox-img" type="checkbox"><img src="figures/dynamics.svg" alt="Delay embedding of stuck, periodic, and noisy signals in 2D state space"><span class="img-wrapper"><img src="figures/dynamics.svg" alt="Delay embedding of stuck, periodic, and noisy signals in 2D state space"></span></label></p>
+<p>Plotting delayed pairs <code>(x_t, x_{t+τ})</code> (<code>DelayEmbeddingProfile::new(delay)</code>; <code>τ = 1</code> is shown above) turns a 1D time series into a trajectory in 2D state space: a stuck sensor collapses to a <strong>point</strong>, a repeating wave traces a <strong>closed loop</strong>, and unstructured noise fills a <strong>cloud</strong>.</p>
+<ul>
+<li><strong>Gaussian auto-mutual information (<code>GaussianMiProfile</code>)</strong> — estimates lagged information <code>I(tau) = -0.5 * log2(1 - rho(tau)^2)</code> in base-2 bits (<code>U16F16</code>) under Gaussian assumptions and reports the first strict interior local minimum to guide delay selection. Both strong positive and strong negative correlations carry information.</li>
+<li><strong>Delay embedding (<code>DelayEmbeddingProfile</code>)</strong> — characterizes successive Euclidean step distances along the embedded trajectory, including their distribution and zero-step counts.</li>
+<li><strong>Fluctuation crossover (<code>FluctuationCrossoverProfile</code>)</strong> — fits two separate slopes (short- and long-timescale) and reports the split scale (also summarized in <a href="#7-scale-and-fractal-features">Chapter 7</a>).</li>
+</ul>
+<p><a href="https://docs.rs/krabilorean/latest/krabilorean/windowed/dynamics/index.html">Dynamics</a></p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="sample-types-and-policies"><a class="header" href="#sample-types-and-policies">Sample Types and Policies</a></h1>
+<h2 id="sample-types"><a class="header" href="#sample-types">Sample types</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Type</th><th>Trait</th><th>Supported families</th></tr>
+</thead>
+<tbody>
+<tr><td><code>i8</code>, <code>u8</code>, <code>i16</code>, <code>u16</code>, <code>i32</code>, <code>u32</code></td><td><code>SampleWord</code></td><td>Arithmetic, histogram, rolling, and windowed families (check profile bounds; e.g. <code>SpectralProfile</code> accepts 8- and 16-bit integers)</td></tr>
+<tr><td><code>const_fixed::FixedI8/16/32</code>, <code>FixedU8/16/32</code></td><td><code>SampleWord</code></td><td>Arithmetic, histogram, rolling, and windowed families (subject to each profile’s word bounds)</td></tr>
+<tr><td><code>float::Finite&lt;f32&gt;</code>, <code>Finite&lt;f64&gt;</code></td><td><code>SampleValue</code></td><td>Order/equality estimators (<code>Extrema</code>, crossings, runs, categorical, heavy hitters, ordinal drift) and <code>CaptureEngine</code> frames</td></tr>
+</tbody>
+</table>
+</div>
+<p>Raw <code>f32</code> and <code>f64</code> allow <code>NaN</code> and infinities, which break total ordering (<code>Ord</code>) and equality (<code>Eq</code>). <code>Finite&lt;T&gt;</code> rejects <code>NaN</code> and <code>±infinity</code> once at the boundary and canonicalizes <code>-0.0</code> to <code>+0.0</code>, so estimators stay panic-free and deterministic. Across integer, fixed-point, and <code>Finite&lt;T&gt;</code> inputs, features operate on raw-scale samples rather than z-normalizing each window, preserving physical magnitude and operating range.</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use krabilorean::float::Finite;
+use krabilorean::online::Extrema;
+use krabilorean::policy::Checked;
+
+let mut extrema = Extrema::&lt;Checked, u32, Finite&lt;f32&gt;&gt;::new();
+for raw in [9.7_f32, 9.9, f32::NAN, 9.6, 10.2] {
+    if let Some(sample) = Finite::new(raw) {
+        extrema.update(sample).unwrap();
+    }
+}
+let snap = extrema.snapshot().unwrap();
+assert_eq!((snap.minimum.get(), snap.maximum.get()), (9.6, 10.2));
+<span class="boring">}</span></code></pre>
+<h2 id="overflow-policies"><a class="header" href="#overflow-policies">Overflow policies</a></h2>
+<ul>
+<li><strong><code>Checked</code></strong> — computes prospective state first; returns <code>Err(Error::Overflow)</code> and leaves state bit-identical on failure.</li>
+<li><strong><code>Saturating</code></strong> — clamps at the counter/accumulator limit and sets <code>Quality::Saturated</code> in snapshots (some derived outputs, such as skewness, become <code>None</code> once saturated).</li>
+</ul>
+<h2 id="quality"><a class="header" href="#quality">Quality</a></h2>
+<p><code>Quality</code> tracks saturation and bounded approximation as two independent flags: <code>Complete</code>, <code>Saturated</code>, <code>Approximate</code>, or <code>ApproximateSaturated</code>. A result from block-scaled arithmetic or a rank sketch can be <code>Approximate</code> without saturating, or <code>ApproximateSaturated</code> if both occur.</p>
+<p><a href="https://docs.rs/krabilorean/latest/krabilorean/sample/index.html">Sample traits</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/float/index.html">Float wrapper</a> · <a href="https://docs.rs/krabilorean/latest/krabilorean/policy/index.html">Policies</a></p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="arithmetic-personalities"><a class="header" href="#arithmetic-personalities">Arithmetic Personalities</a></h1>
+<p>Arithmetic personalities apply to <code>feature_bank</code> periodicity and <code>windowed::dynamics</code>, selecting primitive register width and exact vs. block-scaled accumulation at compile time (those kernels do not take a separate <code>OverflowPolicy</code>; overflow policies apply to online and rolling accumulators in <a href="#sample-types-and-policies">Sample Types and Policies</a>):</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Personality</th><th>Exact?</th><th style="text-align: right">Widest primitive</th><th>Typical target</th></tr>
+</thead>
+<tbody>
+<tr><td><code>WideExact</code></td><td>Yes</td><td style="text-align: right">128-bit</td><td>64-bit hosts or unconstrained targets</td></tr>
+<tr><td><code>BoundedExact64&lt;MAX_SAMPLES&gt;</code></td><td>Yes</td><td style="text-align: right">64-bit</td><td>32/64-bit MCUs with a known sample-count envelope</td></tr>
+<tr><td><code>LimbExact32</code></td><td>Yes</td><td style="text-align: right">32-bit</td><td>Small 32-bit MCUs avoiding 64-bit runtime helpers</td></tr>
+<tr><td><code>BlockScaled32&lt;BITS, R&gt;</code></td><td>Bounded loss</td><td style="text-align: right">32-bit</td><td>32-bit MCUs trading explicit precision (<code>BinaryErrorBound32</code>) for speed</td></tr>
+</tbody>
+</table>
+</div>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use krabilorean::personality::{BlockScaled32, BoundedExact64, LimbExact32, WideExact};
+
+assert!(WideExact::descriptor().exact);
+assert_eq!(BoundedExact64::&lt;1024&gt;::maximum_samples(), 1024);
+assert_eq!(LimbExact32::descriptor().widest_primitive_bits, 32);
+assert!(!BlockScaled32::&lt;12&gt;::descriptor().exact);
+<span class="boring">}</span></code></pre>
+<p><a href="https://docs.rs/krabilorean/latest/krabilorean/personality/index.html">Personality API</a></p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="memory-and-work-planning"><a class="header" href="#memory-and-work-planning">Memory and Work Planning</a></h1>
+<p>Window dimensions, sample counts, state sizes (<code>size_of</code>), and complexity classes can be validated and inspected at compile time.</p>
+<ul>
+<li><strong><code>duration_samples(duration_ms, sample_rate_hz)</code></strong> — converts real-world window durations to checked <code>NonZeroU32</code> sample counts in <code>const</code> contexts.</li>
+<li><strong><code>servo_adaptive_plan::&lt;...&gt;()</code></strong> — validates a <code>ServoAdaptiveProfile</code> configuration and returns an <code>AdaptiveProfilePlan</code> with target-specific <code>state_bytes</code>, <code>maximum_updates_before_reset</code>, <code>lags</code>, <code>ordinal_samples</code>, <code>histogram_bins</code>, <code>centroids</code>, and <code>update</code> / <code>snapshot</code> complexity classes.</li>
+<li><strong>Windowed requirements</strong> — profiles such as <code>GaussianMiProfile</code>, <code>DelayEmbeddingProfile</code>, <code>SpectralProfile</code>, and <code>FractalProfile</code> expose requirement structs reporting minimum lengths and workspace dimensions.</li>
+<li><strong>Shared intermediate artifacts</strong> — <code>CenteredArtifact</code>, personality-specific centered artifacts (<code>BoundedCenteredArtifact64</code>, <code>LimbCenteredArtifact32</code>, <code>BlockCenteredArtifact32</code>), and retained-capture profiles compute one centered pass and reuse it across multiple windowed features.</li>
+</ul>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use krabilorean::online::ExpandOnly;
+use krabilorean::planning::{duration_samples, servo_adaptive_plan};
+use krabilorean::policy::Checked;
+
+// 25 ms at 4 kHz = 100 samples
+let n = duration_samples(25, 4_000).unwrap();
+assert_eq!(n.get(), 100);
+
+// Validate and inspect an adaptive profile's RAM and work budget in const
+const PLAN: krabilorean::planning::AdaptiveProfilePlan =
+    match servo_adaptive_plan::&lt;2, 8, 32, 4, 16, 8, Checked, ExpandOnly, i16&gt;() {
+        Ok(plan) =&gt; plan,
+        Err(_) =&gt; panic!("invalid adaptive plan"),
+    };
+
+// Check that 8 adaptive profile channels fit in a 16 KiB state budget at compile time
+// (covers profile state only; excludes any external rings or windowed workspaces).
+const CHANNELS: usize = 8;
+const BUDGET_BYTES: usize = 16 * 1024;
+const _: () = assert!(PLAN.state_bytes.get() * CHANNELS &lt;= BUDGET_BYTES);
+assert_eq!(PLAN.histogram_bins.get(), 16);
+<span class="boring">}</span></code></pre>
+<p><a href="https://docs.rs/krabilorean/latest/krabilorean/planning/index.html">Planning API</a></p>
+<div style="break-before: page; page-break-before: always;"></div>
+<h1 id="feature-metadata-and-provenance"><a class="header" href="#feature-metadata-and-provenance">Feature Metadata and Provenance</a></h1>
+<p>Bare numeric values (<code>variance = 174</code>, <code>entropy = 2.71</code>, <code>dominant_bin = 8</code>) omit scale, window, and provenance. Online processors, windowed profiles, and capture, interval, rolling, and stratified types expose a <code>const fn descriptor()</code> describing their contract (<code>FeatureBank</code> does not):</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Metadata field</th><th>What it records</th></tr>
+</thead>
+<tbody>
+<tr><td><code>History</code></td><td><code>Cumulative</code>, <code>ExponentiallyWeighted</code>, <code>RectangularWindow</code>, <code>DetectionEpisode</code>, <code>RecentWindow</code>, <code>CallerDefinedIntervals</code>, <code>ConfigurationEpoch</code></td></tr>
+<tr><td><code>Representation</code></td><td>Exact integer/ratio width, <code>SignedQ</code> / <code>UnsignedQ</code> fractional bits, <code>Count</code>, or <code>Finite&lt;f32&gt;</code> / <code>Finite&lt;f64&gt;</code></td></tr>
+<tr><td><code>Complexity</code></td><td>Coarse worst-case work class across update, merge, and snapshot (or <code>evaluate</code> for windowed profiles), readable at compile time (<code>Constant</code>, <code>LinearInSamples</code>, <code>SamplesTimesLags</code>, …); use profile <code>requirements(...)</code> (e.g., <code>DiagnosticProfile::requirements(samples)</code>) for exact work budgeting</td></tr>
+<tr><td><code>Provenance</code> / <code>FieldUnit</code></td><td><code>Provenance</code> records source identity and revision; <code>FieldUnit</code> records the physical or dimensionless unit</td></tr>
+</tbody>
+</table>
+</div>
+<p>Serialization stays outside the crate; transmit descriptors on startup or schema negotiation so receivers can decode values unambiguously.</p>
+<pre class="playground"><code class="language-rust"><span class="boring">#![allow(unused)]
+</span><span class="boring">fn main() {
+</span>use krabilorean::metadata::{Complexity, History};
+use krabilorean::online::RunningMoments;
+use krabilorean::policy::Checked;
+
+let moments = RunningMoments::&lt;Checked, u32, i16&gt;::new();
+let desc = moments.descriptor();
+
+assert_eq!(desc.history, History::Cumulative);
+assert_eq!(desc.complexity, Complexity::Constant);
+<span class="boring">}</span></code></pre>
+<p><a href="https://docs.rs/krabilorean/latest/krabilorean/metadata/index.html">Metadata API</a></p>
 <div style="break-before: page; page-break-before: always;"></div>
 <h1 id="examples-gallery"><a class="header" href="#examples-gallery">Examples Gallery</a></h1>
 <p>Runnable examples in <a href="https://github.com/kaidokert/krabilorean-rs/tree/main/krabilorean/examples"><code>krabilorean/examples/</code></a>.</p>
