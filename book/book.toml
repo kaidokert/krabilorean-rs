@@ -1,6 +1,6 @@
 [book]
 title = "KrabiLorean"
-description = "Field guide and examples for krabilorean, a no_std bounded time-series statistics crate."
+description = "Field guide and examples for krabilorean: streaming statistics and time-series feature extraction"
 authors = ["kaidokert"]
 language = "en"
 src = "src"

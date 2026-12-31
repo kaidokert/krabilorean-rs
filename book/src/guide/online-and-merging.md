@@ -35,6 +35,8 @@ a.merge(&b).unwrap();
 assert_eq!(a.snapshot().unwrap().sum, 12);
 ```
 
+Exponentially weighted, transient, ordinal-drift, and P² processors depend on arrival order, so they do not merge. An `AdaptiveProcessor` is mergeable only when all of its slots are, so `ServoAdaptiveProfile`, which contains them, cannot be placed in `IntervalHistory`.
+
 ## Intervals and strata
 
 - **`IntervalHistory`** rotates a mergeable processor across fixed or caller-triggered boundaries and retains the last `N` completed intervals.
