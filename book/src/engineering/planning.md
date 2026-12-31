@@ -23,7 +23,11 @@ const PLAN: krabilorean::planning::AdaptiveProfilePlan =
         Err(_) => panic!("invalid adaptive plan"),
     };
 
-assert!(PLAN.state_bytes.get() > 0);
+// Check that 8 adaptive profile channels fit in a 16 KiB state budget at compile time
+// (covers profile state only; excludes any external rings or windowed workspaces).
+const CHANNELS: usize = 8;
+const BUDGET_BYTES: usize = 16 * 1024;
+const _: () = assert!(PLAN.state_bytes.get() * CHANNELS <= BUDGET_BYTES);
 assert_eq!(PLAN.histogram_bins.get(), 16);
 ```
 

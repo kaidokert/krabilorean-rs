@@ -223,7 +223,7 @@ dynamics()
 # Crate module dataflow: Samples -> online/rolling/detector -> interval/stratified/windowed/capture -> Snapshots
 def architecture():
     parts.clear()
-    W, H = 820, 390
+    W, H = 840, 390
     box(0, 0, W, H, '#FFF9EF', 22)
 
     def node(x, y, w, h, title, mod='', fill='white', stroke=ink):
@@ -258,13 +258,13 @@ def architecture():
     # Row 1: online, rolling (inside feature_bank), detector (outside right)
     node(210, 114, 165, 56, 'Online statistics', 'online')
     node(392, 114, 165, 56, 'Rolling window', 'rolling')
-    node(595, 114, 200, 56, 'Event detection', 'capture::detector')
+    node(595, 114, 220, 56, 'Event detection', 'capture::ActivityDetector')
 
     # Row 2: stratified (outside left), interval & windowed (inside feature_bank), capture (outside right)
     node(22, 218, 154, 56, 'Per-mode strata', 'stratified')
     node(210, 218, 165, 56, 'Completed intervals', 'interval')
     node(392, 218, 165, 56, 'Windowed analysis', 'windowed')
-    node(595, 218, 200, 56, 'Triggered capture', 'capture', fill='#FFF0EA', stroke=red)
+    node(595, 218, 220, 56, 'Triggered capture', 'capture', fill='#FFF0EA', stroke=red)
 
     # Bottom: Snapshots
     node(210, 322, 400, 48, 'Snapshots  (caller stores, sends, or acts)', fill=mint)

@@ -1,14 +1,6 @@
 # Arithmetic Personalities
 
-Arithmetic personalities apply to `feature_bank` periodicity and `windowed::dynamics`, where sample type, arithmetic personality, and overflow policy are configured independently:
-
-| Axis | Controls |
-| --- | --- |
-| [Sample type](../guide/sample-types.md) | Incoming measurement representation |
-| **Arithmetic personality** | Register width and exact vs. block-scaled accumulation |
-| [Overflow policy](../guide/sample-types.md) | Behavior at accumulator limits |
-
-Personalities select primitive instruction width and exact vs. block-scaled accumulation at compile time:
+Arithmetic personalities apply to `feature_bank` periodicity and `windowed::dynamics`, selecting primitive register width and exact vs. block-scaled accumulation at compile time (those kernels do not take a separate `OverflowPolicy`; overflow policies apply to online and rolling accumulators in [Sample Types and Policies](../guide/sample-types.md)):
 
 | Personality | Exact? | Widest primitive | Typical target |
 | --- | --- | ---: | --- |

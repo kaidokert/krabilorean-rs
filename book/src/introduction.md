@@ -1,16 +1,16 @@
 # KrabiLorean
 
-A 10 kHz motor-current channel produces 864 million 16-bit readings per day (~1.7 GB raw). `krabilorean` computes online and windowed time-series features where measurements arrive — `no_std`, no heap allocation, statically bounded memory. Features operate directly on raw-scale integer or fixed-point samples rather than z-normalizing each window, preserving physical magnitude and operating range.
+A 10 kHz motor-current channel produces 864 million 16-bit readings per day (~1.7 GB raw). `krabilorean` computes online and windowed time-series features where measurements arrive — `no_std`, no heap allocation, statically bounded memory.
 
 ![Three sensors with the same mean: stuck, oscillating, and rising](figures/three-sensors.svg)
 
-| Sensor | Samples | Mean | Variance |
-| --- | --- | ---: | ---: |
-| A | `3, 3, 3, 3, 3, 3, 3, 3` | 3 | 0 |
-| B | `1, 3, 5, 3, 1, 3, 5, 3` | 3 | 2 |
-| C | `1, 1, 3, 3, 3, 3, 5, 5` | 3 | 2 |
+| Sensor | Samples | Mean | Variance | Total absolute change |
+| --- | --- | ---: | ---: | ---: |
+| A | `3, 3, 3, 3, 3, 3, 3, 3` | 3 | 0 | **0** |
+| B | `1, 3, 5, 3, 1, 3, 5, 3` | 3 | 2 | **14** |
+| C | `1, 1, 3, 3, 3, 3, 5, 5` | 3 | 2 | **4** |
 
-All three share the same mean. B and C also have the same variance and histogram; only the order of samples differs.
+All three share the same mean. B and C also have the same variance and histogram; only sample order differs. Summing absolute differences between consecutive readings separates all three in one pass (`0`, `14`, and `4`) without retaining history.
 
 ## Feature map
 
@@ -44,7 +44,7 @@ use krabilorean::policy::Checked;
 use krabilorean::profiles::core_merge_profile;
 
 let mut stats = core_merge_profile::<Checked, i16>();
-for sample in [1, 3, 5, 3] {
+for sample in [1, 3, 5, 3, 1, 3, 5, 3] {
     stats.update(sample).unwrap();
 }
 
@@ -52,7 +52,8 @@ let snap = stats.snapshot();
 let extrema = snap.extrema.unwrap();
 let moments = snap.moments.unwrap();
 assert_eq!((extrema.minimum, extrema.maximum), (1, 5));
-assert_eq!((moments.samples.get(), moments.sum), (4, 12));
+assert_eq!((moments.samples.get(), moments.sum), (8, 24));
+assert_eq!(snap.difference.unwrap().absolute_sum, 14);
 ```
 
 Six views of sensor B:

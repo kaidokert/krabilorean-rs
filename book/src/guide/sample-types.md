@@ -8,7 +8,7 @@
 | `const_fixed::FixedI8/16/32`, `FixedU8/16/32` | `SampleWord` | Arithmetic, histogram, rolling, and windowed families (subject to each profile's word bounds) |
 | `float::Finite<f32>`, `Finite<f64>` | `SampleValue` | Order/equality estimators (`Extrema`, crossings, runs, categorical, heavy hitters, ordinal drift) and `CaptureEngine` frames |
 
-Raw `f32` and `f64` allow `NaN` and infinities, which break total ordering (`Ord`) and equality (`Eq`). `Finite<T>` rejects `NaN` and `±infinity` once at the boundary and canonicalizes `-0.0` to `+0.0`, so estimators stay panic-free and deterministic.
+Raw `f32` and `f64` allow `NaN` and infinities, which break total ordering (`Ord`) and equality (`Eq`). `Finite<T>` rejects `NaN` and `±infinity` once at the boundary and canonicalizes `-0.0` to `+0.0`, so estimators stay panic-free and deterministic. Across integer, fixed-point, and `Finite<T>` inputs, features operate on raw-scale samples rather than z-normalizing each window, preserving physical magnitude and operating range.
 
 ```rust
 use krabilorean::float::Finite;

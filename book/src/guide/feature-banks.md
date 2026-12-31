@@ -5,12 +5,12 @@
 | Feature tier | Typical cadence | Mechanism |
 | --- | --- | --- |
 | Extrema and moments (plus any other configured online features) | Every sample | Online profile update |
-| Rolling trend & crossings | Every *K* samples (`rolling_every`) | Shared ring, cached `Fresh<T>` / `Cached<T>` |
-| Periodicity & selected lags | Every *M* samples (`periodicity_every`) | Cached windowed reduction |
+| Rolling trend, crossings, and selected lags | Every *K* samples (`rolling_every`) | Shared ring, cached `Fresh<T>` / `Cached<T>` |
+| Periodicity | Every *M* samples (`periodicity_every`) | Cached windowed reduction (`periodicity_every` must be a multiple of `rolling_every`) |
 | Completed cycle summaries | Every *C* samples (`interval_every`) | `IntervalHistory` rotation |
 | Waveform preservation | On trigger | External `capture` bank |
 
-Each channel tracks its own revision and configuration epoch. Cached outputs carry freshness metadata so downstream logic knows which sample revision produced a value. Changing channel settings at runtime via `BankReconfiguration` advances the channel's configuration epoch and invalidates stale cached results explicitly.
+`FeatureBank::new` validates that `periodicity_every` is an integer multiple of `rolling_every` so periodicity reuses the rolling scalars just evaluated. Each channel tracks its own revision and configuration epoch. Cached outputs carry freshness metadata so downstream logic knows which sample revision produced a value. Changing channel settings at runtime via `BankReconfiguration` advances the channel's configuration epoch and invalidates stale cached results explicitly.
 
 ```rust
 use core::num::NonZeroU32;
