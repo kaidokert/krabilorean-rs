@@ -10,4 +10,16 @@ mod book_doctests {
 
     #[doc = include_str!("src/guide/online-and-merging.md")]
     mod online_and_merging {}
+
+    #[doc = include_str!("src/guide/feature-banks.md")]
+    mod feature_banks {}
+
+    #[doc = include_str!("src/engineering/personalities.md")]
+    mod personalities {}
+
+    #[doc = include_str!("src/engineering/planning.md")]
+    mod planning {}
+
+    #[doc = include_str!("src/engineering/metadata.md")]
+    mod metadata {}
 }

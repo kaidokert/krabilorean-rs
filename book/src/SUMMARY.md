@@ -2,11 +2,11 @@
 
 [Introduction](introduction.md)
 
-# User Guide
+# Working with Signals
 
-- [Sample Types and Policies](guide/sample-types.md)
-- [Online Streaming, Composition, and Merging](guide/online-and-merging.md)
 - [Choosing a History Model](guide/histories.md)
+- [Online Streaming, Composition, and Merging](guide/online-and-merging.md)
+- [Multi-Channel Feature Banks](guide/feature-banks.md)
 
 # Feature Field Guide
 
@@ -17,6 +17,14 @@
 - [5. Short Patterns and Motifs](features/motifs.md)
 - [6. Spectral Power](features/spectral.md)
 - [7. Scale and Fractal Features](features/fractal.md)
+- [8. Dynamics and State Space](features/dynamics.md)
+
+# Engineering Guide
+
+- [Sample Types and Policies](guide/sample-types.md)
+- [Arithmetic Personalities](engineering/personalities.md)
+- [Memory and Work Planning](engineering/planning.md)
+- [Feature Metadata and Provenance](engineering/metadata.md)
 
 # Examples
 
